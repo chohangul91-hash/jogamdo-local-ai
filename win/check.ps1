@@ -33,6 +33,11 @@ Step 'kordoc 버전·HWP 변환(to-hwpx)' {
     if ($LASTEXITCODE -ne 0) { throw 'to-hwpx 명령 미지원' }
     "kordoc $($pkg.version) (HWP→HWPX 자동 변환 지원)"
 }
+# kordoc 의 선택 기능(스캔 문서 문자 인식·인명 모델)이 쓰는 onnxruntime 은 Visual C++ 런타임이 있어야 뜬다.
+# 없어도 한글 문서 읽기·변환과 조감도 자체 문자 인식은 정상이므로 실패가 아니라 안내로 남긴다.
+$vcMissing = @('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') | Where-Object { -not (Test-Path "$env:WINDIR\System32\$_") }
+$vcMsg = if ($vcMissing) { "[안내] Visual C++ 런타임 없음($($vcMissing -join ', ')): kordoc 선택 기능(스캔 문서 문자 인식·인명 모델)만 쓸 수 없고 나머지는 정상" } else { '[통과] Visual C++ 런타임 있음(kordoc 선택 기능 사용 가능)' }
+Write-Host $vcMsg; $vcMsg | Out-File $log -Append -Encoding utf8
 Step '윈도우 한국어 문자 인식(OCR)' {
     $pdf = "$B\samples\가상_진술조서.pdf"   # 글꼴 없는 이미지 전용 가상 스캔본(scripts/make_sample_pdf.swift 로 생성)
     if (-not (Test-Path -LiteralPath $pdf)) { throw "시험용 스캔 PDF 없음: $pdf" }

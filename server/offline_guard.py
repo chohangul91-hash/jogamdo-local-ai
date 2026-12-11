@@ -94,7 +94,8 @@ def install():
     _ORIG_CREATE_CONNECTION = socket.create_connection
     _ORIG_GETADDRINFO = socket.getaddrinfo
     _ORIG_URLOPEN = urllib.request.urlopen
-    orig_sendto, orig_sendmsg = socket.socket.sendto, socket.socket.sendmsg
+    orig_sendto = socket.socket.sendto
+    orig_sendmsg = getattr(socket.socket, 'sendmsg', None)  # 윈도우 파이썬에는 sendmsg 가 없다(있을 때만 감싼다)
 
     def _guarded_connect(self, address):
         if self.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple) and address:
@@ -137,7 +138,8 @@ def install():
     socket.socket.connect = _guarded_connect
     socket.socket.connect_ex = _guarded_connect_ex
     socket.socket.sendto = _guarded_sendto
-    socket.socket.sendmsg = _guarded_sendmsg
+    if orig_sendmsg is not None:
+        socket.socket.sendmsg = _guarded_sendmsg
     socket.create_connection = _guarded_create_connection
     socket.getaddrinfo = _guarded_getaddrinfo
     urllib.request.urlopen = _guarded_urlopen

@@ -289,6 +289,28 @@ class OfflineLock(unittest.TestCase):
     def node(self, code, **kw):
         return subprocess.run([NODE, '-e', code], capture_output=True, text=True, timeout=30, **kw)
 
+    def test_install_without_sendmsg_like_windows(self):
+        # 윈도우 파이썬의 socket 에는 sendmsg 가 없다. 그래도 잠금이 걸리고 서버가 떠야 한다(2026-12 윈도우 실기에서 발견).
+        code = (
+            "import socket, sys\n"
+            "class _Gone:\n"
+            "    def __get__(self, obj, cls): raise AttributeError('sendmsg')\n"
+            "socket.socket = type('socket', (socket.socket,), {'sendmsg': _Gone()})\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import offline_guard\n"
+            "offline_guard.install()\n"
+            "assert offline_guard.is_installed()\n"
+            "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+            "try:\n"
+            "    s.sendto(b'x', ('192.0.2.1', 9)); print('NOT BLOCKED')\n"
+            "except offline_guard.OfflineGuardError:\n"
+            "    print('BLOCKED')\n"
+        )
+        r = subprocess.run([sys.executable, '-I', '-B', '-c', code, os.path.join(ROOT, 'server')],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), 'BLOCKED')
+
     def test_udp_sendto_blocked_loopback_allowed(self):
         self.assertTrue(offline_guard.is_installed())
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
