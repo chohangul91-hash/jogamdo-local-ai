@@ -147,6 +147,7 @@ for f in start.ps1 stop.ps1 check.ps1 firewall.ps1; do bom "$SRC/win/$f" "$OUT/$
 cp "$SRC/win/"*.bat "$OUT/"
 bom "$SRC/win/README.txt" "$OUT/사용 안내.txt"
 
+# KORDOC_ROOT={HOME} 는 바깥 방어선일 뿐이고, 프로젝트 폴더 밖 경로 차단은 서버(/api/mcp/prepare)가 맡아요
 cat > "$OUT/data/mcp.json" <<'JSON'
 {
   "servers": {

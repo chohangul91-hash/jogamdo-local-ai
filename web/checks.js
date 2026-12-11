@@ -718,7 +718,6 @@ function citeDateAndNums(n) {
   });
   return { dates: invalid ? null : [...new Set(dates)].sort(), nums: [...new Set(rest.match(/\d+/g) || [])] };
 }
-const citeDates = n => citeDateAndNums(n).dates;
 function citeDateCandidates(part, sources) {
   const { dates, nums } = citeDateAndNums(part);
   if (dates === null) return [];
@@ -1057,7 +1056,6 @@ function admissionsOf(sources, max = 15) { return statementMatches(sources, ADMI
 function mitigationsOf(sources, max = 15) { return statementMatches(sources, MITIGATE, max); }
 
 const VERDICTS = ['확인(양측 일치)', '확인(독립 자료)', '확인(본인 인정)', '진술 충돌', '한쪽 진술뿐', '자료 없음'];
-const verdictKind = v => (VERDICTS.find(x => squash(v || '').includes(squash(x).replace(/확인/, ''))) || '');
 
 // 표 한 줄의 문제를 찾는다(코드로 확실히 판단할 수 있는 것만)
 function checkRow(cells, sources) {

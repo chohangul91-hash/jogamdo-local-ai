@@ -156,18 +156,6 @@ def precheck(text, node):
     return res
 
 
-# ---------- 원문 줄 색인 ----------
-def index_text(text, mode, node):
-    """mode: 'index'(줄마다 [S001] 붙이기) | 'strip'([S…] 지우기) → 결과 글"""
-    _need_node(node)
-    if mode not in ('index', 'strip'):
-        raise SkillError('알 수 없는 색인 방식: %s' % mode)
-    code, out, err = _run([node, INDEX_JS, mode, '{src.md}'], {'src.md': text or ''})
-    if code != 0:
-        raise SkillError((err or out).strip()[:300] or '색인 실행 오류')
-    return {'text': out, 'warning': err.strip()}
-
-
 # ---------- 인용 조문 검증 ----------
 def _nfc(s):
     # 맥 파일 이름에서 온 규정 이름은 한글이 자모로 풀린 NFD 로 저장되기도 한다. 초안(NFC)과 같은 글자로 비교되게 모은다.

@@ -181,9 +181,6 @@ class Doc:
                 return p
         return None
 
-    def find_text(self, text, after=0):
-        return self.find(lambda t: t == text.strip(), after)
-
     # ---------- 고치기 ----------
     def sub_text(self, pattern, repl, count=0):
         """<hp:t> 글자 안에서만 바꾼다(속성·태그는 건드리지 않음)"""

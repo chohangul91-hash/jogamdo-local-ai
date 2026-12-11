@@ -24,6 +24,9 @@ sys.path.insert(0, os.path.join(ROOT, 'server'))
 sys.dont_write_bytecode = True
 
 import app  # noqa: E402
+import hwpx  # noqa: E402
+import redact  # noqa: E402
+import time  # noqa: E402
 
 
 def chats(n, prefix='c'):
@@ -82,6 +85,137 @@ class SaveRules(StateBase):
                 f.write('{깨진')
         st = app.load_state(with_recovery=True)
         self.assertEqual((len(st['chats']), st['_stateRecovered']), (3, True))
+
+
+class Retention(StateBase):
+    """디스크 잔존 정책: 깨진 사본 보관 기간과 사건 종결(purge_case)."""
+    def setUp(self):
+        super().setUp()
+        self.saved_out, self.saved_jobs = hwpx.OUTPUTS, redact.JOBS
+        self.saved_folders, self.saved_picked = app.FOLDERS, set(app.picked_folders)
+        hwpx.OUTPUTS = os.path.join(self.tmp, 'outputs')
+        redact.JOBS = os.path.join(self.tmp, 'redact')
+        app.FOLDERS = os.path.join(self.tmp, 'folders.json')
+        app.picked_folders.clear()
+        os.makedirs(hwpx.OUTPUTS)
+
+    def tearDown(self):
+        hwpx.OUTPUTS, redact.JOBS = self.saved_out, self.saved_jobs
+        app.FOLDERS = self.saved_folders
+        app.picked_folders.clear()
+        app.picked_folders.update(self.saved_picked)
+        super().tearDown()
+
+    def corrupt(self, stamp, text='{깨진'):
+        p = os.path.join(self.tmp, 'state.corrupt-%s.json' % stamp)
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return p
+
+    def names(self):
+        return sorted(n for n in os.listdir(self.tmp) if n.startswith('state.corrupt-'))
+
+    def make_file(self, rel, root=None):
+        p = os.path.join(root or hwpx.OUTPUTS, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w') as f:
+            f.write('x')
+        return p
+
+    def test_old_corrupt_copies_deleted_and_max_three(self):
+        old = self.corrupt('20200101-000000')
+        stamps = [time.strftime('%Y%m%d-%H%M%S', time.localtime(time.time() - i * 3600)) for i in range(1, 6)]
+        for s in stamps:
+            self.corrupt(s)
+        app.save_state({'projects': [], 'chats': chats(1)})
+        app.prune_corrupt_copies()
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(self.names(), sorted('state.corrupt-%s.json' % s for s in stamps[:3]))
+        self.assertEqual(len(self.read()['chats']), 1)  # 본 기록은 그대로
+        app.save_state({'projects': [], 'chats': chats(2)})
+        self.assertTrue(all(os.path.exists(os.path.join(self.tmp, n)) for n in ('state.json', 'state.json.bak')))
+
+    def test_purge_rewrites_all_backups_keeps_others(self):
+        for i in range(1, 5):
+            app.save_state({'projects': [], 'chats': chats(i + 1)})  # c0..c4 가 백업에 섞여 남는다
+        app.save_state({'projects': [], 'chats': [c for c in chats(5) if c['id'] != 'c1'], '_shrinkOk': True})
+        rev = self.read()['rev']
+        r = app.purge_case(['c1'], [])
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['backups'], 3)
+        for n in ('state.json.bak', 'state.json.bak2', 'state.json.bak3'):
+            st = self.read(n)
+            self.assertNotIn('c1', [c['id'] for c in st['chats']], n)
+            self.assertIn('c0', [c['id'] for c in st['chats']], n)
+            self.assertIn('rev', st)
+        self.assertEqual(self.read()['rev'], rev)
+
+    def test_purge_refused_while_chat_in_state(self):
+        app.save_state({'projects': [], 'chats': chats(2)})
+        with self.assertRaises(ValueError):
+            app.purge_case(['c1'], [])
+        self.assertEqual(len(self.read()['chats']), 2)
+
+    def test_purge_deletes_corrupt_copy_with_chat_id(self):
+        app.save_state({'projects': [], 'chats': chats(1)})
+        hit = self.corrupt('20990101-000000', '{"chats": [{"id": "secret-chat-id"')
+        miss = self.corrupt('20990101-000001', '{다른 내용')
+        r = app.purge_case(['secret-chat-id'], [])
+        self.assertEqual(r['corrupt'], 1)
+        self.assertFalse(os.path.exists(hit))
+        self.assertTrue(os.path.exists(miss))
+
+    def test_purge_outputs_deleted_and_empty_dirs_removed(self):
+        app.save_state({'projects': [], 'chats': chats(1)})
+        f1 = self.make_file('사건A/보고서.hwpx')
+        f2 = self.make_file('사건B/a/b.hwpx')
+        keep = self.make_file('사건B/남김.txt')
+        r = app.purge_case(['gone'], [f1, f2])
+        self.assertEqual((r['files'], r['skipped']), (2, []))
+        self.assertFalse(os.path.exists(f1) or os.path.exists(f2))
+        self.assertFalse(os.path.exists(os.path.join(hwpx.OUTPUTS, '사건A')))
+        self.assertFalse(os.path.exists(os.path.join(hwpx.OUTPUTS, '사건B', 'a')))
+        self.assertTrue(os.path.exists(keep))  # 다른 파일이 있는 폴더는 남는다
+        self.assertTrue(os.path.isdir(hwpx.OUTPUTS))
+
+    def test_purge_allowed_folder_output(self):
+        proj = os.path.join(self.tmp, 'proj')
+        os.makedirs(proj)
+        app.picked_folders.add(os.path.realpath(proj))
+        inside = self.make_file('로컬AI_출력/x.hwpx', proj)
+        elsewhere = self.make_file('다른/y.hwpx', proj)  # 로컬AI_출력 밖
+        r = app.purge_case(['gone'], [inside, elsewhere])
+        self.assertEqual(r['files'], 1)
+        self.assertFalse(os.path.exists(inside))
+        self.assertTrue(os.path.exists(elsewhere))
+        self.assertEqual([x['path'] for x in r['skipped']], [elsewhere])
+
+    def test_purge_skips_outside_nonhwpx_and_symlink(self):
+        outside = self.make_file('out/z.hwpx', self.tmp)
+        txt = self.make_file('사건/메모.txt')
+        target = self.make_file('사건/진짜.hwpx')
+        link = os.path.join(hwpx.OUTPUTS, '사건', '링크.hwpx')
+        os.symlink(target, link)
+        r = app.purge_case(['gone'], [outside, txt, link])
+        self.assertEqual(r['files'], 0)
+        self.assertEqual(len(r['skipped']), 3)
+        for p in (outside, txt, target):
+            self.assertTrue(os.path.exists(p), p)
+        self.assertTrue(os.path.islink(link))
+
+    def test_redact_purge_all(self):
+        for jid in ('a' * 12, 'b' * 12):
+            d = os.path.join(redact.JOBS, jid)
+            os.makedirs(d)
+            with open(os.path.join(d, 'p1.png'), 'w') as f:
+                f.write('x')
+        keep = os.path.join(self.tmp, 'keep')
+        os.makedirs(keep)
+        os.symlink(keep, os.path.join(redact.JOBS, 'link'))
+        self.assertEqual(redact.purge_all(), 2)
+        self.assertEqual(os.listdir(redact.JOBS), ['link'])
+        self.assertTrue(os.path.isdir(keep))
+        self.assertEqual(app.purge_case(['gone'], [])['redact'], 0)
 
 
 class HttpRules(StateBase):

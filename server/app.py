@@ -5,6 +5,7 @@ import json
 import os
 import urllib.request
 import re
+import secrets
 import shutil
 import sys
 import subprocess
@@ -56,8 +57,8 @@ IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.gif', '.heic', '.webp', '.bmp', '.tif', 
 PORT = int(os.environ.get('LOCAL_AI_PORT', '11435'))
 ALLOWED_HOSTS = {'127.0.0.1:%d' % PORT, 'localhost:%d' % PORT}
 _CSP = (
-    "default-src 'self' 'unsafe-inline' data: blob:; "
-    "script-src 'self' 'unsafe-inline'; "
+    "default-src 'self' data: blob:; "
+    "script-src 'self'; "  # 인라인 스크립트·onclick 속성 금지(화면 스크립트는 web/app.js). 앞으로 XSS 가 생겨도 바로 실행되지 않게
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "font-src 'self' data:; "
@@ -260,11 +261,15 @@ def refine_record_text(text):
                     continue
                 m = _RF_FRACTION.match(s)
                 if m:
-                    fracs.setdefault(m.group(2), set()).add(pi)
+                    fracs.setdefault(m.group(2), {}).setdefault(pi, set()).add(int(m.group(1)))
                 elif 2 <= len(s) <= 60 and not _RF_KEEP.search(s):
                     seen.setdefault(s, set()).add(pi)
         header = {s for s, ps in seen.items() if len(ps) >= need}
-        totals = {d for d, ps in fracs.items() if len(ps) >= need}
+        # N/M 쪽번호: 같은 분모가 충분히 많은 쪽 경계에 있고, 분자가 쪽마다 바뀌어야(쪽 세기) 한다.
+        # 모든 쪽에 똑같이 찍힌 '5/14' 같은 날짜 줄은 쪽번호가 아니다.
+        totals = {d for d, ps in fracs.items()
+                  if len(ps) >= need and len(set().union(*ps.values())) >= 2
+                  and all(n <= int(d) for ns in ps.values() for n in ns)}
         for edge in edges:
             for i in edge:
                 s = lines[i]
@@ -383,10 +388,6 @@ def pick_vision_model():
         if NATIVE_VISION_RE.match(m):
             return m, True
     return None, False
-
-
-def vision_ready():
-    return pick_vision_model()[0] is not None
 
 
 def _to_jpeg(data, ext):
@@ -819,6 +820,162 @@ def save_state(state):
             raise StateError('대화 기록을 저장하지 못했어요. 저장 장치 연결을 확인해 주세요.') from e
 
 
+CORRUPT_KEEP_DAYS = 30  # 깨진 기록 사본은 30일 지나면 지운다
+CORRUPT_KEEP_COUNT = 3  # 기간 안이어도 가장 최근 3개만 남긴다
+_CORRUPT_RE = re.compile(r'^state\.corrupt-(\d{8}-\d{6})(?:-(\d+))?\.json$')
+
+
+def _corrupt_copies():
+    """(만든 시각, 순번, 경로) 목록, 최신순. 이름의 날짜를 쓰고 읽지 못하면 수정 시각을 쓴다."""
+    folder = os.path.dirname(STATE)
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for n in names:
+        m = _CORRUPT_RE.match(n)
+        if not m:
+            continue
+        path = os.path.join(folder, n)
+        try:
+            ts = time.mktime(time.strptime(m.group(1), '%Y%m%d-%H%M%S'))
+        except (ValueError, OverflowError):
+            try:
+                ts = os.path.getmtime(path)
+            except OSError:
+                continue
+        out.append((ts, int(m.group(2) or 0), path))
+    out.sort(reverse=True)
+    return out
+
+
+def prune_corrupt_copies(now=None):
+    """깨진 기록 사본 정리: 보관 기간이 지났거나 최근 3개 밖인 것을 지운다. state.json 과 .bak* 는 건드리지 않는다."""
+    now = time.time() if now is None else now
+    removed = 0
+    with STATE_LOCK:
+        for i, (ts, _, path) in enumerate(_corrupt_copies()):
+            if i >= CORRUPT_KEEP_COUNT or now - ts > CORRUPT_KEEP_DAYS * 86400:
+                try:
+                    os.unlink(path)
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
+
+
+def _inside(root, path):
+    return path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _purge_file_roots():
+    """지울 수 있는 내보내기 위치: hwpx.OUTPUTS 와 믿는 폴더(allowed_folder)의 로컬AI_출력."""
+    outputs = os.path.realpath(hwpx.OUTPUTS)
+    roots = [outputs]
+    for r in sorted(picked_folders | _read_folders()):
+        real = allowed_folder(r)
+        if real:
+            roots.append(os.path.realpath(os.path.join(real, '로컬AI_출력')))
+    return outputs, roots
+
+
+def _purge_exports(files):
+    outputs, roots = _purge_file_roots()
+    deleted, skipped = 0, []
+    for f in files:
+        if not isinstance(f, str) or not f:
+            continue
+        name = os.path.basename(f)
+        if not f.lower().endswith('.hwpx'):
+            skipped.append({'path': f, 'reason': '.hwpx 파일이 아니라 지우지 않았어요'})
+            continue
+        if os.path.islink(f):
+            skipped.append({'path': f, 'reason': '바로가기(링크)라 지우지 않았어요'})
+            continue
+        real = os.path.realpath(f)
+        if not any(_inside(r, real) for r in roots):
+            skipped.append({'path': f, 'reason': '조감도가 만든 출력 폴더 밖이라 지우지 않았어요'})
+            continue
+        if not os.path.isfile(real):
+            skipped.append({'path': f, 'reason': '이미 없거나 파일이 아니에요'})
+            continue
+        try:
+            os.unlink(real)  # SSD 에서는 덮어쓰기 삭제가 믿을 수 없어 일반 삭제 + OS 디스크 암호화를 정책으로 한다
+            deleted += 1
+        except OSError:
+            skipped.append({'path': f, 'reason': '지우지 못했어요(사용 중이거나 권한 없음)'})
+            continue
+        d = os.path.dirname(real)
+        while _inside(outputs, d):  # OUTPUTS 아래의 빈 폴더만 위로 올라가며 지운다
+            try:
+                os.rmdir(d)
+            except OSError:
+                break
+            d = os.path.dirname(d)
+    return deleted, skipped
+
+
+def purge_case(chat_ids, files):
+    """사건 종결: 이미 state.json 에서 지운 대화를 백업·깨진 사본에서도 지우고 내보낸 hwpx·가리기 작업 폴더를 지운다.
+    일반 삭제만 쓴다(SSD 덮어쓰기 삭제는 믿을 수 없어 삭제 + OS 디스크 암호화가 정책)."""
+    ids = {i for i in chat_ids if isinstance(i, str) and i}  # 대화 없는 사건이면 내보낸 파일·가리기 작업 폴더만 지운다
+    folder = os.path.dirname(STATE)
+    backups = corrupt = 0
+    with STATE_LOCK:
+        try:
+            current, _ = _load_state_locked()
+        except OSError as e:
+            raise StateError(STATE_ERROR) from e
+        alive = ids & {c.get('id') for c in current.get('chats', []) if isinstance(c, dict)}
+        if alive:
+            raise ValueError('아직 기록에 남은 대화가 있어요. 화면에서 지운 뒤 저장이 끝나면 다시 시도해 주세요.')
+        for b in (_backup_paths() if ids else []):
+            if not os.path.exists(b):
+                continue
+            try:
+                st = _read_state(b)
+            except FileNotFoundError:
+                continue
+            except (ValueError, OSError):
+                try:
+                    os.unlink(b)  # 읽을 수 없는 백업은 대화가 남았는지 알 수 없어 지운다
+                    backups += 1
+                except OSError:
+                    pass
+                continue
+            kept = [c for c in st['chats'] if not (isinstance(c, dict) and c.get('id') in ids)]
+            if len(kept) == len(st['chats']):
+                continue
+            st['chats'] = kept
+            fd, tmp = tempfile.mkstemp(prefix='state.json.tmp-', suffix='.tmp', dir=folder)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    json.dump(st, f, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                _replace_state_file(tmp, b)
+                backups += 1
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+        for _, _, path in (_corrupt_copies() if ids else []):
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    text = f.read()
+                if any(i in text for i in ids):
+                    os.unlink(path)
+                    corrupt += 1
+            except OSError:
+                pass
+    deleted, skipped = _purge_exports(files)
+    return {'ok': True, 'chats': len(ids), 'backups': backups, 'corrupt': corrupt, 'files': deleted,
+            'skipped': skipped, 'redact': redact.purge_all()}
+
+
 def _read_folders():
     try:
         with open(FOLDERS, encoding='utf-8') as f:
@@ -863,6 +1020,85 @@ def allowed_folder(folder):
         return None
     real = os.path.realpath(folder)
     return real if real in (picked_folders | _read_folders()) else None
+
+
+# ---- MCP 도구 실행 전 점검: 경로는 프로젝트 폴더 안만, 실행은 한 번 쓰는 토큰으로만 ----
+MCP_TOKEN_TTL = 120
+MCP_TOKEN_MAX = 64
+_mcp_tokens = {}  # token -> (만료 시각, server, tool, arguments)
+_mcp_lock = threading.Lock()
+_PATH_KEY = re.compile(r'path|file|dir|folder', re.I)
+
+
+def _path_like_values(value, key_hit=False, key=''):
+    """인자에서 경로로 보이는 문자열을 모은다: 키 이름에 path·file·dir·folder 가 들어 있거나, 실제로 존재하는 절대 경로."""
+    out = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            out += _path_like_values(v, bool(_PATH_KEY.search(str(k))), str(k))
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            out += _path_like_values(v, key_hit, key)
+    elif isinstance(value, str) and value.strip():
+        expanded = os.path.expanduser(value)
+        if key_hit or (os.path.isabs(expanded) and os.path.exists(expanded)):
+            out.append(value)
+    return out
+
+
+def _inside_folder(root, value):
+    expanded = os.path.expanduser(value)
+    real = os.path.realpath(expanded if os.path.isabs(expanded) else os.path.join(root, expanded))  # 심볼릭 링크는 실제 위치로 판정
+    a, b = os.path.normcase(real), os.path.normcase(root)
+    try:
+        return os.path.commonpath([a, b]) == b
+    except ValueError:  # 드라이브가 다른 경우 등
+        return False
+
+
+def mcp_prepare(req):
+    """도구 실행 전 점검. 통과하면 한 번만 쓸 수 있는 토큰을 돌려준다."""
+    server, tool, args = req.get('server'), req.get('tool'), req.get('arguments') or {}
+    if not isinstance(args, dict):
+        return {'error': '도구 입력 형식이 올바르지 않아요.'}
+    conf = MCP.config()['servers'].get(server)
+    if not conf:
+        return {'error': '등록되지 않은 도구 서버: %s' % server}
+    allow = conf.get('tools')
+    if isinstance(allow, dict) and tool not in allow:
+        return {'error': '설정에서 허용하지 않은 도구: %s' % tool}
+    paths = _path_like_values(args)
+    if paths:
+        root = allowed_folder(req.get('folder'))
+        if not root:
+            return {'error': '파일은 프로젝트에 연결한 폴더 안에 있어야 해요. 프로젝트 설정에서 폴더를 연결하면 해결돼요.'}
+        for v in paths:
+            if not _inside_folder(root, v):
+                return {'error': '프로젝트 폴더 밖의 파일은 읽을 수 없어요: %s' % v}
+    now = time.time()
+    token = secrets.token_urlsafe(24)
+    with _mcp_lock:
+        for t in [t for t, e in _mcp_tokens.items() if e[0] <= now]:
+            del _mcp_tokens[t]
+        while len(_mcp_tokens) >= MCP_TOKEN_MAX:
+            del _mcp_tokens[min(_mcp_tokens, key=lambda t: _mcp_tokens[t][0])]
+        _mcp_tokens[token] = (now + MCP_TOKEN_TTL, server, tool, json.loads(json.dumps(args)))
+    return {'token': token, 'confirm': bool(conf.get('confirm', True))}
+
+
+def mcp_call(req):
+    """토큰에 저장된 서버·도구·인자만 실행한다(요청에 같이 온 값은 무시, 토큰은 한 번만 유효)."""
+    token = req.get('token')
+    with _mcp_lock:
+        entry = _mcp_tokens.pop(token, None) if isinstance(token, str) else None
+    if not entry or entry[0] <= time.time():
+        return {'text': '실행 확인이 필요해요. 도구를 다시 실행해 주세요.', 'isError': True}
+    _, server, tool, args = entry
+    try:
+        text, is_error = MCP.call(server, tool, args)
+    except Exception as e:
+        text, is_error = '도구 실행 실패: %s' % e, True
+    return {'text': text, 'isError': is_error}
 
 
 def safe_to_open(path):
@@ -1155,8 +1391,6 @@ class Handler(SimpleHTTPRequestHandler):
                 try:
                     if url.path == '/api/skills/lint-qa':  # 문답조서 문항 점검
                         return self._json(skills.lint_qa(req.get('text', ''), NODE))
-                    if url.path == '/api/skills/index':  # 원문 줄 색인 붙이기(index)·지우기(strip)
-                        return self._json(skills.index_text(req.get('text', ''), req.get('mode', ''), NODE))
                     if url.path == '/api/skills/verify-regs':  # 인용 조문 실존 검증(규정 보관함의 규정마다)
                         grouped = {}
                         for r, a in regs.articles():
@@ -1226,6 +1460,14 @@ class Handler(SimpleHTTPRequestHandler):
             if url.path == '/api/redact/finish':
                 redact.finish(req.get('id', ''))
                 return self._json({'ok': True})
+            if url.path == '/api/purge-case':
+                ids, files = req.get('chatIds'), req.get('files') or []
+                if not isinstance(ids, list) or not isinstance(files, list):
+                    return self._json({'error': '요청 형식이 올바르지 않아요'})
+                try:
+                    return self._json(purge_case(ids, files))
+                except ValueError as e:
+                    return self._json({'error': str(e)})
             if url.path == '/api/reveal':
                 path = os.path.realpath(req.get('path') or '')
                 roots = [os.path.realpath(hwpx.OUTPUTS)] + [allowed_folder(p.get('folder')) for p in load_state().get('projects', [])]
@@ -1244,12 +1486,10 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     subprocess.run(['open', path] if (os.path.isdir(path) or req.get('open')) else ['open', '-R', path], timeout=30)
                 return self._json({'ok': True})
+            if url.path == '/api/mcp/prepare':
+                return self._json(mcp_prepare(req))
             if url.path == '/api/mcp/call':
-                try:
-                    text, is_error = MCP.call(req.get('server'), req.get('tool'), req.get('arguments') or {})
-                except Exception as e:
-                    text, is_error = '도구 실행 실패: %s' % e, True
-                return self._json({'text': text, 'isError': is_error})
+                return self._json(mcp_call(req))
             if url.path == '/api/list-files':
                 root = allowed_folder(req.get('folder'))
                 if not root or not os.path.isdir(root):
@@ -1492,6 +1732,10 @@ class _ReusableHTTPServer(ThreadingHTTPServer):
 
 if __name__ == '__main__':
     os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
+    try:
+        prune_corrupt_copies()  # 오래된 깨진 기록 사본을 시작할 때 지운다
+    except Exception:
+        pass
     try:
         redact.cleanup()  # 서버 시작 시 24시간 지난 가리기 임시 작업 폴더를 즉시 정리한다
     except Exception:

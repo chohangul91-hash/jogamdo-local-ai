@@ -7,9 +7,9 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 echo "=== [1/8] 파이썬 모듈 문법 및 임포트 검증 ==="
 for f in "$ROOT"/server/*.py; do
-  python3 -I -m py_compile "$f"
+  python3 -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$f"  # 캐시(__pycache__)를 남기지 않는 문법 검사
 done
-python3 -I - "$ROOT" <<'PY'
+python3 -I -B - "$ROOT" <<'PY'
 import os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], 'server'))
 import offline_guard, agency, app, mcp, hwpx, regs, redact, dismiss, templates_mgr, skills
@@ -52,7 +52,7 @@ if [ ! -f "$ROOT/mcp/node_modules/kordoc/package.json" ]; then
   echo "  [실패] mcp/node_modules/kordoc 이 설치되어 있지 않습니다. cd mcp && npm ci 를 실행하세요." >&2
   exit 1
 fi
-python3 -I - "$ROOT/mcp/node_modules/kordoc/package.json" "$ROOT/mcp/package.json" <<'PY'
+python3 -I -B - "$ROOT/mcp/node_modules/kordoc/package.json" "$ROOT/mcp/package.json" <<'PY'
 import json, sys
 installed = json.load(open(sys.argv[1], encoding='utf-8')).get('version', '0.0.0')
 declared = json.load(open(sys.argv[2], encoding='utf-8')).get('dependencies', {}).get('kordoc', '')
@@ -65,7 +65,7 @@ PY
 KORDOC_OFFLINE=1 node "$ROOT/mcp/node_modules/kordoc/dist/cli.js" to-hwpx --help >/dev/null
 echo "  OK: kordoc to-hwpx 서브커맨드 동작 확인"
 # 윈도우 번들 기본 mcp.json 으로 kordoc MCP 서버를 실제로 띄워 도구 목록을 받는다(SDK 손상·도구 이름 변경 감지)
-PYTHONDONTWRITEBYTECODE=1 python3 -I - "$ROOT" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "$ROOT" <<'PY'
 import json, os, re, shutil, sys, tempfile
 root = sys.argv[1]
 sys.dont_write_bytecode = True
@@ -105,7 +105,7 @@ finally:
 PY
 
 echo "=== [4/8] 윈도우 번들 스크립트 파일 누락 검증 ==="
-python3 -I - "$ROOT" <<'PY'
+python3 -I -B - "$ROOT" <<'PY'
 import glob, os, sys
 root = sys.argv[1]
 bundle_sh = open(os.path.join(root, 'make_windows_bundle.sh'), encoding='utf-8').read()
@@ -121,7 +121,7 @@ print("  OK: server/*.py 전체가 make_windows_bundle.sh에 포함됨")
 PY
 
 echo "=== [5/8] 양식 보관함 등록·출력 왕복 스모크 테스트 ==="
-python3 -I - "$ROOT" <<'PY'
+python3 -I -B - "$ROOT" <<'PY'
 import io, os, sys, tempfile, zipfile, xml.etree.ElementTree as ET
 root = sys.argv[1]
 sys.path.insert(0, os.path.join(root, 'server'))
@@ -162,7 +162,7 @@ echo "  OK: 잔여 브랜드명 없음 + PowerShell UTF-8 BOM 정상"
 echo "=== [7/8] 동봉 스킬(kr-investigator-skills) 무결성 및 회귀 테스트 ==="
 # 동봉본은 릴리스 태그를 그대로 복사한 것이어야 한다(scripts/sync_skills.sh). 직접 고친 흔적이 있으면 막는다.
 SK="$ROOT/vendor/kr-investigator-skills"
-python3 -I - "$SK" <<'PY'
+python3 -I -B - "$SK" <<'PY'
 import hashlib, os, sys, unicodedata
 sk = sys.argv[1]
 
@@ -217,7 +217,7 @@ if [ -n "$(find "$SK" -name '__pycache__' -o -name '*.pyc')" ]; then
 fi
 
 echo "=== [8/8] 오프라인 보안 잠금 및 외부 통신 차단 검증 ==="
-python3 -I - "$ROOT" <<'PY'
+python3 -I -B - "$ROOT" <<'PY'
 import json, os, pathlib, re, socket, sys, threading, urllib.request
 root = pathlib.Path(sys.argv[1])
 
@@ -282,6 +282,13 @@ for fn_name, call in (
 assert offline_guard.is_loopback_host('127.0.0.1') and offline_guard.is_loopback_host('localhost') and offline_guard.is_loopback_host('::1')
 assert not offline_guard.is_loopback_host('8.8.8.8') and not offline_guard.is_loopback_host('example.com')
 assert "connect-src 'self'" in app._CSP and '127.0.0.1:11434' in app._CSP, f'CSP 오류: {app._CSP}'
+_script_src = [d for d in app._CSP.split(';') if d.strip().startswith('script-src')]
+assert _script_src and _script_src[0].strip() == "script-src 'self'", f'CSP script-src 에 인라인 허용이 남음: {app._CSP}'
+import glob as _glob, re as _re
+for _f in _glob.glob(os.path.join(os.getcwd(), 'web', '*.html')) + _glob.glob(os.path.join(os.getcwd(), 'web', '*.js')):
+    _t = open(_f, encoding='utf-8').read()
+    assert not (_f.endswith('.html') and _re.search(r'<script(?![^>]*\bsrc=)[^>]*>', _t)), f'인라인 <script> 가 있음(CSP로 막힘): {_f}'
+    assert not _re.search(r'\son(click|error|load|input|change|submit|keydown|keyup|mouse\w+)\s*=\s*["\']', _t), f'HTML 이벤트 속성이 있음(CSP로 막힘): {_f}'
 captured = {}
 class _MockHandler(app.Handler):
     def __init__(self):
@@ -300,13 +307,15 @@ assert offline_guard.status().get('installed') is True
 assert offline_guard.status().get('nodeGuard') is True, 'Node 하위 프로세스용 오프라인 잠금(NODE_OPTIONS)이 주입되지 않았습니다'
 print('  OK: 외부 URL 0건 + npm 화이트리스트(kordoc) + 런타임 외부연결/DNS 차단 + CSP 헤더 검증 통과')
 PY
-PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_security.py" || { echo "  실패: 보안 경계 회귀 테스트"; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_security.py" || { echo "  실패: 보안 경계 회귀 테스트"; exit 1; }
 echo "  OK: 보안 경계 회귀 테스트(폴더 허용·실행 파일 열기·도구 확인 기본값·UDP·Node 외부 연결 차단) 통과"
 # 원문 충실성·데이터 보존 회귀 테스트(2단계): 대화 기록 저장, HWPX 쓰기·양식 등록, 원문 대조 검증기
-PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_state.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 대화 기록 저장 회귀 테스트(scripts/test_state.py)" >&2; exit 1; }
-PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_hwpx.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] HWPX·양식 회귀 테스트(scripts/test_hwpx.py)" >&2; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_state.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 대화 기록 저장 회귀 테스트(scripts/test_state.py)" >&2; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_hwpx.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] HWPX·양식 회귀 테스트(scripts/test_hwpx.py)" >&2; exit 1; }
 node "$ROOT/scripts/test_verifier.mjs" >/dev/null || { echo "  [실패] 원문 대조 검증기 회귀 테스트(scripts/test_verifier.mjs)" >&2; exit 1; }
-echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(억·항·호·이름·진술 주체) 회귀 테스트 통과"
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_pipeline.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 원문 보존 정제 게이트 시험(scripts/test_pipeline.py)" >&2; exit 1; }
+node "$ROOT/scripts/test_gates.mjs" >/dev/null || { echo "  [실패] 게이트형 파이프라인 시험(scripts/test_gates.mjs)" >&2; exit 1; }
+echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(억·항·호·이름·진술 주체) + 게이트 G0~G7 실패 경로 시험 통과"
 
 echo ""
 echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"

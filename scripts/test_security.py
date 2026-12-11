@@ -152,6 +152,119 @@ class ToolConfirm(unittest.TestCase):
             self.assertNotIn('generate_document', s.get('tools') or {}, name + ': 파일을 쓰는 도구가 기본으로 켜져 있음')
 
 
+class McpGate(unittest.TestCase):
+    """/api/mcp/prepare·call: 프로젝트 폴더 밖 경로 차단, 토큰 없이는 실행 안 함."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='jogamdo-gate-')
+        self.saved = (app.FOLDERS, set(app.picked_folders), app.MCP, mcp.CONFIG, mcp.LOG_DIR)
+        app.FOLDERS = os.path.join(self.tmp, 'data', 'folders.json')
+        mcp.CONFIG, mcp.LOG_DIR = os.path.join(self.tmp, 'mcp.json'), self.tmp
+        with open(mcp.CONFIG, 'w', encoding='utf-8') as f:
+            json.dump({'servers': {'k': {'command': sys.executable, 'args': ['-I', '-c', 'pass'],
+                                         'tools': {'parse_document': ['file_path'], 'compare_documents': None}}}}, f)
+        self.proj = os.path.join(self.tmp, 'proj')
+        self.outside = os.path.join(self.tmp, 'outside')
+        for d in (self.proj, self.outside):
+            os.makedirs(d)
+        self.inner = os.path.join(self.proj, 'a.txt')
+        self.secret = os.path.join(self.outside, 's.txt')
+        for p in (self.inner, self.secret):
+            open(p, 'w').close()
+        app.picked_folders.clear()
+        app._remember_folder(self.proj)
+        self.calls = []
+
+        class Fake(mcp.Manager):
+            def call(inner, name, tool, args):
+                self.calls.append((name, tool, args))
+                return 'ok', False
+        app.MCP = Fake()
+        app._mcp_tokens.clear()
+
+    def tearDown(self):
+        app.FOLDERS, picked, app.MCP, mcp.CONFIG, mcp.LOG_DIR = self.saved
+        app.picked_folders.clear()
+        app.picked_folders.update(picked)
+        app._mcp_tokens.clear()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def prep(self, args, tool='parse_document', folder=True):
+        return app.mcp_prepare({'server': 'k', 'tool': tool, 'arguments': args, 'folder': self.proj if folder else ''})
+
+    def test_outside_path_refused(self):
+        r = self.prep({'file_path': self.secret})
+        self.assertIn('error', r)
+        self.assertNotIn('token', r)
+        self.assertEqual(self.calls, [])
+
+    def test_relative_escape_refused(self):
+        self.assertIn('error', self.prep({'file_path': '../outside/s.txt'}))
+
+    def test_symlink_out_of_folder_refused(self):
+        link = os.path.join(self.proj, 'link.txt')
+        try:
+            os.symlink(self.secret, link)
+        except (OSError, NotImplementedError):
+            self.skipTest('심볼릭 링크를 만들 수 없는 환경')
+        self.assertIn('error', self.prep({'file_path': link}))
+
+    def test_inside_path_gets_token_and_confirm(self):
+        for v in (self.inner, 'a.txt'):
+            r = self.prep({'file_path': v})
+            self.assertTrue(r.get('token'), r)
+            self.assertIs(r['confirm'], True)
+
+    def test_unlisted_key_absolute_existing_path_checked(self):
+        self.assertIn('error', self.prep({'x': self.secret}, tool='compare_documents'))
+        self.assertIn('error', self.prep({'items': [{'doc': self.secret}]}, tool='compare_documents'))
+        self.assertIn('token', self.prep({'x': self.inner, 'note': 'hello'}, tool='compare_documents'))
+
+    def test_no_folder_with_path_refused(self):
+        r = self.prep({'file_path': self.inner}, folder=False)
+        self.assertIn('error', r)
+        self.assertIn('폴더', r['error'])
+        # 폴더가 사용자가 고른 목록에 없으면 같은 취급
+        r = app.mcp_prepare({'server': 'k', 'tool': 'parse_document', 'arguments': {'file_path': self.secret}, 'folder': self.outside})
+        self.assertIn('error', r)
+
+    def test_tool_not_in_allowlist_refused_at_prepare(self):
+        r = self.prep({'output_path': os.path.join(self.proj, 'x.hwpx')}, tool='generate_document')
+        self.assertIn('error', r)
+        self.assertNotIn('token', r)
+
+    def test_call_without_valid_token_refused(self):
+        for req in ({'server': 'k', 'tool': 'parse_document', 'arguments': {'file_path': self.inner}},
+                    {'token': 'bogus', 'server': 'k', 'tool': 'parse_document', 'arguments': {}}, {'token': None}):
+            r = app.mcp_call(req)
+            self.assertIs(r['isError'], True)
+        self.assertEqual(self.calls, [])
+
+    def test_token_single_use(self):
+        t = self.prep({'file_path': self.inner})['token']
+        self.assertIs(app.mcp_call({'token': t})['isError'], False)
+        self.assertIs(app.mcp_call({'token': t})['isError'], True)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_expired_token_refused(self):
+        t = self.prep({'file_path': self.inner})['token']
+        exp, *rest = app._mcp_tokens[t]
+        app._mcp_tokens[t] = (exp - app.MCP_TOKEN_TTL - 1, *rest)
+        self.assertIs(app.mcp_call({'token': t})['isError'], True)
+        self.assertEqual(self.calls, [])
+
+    def test_call_uses_stored_arguments(self):
+        t = self.prep({'file_path': self.inner})['token']
+        r = app.mcp_call({'token': t, 'server': 'x', 'tool': 'compare_documents', 'arguments': {'file_path': self.secret}})
+        self.assertIs(r['isError'], False)
+        self.assertEqual(self.calls, [('k', 'parse_document', {'file_path': self.inner})])
+
+    def test_token_store_is_capped(self):
+        for _ in range(app.MCP_TOKEN_MAX + 10):
+            self.prep({'file_path': self.inner})
+        self.assertLessEqual(len(app._mcp_tokens), app.MCP_TOKEN_MAX)
+
+
 class UploadPrecheck(unittest.TestCase):
     """5. 올린 자료에 근거 번호([S001])가 이미 있거나 AI 지시문 의심 줄이 있으면 올리기 단계에서 걸러야 한다(원문은 그대로)."""
     @unittest.skipUnless(NODE, 'node 없음')

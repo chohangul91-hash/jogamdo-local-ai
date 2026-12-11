@@ -332,6 +332,23 @@ def cleanup():
             _drop_ocr_cache(d)
 
 
+def purge_all():
+    """사건 종결: 나이와 관계없이 작업 폴더를 모두 지운다(JOBS 안의 폴더만). 지운 개수를 돌려준다."""
+    if not os.path.isdir(JOBS):
+        return 0
+    root = os.path.realpath(JOBS)
+    n = 0
+    for d in os.listdir(JOBS):
+        p = os.path.join(JOBS, d)
+        if os.path.islink(p) or not os.path.isdir(p) or not os.path.realpath(p).startswith(root + os.sep):
+            continue
+        shutil.rmtree(p, ignore_errors=True)
+        _drop_ocr_cache(d)
+        jobs.pop(d, None)
+        n += 1
+    return n
+
+
 def start_stream(name, stream, length, limit=1024 * 1024 * 1024):
     """대용량 PDF 를 통째로 메모리에 올리지 않고 1MB 씩 source.pdf 로 받아 작업을 시작한다."""
     if length <= 0:
