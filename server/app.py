@@ -17,6 +17,8 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I 모드에서도 mcp.py 를 찾도록
+import offline_guard
+offline_guard.install()  # 프로세스 전역 외부 네트워크·DNS 연결 원천 차단
 import agency
 import mcp
 import hwpx
@@ -53,6 +55,18 @@ VISION_MODEL = 'qwen3-vl:8b-instruct'
 IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.gif', '.heic', '.webp', '.bmp', '.tif', '.tiff')
 PORT = int(os.environ.get('LOCAL_AI_PORT', '11435'))
 ALLOWED_HOSTS = {'127.0.0.1:%d' % PORT, 'localhost:%d' % PORT}
+_CSP = (
+    "default-src 'self' 'unsafe-inline' data: blob:; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' " + OLLAMA + "; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
 
 MAX_UPLOAD = 150 * 1024 * 1024
 MAX_CHARS = 200000
@@ -731,6 +745,10 @@ class Handler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Security-Policy', _CSP)
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
         super().end_headers()
 
     def _guard(self, api):
@@ -776,6 +794,7 @@ class Handler(SimpleHTTPRequestHandler):
                 'customTemplates': templates_mgr.config_summary(),
                 'hwpImportSupported': templates_mgr.kordoc_hwp_status(),
                 'skills': skills.info(NODE),  # 동봉 조사·감사 스킬 버전·사용 가능 여부
+                'offlineGuard': offline_guard.status(),
             })
         if url.path == '/api/home':
             return self._json({'home': os.path.expanduser('~')})

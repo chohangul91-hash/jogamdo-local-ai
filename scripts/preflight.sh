@@ -5,20 +5,20 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
-echo "=== [1/7] 파이썬 모듈 문법 및 임포트 검증 ==="
+echo "=== [1/8] 파이썬 모듈 문법 및 임포트 검증 ==="
 for f in "$ROOT"/server/*.py; do
   python3 -I -m py_compile "$f"
 done
 python3 -I - "$ROOT" <<'PY'
 import os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], 'server'))
-import agency, app, mcp, hwpx, regs, redact, dismiss, templates_mgr, skills
+import offline_guard, agency, app, mcp, hwpx, regs, redact, dismiss, templates_mgr, skills
 assert os.path.isfile(app.NODE), f'app.NODE 없음: {app.NODE}'
 assert os.path.isfile(app.KORDOC_CLI), f'app.KORDOC_CLI 없음: {app.KORDOC_CLI}'
-print(f'  OK: server/*.py 9개 모듈 임포트 정상 (node: {app.NODE})')
+print(f'  OK: server/*.py 10개 모듈 임포트 정상 (node: {app.NODE})')
 PY
 
-echo "=== [2/7] 쉘 스크립트 문법 검증 ==="
+echo "=== [2/8] 쉘 스크립트 문법 검증 ==="
 for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT/install_mac_dock.sh" "$ROOT/scripts/preflight.sh" "$ROOT/scripts/sync_skills.sh" "$ROOT/조감도.app/Contents/MacOS/launcher" "$ROOT/조감도 끄기.app/Contents/MacOS/stopper"; do
   if [ ! -f "$f" ]; then
     echo "  [실패] 파일 없음: $f" >&2
@@ -28,7 +28,7 @@ for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT
 done
 echo "  OK: 모든 쉘·앱 런처 문법 정상"
 
-echo "=== [3/7] kordoc 버전 및 HWP→HWPX(to-hwpx) 변환 검증 ==="
+echo "=== [3/8] kordoc 버전 및 HWP→HWPX(to-hwpx) 변환 검증 ==="
 if [ ! -f "$ROOT/mcp/node_modules/kordoc/package.json" ]; then
   echo "  [실패] mcp/node_modules/kordoc 이 설치되어 있지 않습니다. cd mcp && npm ci 를 실행하세요." >&2
   exit 1
@@ -46,7 +46,7 @@ PY
 KORDOC_OFFLINE=1 node "$ROOT/mcp/node_modules/kordoc/dist/cli.js" to-hwpx --help >/dev/null
 echo "  OK: kordoc to-hwpx 서브커맨드 동작 확인"
 
-echo "=== [4/7] 윈도우 번들 스크립트 파일 누락 검증 ==="
+echo "=== [4/8] 윈도우 번들 스크립트 파일 누락 검증 ==="
 python3 -I - "$ROOT" <<'PY'
 import glob, os, sys
 root = sys.argv[1]
@@ -62,7 +62,7 @@ if missing:
 print("  OK: server/*.py 전체가 make_windows_bundle.sh에 포함됨")
 PY
 
-echo "=== [5/7] 양식 보관함 등록·출력 왕복 스모크 테스트 ==="
+echo "=== [5/8] 양식 보관함 등록·출력 왕복 스모크 테스트 ==="
 python3 -I - "$ROOT" <<'PY'
 import io, os, sys, tempfile, zipfile, xml.etree.ElementTree as ET
 root = sys.argv[1]
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as td:
 print(f"  OK: kordoc_hwp_status({st['version']}) + 양식 등록/채우기/XML검증 통과")
 PY
 
-echo "=== [6/7] 잔여 임시 브랜드명 및 UTF-8 BOM 검증 ==="
+echo "=== [6/8] 잔여 임시 브랜드명 및 UTF-8 BOM 검증 ==="
 if grep -rn "LocalAudit" "$ROOT/server" "$ROOT/web" "$ROOT/win" "$ROOT/launch.sh" "$ROOT/make_windows_bundle.sh" 2>/dev/null; then
   echo "  [실패] 잔여 LocalAudit 문자열 발견" >&2
   exit 1
@@ -101,7 +101,7 @@ for ps in "$ROOT/win/check.ps1" "$ROOT/win/start.ps1" "$ROOT/win/stop.ps1"; do
 done
 echo "  OK: 잔여 브랜드명 없음 + PowerShell UTF-8 BOM 정상"
 
-echo "=== [7/7] 동봉 스킬(kr-investigator-skills) 무결성 및 회귀 테스트 ==="
+echo "=== [7/8] 동봉 스킬(kr-investigator-skills) 무결성 및 회귀 테스트 ==="
 # 동봉본은 릴리스 태그를 그대로 복사한 것이어야 한다(scripts/sync_skills.sh). 직접 고친 흔적이 있으면 막는다.
 SK="$ROOT/vendor/kr-investigator-skills"
 python3 -I - "$SK" <<'PY'
@@ -158,5 +158,88 @@ if [ -n "$(find "$SK" -name '__pycache__' -o -name '*.pyc')" ]; then
   exit 1
 fi
 
+echo "=== [8/8] 오프라인 보안 잠금 및 외부 통신 차단 검증 ==="
+python3 -I - "$ROOT" <<'PY'
+import json, os, pathlib, re, socket, sys, threading, urllib.request
+root = pathlib.Path(sys.argv[1])
+
+# 1) 실행 코드(server/web/vendor 스크립트) 내 외부 URL 및 0.0.0.0 바인딩 금지
+proto = 'ht' + 'tps?://'
+url_re = re.compile(proto + r'[^\s"\'<>)]+')
+allowed_prefixes = (
+    'ht' + 'tp://127.0.0.1',
+    'ht' + 'tp://localhost',
+    'ht' + 'tp://www.w3.org/2000/svg',
+)
+bad_urls = []
+bad_binds = []
+for folder in ('server', 'web', 'vendor'):
+    base = root / folder
+    if not base.exists():
+        continue
+    for p in sorted(base.rglob('*')):
+        if not p.is_file() or p.suffix not in {'.py', '.html', '.js', '.mjs', '.css', '.ps1', '.swift'}:
+            continue
+        txt = p.read_text(encoding='utf-8', errors='ignore')
+        for u in url_re.findall(txt):
+            if not any(u.startswith(ap) for ap in allowed_prefixes):
+                bad_urls.append(f'{p.relative_to(root)}: {u}')
+        if folder == 'server' and '0.0.0.0' in txt:
+            bad_binds.append(str(p.relative_to(root)))
+if bad_urls:
+    sys.stderr.write('  [실패] 허용되지 않은 외부 URL 발견:\n  ' + '\n  '.join(bad_urls[:10]) + '\n')
+    sys.exit(1)
+if bad_binds:
+    sys.stderr.write('  [실패] 외부 노출 바인딩(0.0.0.0) 발견: ' + ', '.join(bad_binds) + '\n')
+    sys.exit(1)
+
+# 2) mcp/package.json 의존성 화이트리스트 검증 (kordoc 외 임의 패키지 유입 차단)
+pkg = json.loads((root / 'mcp' / 'package.json').read_text(encoding='utf-8'))
+deps = sorted((pkg.get('dependencies') or {}).keys())
+dev_deps = sorted((pkg.get('devDependencies') or {}).keys())
+if deps != ['kordoc'] or dev_deps:
+    sys.stderr.write(f'  [실패] mcp/package.json 비허가 의존성 감지: deps={deps}, devDependencies={dev_deps}\n')
+    sys.exit(1)
+
+# 3) 런타임 오프라인 잠금(offline_guard) + CSP 헤더 실동작 검증
+sys.path.insert(0, str(root / 'server'))
+import offline_guard, app
+assert offline_guard.is_installed(), 'offline_guard 가 활성화되지 않았습니다'
+
+for fn_name, call in (
+    ('urllib.urlopen', lambda: urllib.request.urlopen('ht' + 'tps://example.com', timeout=1)),
+    ('socket.getaddrinfo', lambda: socket.getaddrinfo('example.com', 443)),
+    ('socket.create_connection', lambda: socket.create_connection(('8.8.8.8', 53), timeout=1)),
+    ('socket.connect', lambda: socket.socket().connect(('8.8.8.8', 53))),
+):
+    blocked = False
+    try:
+        call()
+    except PermissionError:
+        blocked = True
+    assert blocked, f'외부 연결이 차단되지 않음: {fn_name}'
+
+# 4) CSP·보안 헤더 및 루프백 허용 판별 확인 (포트 바인딩 없이 메모리 내 검증)
+assert offline_guard.is_loopback_host('127.0.0.1') and offline_guard.is_loopback_host('localhost') and offline_guard.is_loopback_host('::1')
+assert not offline_guard.is_loopback_host('8.8.8.8') and not offline_guard.is_loopback_host('example.com')
+assert "connect-src 'self'" in app._CSP and '127.0.0.1:11434' in app._CSP, f'CSP 오류: {app._CSP}'
+captured = {}
+class _MockHandler(app.Handler):
+    def __init__(self):
+        self._headers_buffer = []
+        self.request_version = 'HTTP/1.1'
+    def send_header(self, k, v):
+        captured[k] = v
+    def flush_headers(self):
+        pass
+_MockHandler().end_headers()
+assert captured.get('Content-Security-Policy') == app._CSP, f'CSP 헤더 누락: {captured}'
+assert captured.get('X-Frame-Options') == 'DENY', f'X-Frame-Options 누락: {captured}'
+assert captured.get('X-Content-Type-Options') == 'nosniff', f'X-Content-Type-Options 누락: {captured}'
+assert captured.get('Referrer-Policy') == 'no-referrer', f'Referrer-Policy 누락: {captured}'
+assert offline_guard.status().get('installed') is True
+print('  OK: 외부 URL 0건 + npm 화이트리스트(kordoc) + 런타임 외부연결/DNS 차단 + CSP 헤더 검증 통과')
+PY
+
 echo ""
-echo "✅ 모든 배포 전 점검(7/7)을 통과했습니다!"
+echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"

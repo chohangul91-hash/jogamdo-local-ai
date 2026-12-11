@@ -11,9 +11,6 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "kordoc": "^4.25.73",
-    "korean-law-mcp": "^4.15.14",
-    "mcp-remote": "^0.15.2",
-    "sharp": "^0.35.5"
+    "kordoc": "^4.25.73"
   }
 }
