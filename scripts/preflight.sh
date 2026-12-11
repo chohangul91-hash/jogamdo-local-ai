@@ -45,6 +45,44 @@ print(f"  OK: kordoc {installed} (package.json: {declared})")
 PY
 KORDOC_OFFLINE=1 node "$ROOT/mcp/node_modules/kordoc/dist/cli.js" to-hwpx --help >/dev/null
 echo "  OK: kordoc to-hwpx 서브커맨드 동작 확인"
+# 윈도우 번들 기본 mcp.json 으로 kordoc MCP 서버를 실제로 띄워 도구 목록을 받는다(SDK 손상·도구 이름 변경 감지)
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$ROOT" <<'PY'
+import json, os, re, shutil, sys, tempfile
+root = sys.argv[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(root, 'server'))
+import mcp
+sh = open(os.path.join(root, 'make_windows_bundle.sh'), encoding='utf-8').read()
+conf = json.loads(re.search(r"cat > \"\$OUT/data/mcp\.json\" <<'JSON'\n(.*?)\nJSON\n", sh, re.S).group(1))
+tmp = tempfile.mkdtemp(prefix='jogamdo-mcp-')
+try:
+    for s in conf['servers'].values():  # 번들의 node.exe·{HOME} 자리를 이 PC 값으로 바꾼다
+        s['command'] = shutil.which('node') or 'node'
+        s['env'] = {k: v.replace('{HOME}', tmp) for k, v in (s.get('env') or {}).items()}
+    mcp.CONFIG, mcp.LOG_DIR = os.path.join(tmp, 'mcp.json'), tmp
+    with open(mcp.CONFIG, 'w', encoding='utf-8') as f:
+        json.dump(conf, f, ensure_ascii=False)
+    man = mcp.Manager()
+    try:
+        cat = man.catalog()
+    finally:
+        man.stop_all()
+    bad = []
+    for c in cat:
+        want = set((conf['servers'][c['name']].get('tools') or {}).keys())
+        got = {t['name'] for t in c['tools']}
+        if c.get('error') or not got or want - got:
+            bad.append('%s: %s' % (c['name'], c.get('error') or '없는 도구 %s' % sorted(want - got)))
+    if bad:
+        for n in os.listdir(tmp):
+            if n.endswith('.log'):
+                sys.stderr.write(open(os.path.join(tmp, n), encoding='utf-8', errors='replace').read()[-800:])
+        sys.stderr.write('  [실패] 번들 MCP 도구 서버 기동 실패: %s — cd mcp && npm ci --ignore-scripts 필요\n' % '; '.join(bad))
+        sys.exit(1)
+    print('  OK: 번들 MCP 설정으로 도구 서버 기동·도구 목록 확인(%s)' % ', '.join('%s %d개' % (c['name'], len(c['tools'])) for c in cat))
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+PY
 
 echo "=== [4/8] 윈도우 번들 스크립트 파일 누락 검증 ==="
 python3 -I - "$ROOT" <<'PY'

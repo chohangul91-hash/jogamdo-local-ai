@@ -68,6 +68,11 @@ PY
     echo "[차단] 번들 kordoc CLI에 to-hwpx 명령이 없습니다. kordoc을 최신 버전으로 업데이트하세요." >&2
     exit 1
   fi
+  # 압축이 덜 풀린 설치(SDK dist 누락)는 버전 검사로 안 잡히므로 MCP 진입점 파일을 직접 확인한다
+  if [ ! -f "$OUT/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js" ]; then
+    echo "[차단] 번들 mcp/node_modules 의 MCP SDK가 손상되었습니다(dist 없음). cd mcp && npm ci --ignore-scripts 후 다시 실행하세요." >&2
+    exit 1
+  fi
 fi
 
 echo "3/6 코드·화면·양식·기관 설정"
@@ -152,6 +157,18 @@ with zipfile.ZipFile(out + '.part', 'w', allowZip64=True) as z:
             z.write(full, arc, compress_type=zipfile.ZIP_STORED if big else zipfile.ZIP_DEFLATED)
     for d in ('data', 'logs', 'outputs'):
         z.writestr(zipfile.ZipInfo('JoGamDo/%s/' % d), '')
+    # data/ 는 이 폴더에서 시험 실행한 대화 기록이 섞일 수 있어 통째로 빼고, 번들 기본 도구 설정만 넣는다
+    conf = os.path.join(src, 'data', 'mcp.json')
+    if os.path.isfile(conf):
+        z.write(conf, 'JoGamDo/data/mcp.json')
+    names = set(z.namelist())
+need = ['JoGamDo/data/mcp.json', 'JoGamDo/mcp/node_modules/kordoc/dist/cli.js',
+        'JoGamDo/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js']
+missing = [n for n in need if n not in names]
+if missing:
+    os.remove(out + '.part')
+    sys.stderr.write('[차단] 압축 파일에 필수 파일이 없습니다: %s\n' % ', '.join(missing))
+    sys.exit(1)
 os.replace(out + '.part', out)
 print('압축 파일:', out, round(os.path.getsize(out) / 1e9, 2), 'GB')
 PY
