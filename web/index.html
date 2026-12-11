@@ -5890,13 +5890,13 @@ $('engineBadge').onclick = () => { checkServer(); refreshEngineBadge(); };
 
 function updateRegsBadge(n) {
   REGS_COUNT = n;
-  $('openRegs').innerHTML = ICO_BOOK + '<span>규정 보관함</span>' + (n ? `<span class="nav-meta">${n}건</span>` : '');
+  $('openRegs').innerHTML = '<span>규정 보관함</span>' + (n ? `<span class="nav-meta">${n}건</span>` : '');
 }
 
 function updateTplBadge() {
   const n = Object.keys(CUSTOM_TEMPLATES || {}).length;
   const btn = $('openTemplates');
-  if (btn) btn.innerHTML = ICO_DOC + '<span>양식 보관함</span>' + (n ? `<span class="nav-meta">${n}건</span>` : '');
+  if (btn) btn.innerHTML = '<span>양식 보관함</span>' + (n ? `<span class="nav-meta">${n}건</span>` : '');
 }
 
 function applyTheme(theme) {
