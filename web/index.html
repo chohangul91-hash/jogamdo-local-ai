@@ -1276,11 +1276,15 @@
   .chat-item.active {
     background: var(--panel); box-shadow: var(--shadow-xs), 0 0 0 1px var(--line);
   }
-  .chat-item.active::before {
-    content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px;
-    border-radius: 0 3px 3px 0; background: var(--accent);
+  aside .chat-item.active::before { display: none; }
+  aside .chat-item:hover .chat-tag {
+    background: rgba(223, 186, 102, .20); color: #FAF0D7;
   }
-  .chat-item.active .chat-tag:not([data-kind="chat"]) { background: var(--tint); color: var(--accent); }
+  aside .chat-item.active .chat-tag,
+  aside .chat-item.active .chat-tag:not([data-kind="chat"]) {
+    background: rgba(223, 186, 102, .24); color: #F7DF9C;
+    border: 1px solid rgba(223, 186, 102, .45);
+  }
 
   /* 상단 헤더: 단일 줄 고정(flex-wrap: nowrap) — 서식 이름이 길어져도 종료 버튼이 2줄로 내려가지 않게 구조 고정 */
   header {
@@ -1693,29 +1697,23 @@
 
   <div class="side-nav">
     <button type="button" id="openDismiss" class="nav-row" title="사건기록 표지 일괄 생성 · AI 조사기록목록 자동 정리">
-      <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
       <span>사건철 정리</span>
       <span class="nav-meta">표지·목록</span>
     </button>
     <button type="button" id="openRedact" class="nav-row" title="PDF 사건기록의 개인정보를 찾아 검게 가린 사본을 만들어요">
-      <svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="9" y1="12" x2="15" y2="12"/></svg>
       <span>PDF 개인정보 가리기</span>
     </button>
     <button type="button" id="openRefine" class="nav-row" title="스캔 PDF·HWP·이미지를 원문 그대로 깔끔한 .txt 사건기록으로 1차 정제해요 (선택)">
-      <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="12" y2="17"/></svg>
       <span>사건기록 정제</span>
       <span class="nav-meta">추가기능</span>
     </button>
     <button type="button" id="openRegs" class="nav-row" title="근거 규정·법령 관리">
-      <svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
       <span>규정 보관함</span>
     </button>
     <button type="button" id="openTemplates" class="nav-row" title="우리 기관의 빈 HWPX 양식을 등록하면 AI가 1회 구조를 인식해 앞으로 계속 자동 적용해요">
-      <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
       <span>양식 보관함</span>
     </button>
     <button type="button" id="openGuide" class="nav-row" title="사건 자료 첨부 요령·실무 사용 가이드">
-      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       <span>사용 가이드</span>
     </button>
   </div>
