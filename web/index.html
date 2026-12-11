@@ -1242,9 +1242,42 @@
   aside .search-wrap input { color: #FAF4E8; }
   aside .search-wrap input::placeholder { color: rgba(236, 224, 200, .5); }
   aside .search-wrap .kbd { background: rgba(255, 255, 255, .08); color: rgba(236, 224, 200, .7); border-color: rgba(223, 186, 102, .22); }
-  aside .project-bar { background: rgba(255, 250, 240, .07); border-color: rgba(223, 186, 102, .22); }
-  aside .project-bar select { color: #FAF4E8; }
-  aside .project-bar option { background: #15223B; color: #FAF4E8; }
+  aside .proj-section {
+    display: flex; flex-direction: column; gap: 3px;
+    padding: 4px 2px 6px; border-bottom: 1px solid rgba(223, 186, 102, .18);
+  }
+  aside .proj-head {
+    display: flex; align-items: center; gap: 6px; padding: 2px 6px;
+  }
+  aside .proj-head-title {
+    font-size: 11.5px; font-weight: 700; letter-spacing: .02em;
+    color: rgba(236, 224, 200, .74);
+  }
+  aside .proj-clear {
+    margin-left: 2px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    background: rgba(223, 186, 102, .16); color: #F7DF9C; border: 1px solid rgba(223, 186, 102, .35);
+    cursor: pointer;
+  }
+  aside .proj-clear:hover { background: rgba(223, 186, 102, .26); color: #FFF8E6; }
+  aside .proj-head .spacer { flex: 1; }
+  aside .proj-list { display: flex; flex-direction: column; gap: 2px; }
+  aside .proj-item {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px;
+    cursor: pointer; color: rgba(244, 237, 224, .88); transition: background .12s ease;
+  }
+  aside .proj-item:hover { background: rgba(223, 186, 102, .12); }
+  aside .proj-item.active {
+    background: rgba(252, 248, 238, .14); color: #FFFBF2;
+    border-left: 3px solid #DFBA66; border-radius: 4px 8px 8px 4px;
+    box-shadow: inset 0 0 0 1px rgba(223, 186, 102, .24);
+  }
+  aside .proj-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  aside .proj-item-name { font-size: 12.8px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  aside .proj-item-folder { font-size: 11px; color: rgba(236, 224, 200, .64); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  aside .proj-item.active .proj-item-folder { color: #F2D28B; }
+  aside .proj-item .proj-edit { visibility: hidden; padding: 2px 4px; opacity: .75; }
+  aside .proj-item:hover .proj-edit, aside .proj-item.active .proj-edit { visibility: visible; }
+  aside .proj-item .proj-edit:hover { opacity: 1; }
   aside .ico { color: rgba(236, 224, 200, .78); }
   aside button.icon { color: rgba(236, 224, 200, .82); }
   aside button.icon:hover { background: rgba(223, 186, 102, .16); color: #F5D993; }
@@ -1690,15 +1723,17 @@
     </div>
   </div>
 
-  <div class="project-bar">
-    <svg class="ico proj-ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-    <select id="project" title="사건 프로젝트 선택"></select>
-    <button type="button" id="editProject" class="icon" title="프로젝트 설정" aria-label="프로젝트 설정">
-      <svg class="ico" viewBox="0 0 24 24" style="width:13.5px;height:13.5px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-    </button>
-    <button type="button" id="addProject" class="icon" title="새 프로젝트" aria-label="새 프로젝트">
-      <svg class="ico" viewBox="0 0 24 24" style="width:14px;height:14px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-    </button>
+  <div class="proj-section">
+    <div class="proj-head">
+      <span class="proj-head-title">프로젝트</span>
+      <button type="button" id="clearProject" class="proj-clear" hidden title="일반 대화 목록으로 돌아가기">전체</button>
+      <span class="spacer"></span>
+      <button type="button" id="addProject" class="icon" title="새 프로젝트 추가" aria-label="새 프로젝트 추가">
+        <svg class="ico" viewBox="0 0 24 24" style="width:14px;height:14px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+    </div>
+    <div id="projectList" class="proj-list"></div>
+    <select id="project" hidden></select>
   </div>
 
   <div id="chats"></div>
@@ -2392,7 +2427,31 @@ function renderProjects() {
   $('project').innerHTML = '<option value="">일반 대화</option>' +
     state.projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   $('project').value = projectSel;
-  $('editProject').disabled = !projectSel;
+  if ($('clearProject')) $('clearProject').hidden = !projectSel;
+  const list = $('projectList');
+  if (!list) return;
+  list.innerHTML = '';
+  state.projects.forEach(p => {
+    const folderName = (p.folder || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+    const row = document.createElement('div');
+    row.className = 'proj-item' + (p.id === projectSel ? ' active' : '');
+    row.title = p.folder ? `${p.name} (${p.folder})` : p.name;
+    row.innerHTML =
+      `<div class="proj-item-text">` +
+        `<span class="proj-item-name">${esc(p.name)}</span>` +
+        (folderName ? `<span class="proj-item-folder">${esc(folderName)}</span>` : '') +
+      `</div>` +
+      `<button type="button" class="icon proj-edit" title="프로젝트 설정" aria-label="프로젝트 설정">` +
+        `<svg class="ico" viewBox="0 0 24 24" style="width:13px;height:13px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>` +
+      `</button>`;
+    row.onclick = () => {
+      projectSel = (projectSel === p.id) ? '' : p.id;
+      pref('project', projectSel);
+      switchProject();
+    };
+    row.querySelector('.proj-edit').onclick = e => { e.stopPropagation(); openProjectDlg(p); };
+    list.appendChild(row);
+  });
 }
 
 async function loadProjectCtx(force) {
@@ -2524,7 +2583,8 @@ $('deleteProject').onclick = () => {
   save(); dlg.close(); switchProject();
 };
 $('addProject').onclick = () => openProjectDlg(null);
-$('editProject').onclick = () => project(projectSel) && openProjectDlg(project(projectSel));
+if ($('editProject')) $('editProject').onclick = () => project(projectSel) && openProjectDlg(project(projectSel));
+if ($('clearProject')) $('clearProject').onclick = () => { projectSel = ''; pref('project', ''); switchProject(); };
 $('project').onchange = () => { projectSel = $('project').value; pref('project', projectSel); switchProject(); };
 
 function switchProject(keepWelcome = false) {
