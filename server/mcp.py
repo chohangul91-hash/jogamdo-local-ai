@@ -186,7 +186,7 @@ class Manager:
         out = []
         for name, conf in self.config()['servers'].items():
             item = {'name': name, 'label': conf.get('label', name), 'description': conf.get('description', ''),
-                    'confirm': conf.get('confirm', False), 'tools': []}
+                    'confirm': conf.get('confirm', True), 'tools': []}  # 실행 전 확인을 끄려면 설정에 명시해야 한다(기본은 확인)
             try:
                 allow = conf.get('tools')  # {도구: [남길 입력 항목] 또는 null(전부)} — 작은 모델용으로 설명을 줄인다
                 for t in self.server(name).list_tools():
@@ -201,6 +201,10 @@ class Manager:
         return out
 
     def call(self, name, tool, args):
+        # 화면의 도구 목록(catalog)뿐 아니라 실행 단계에서도 설정의 허용 도구만 부른다(/api/mcp/call 직접 호출 대비)
+        allow = (self.config()['servers'].get(name) or {}).get('tools')
+        if isinstance(allow, dict) and tool not in allow:
+            raise MCPError('설정에서 허용하지 않은 도구: %s' % tool)
         return self.server(name).call(tool, args)
 
     def stop_all(self):

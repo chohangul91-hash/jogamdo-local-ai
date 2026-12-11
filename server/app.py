@@ -77,6 +77,13 @@ DOC_EXT = {'.pdf', '.docx', '.hwpx', '.hwp', '.pptx', '.xlsx'}
 SKIP_DIRS = {'node_modules', '__pycache__', 'venv', '.venv', 'dist', 'build'}
 
 picked_folders = set()
+# 사용자가 폴더 선택 창(/api/pick-folder)으로 고른 폴더만 서버가 따로 기억한다. 화면이 보내는 대화 기록(state.json)의
+# projects[].folder 는 같은 출처 스크립트가 PUT /api/state 로 아무 값이나 적어 넣을 수 있으므로 읽기·쓰기 허용 근거로 쓰지 않는다.
+FOLDERS = os.path.join(BASE, 'data', 'folders.json')
+_FOLDERS_LOCK = threading.Lock()
+# 열기(open·startfile)로 실행될 수 있는 앱 묶음·스크립트·실행 파일은 열지 않고 위치만 보여 준다(문서·그림만 연다).
+_OPEN_OK = {'.hwpx', '.hwp', '.pdf', '.txt', '.md', '.docx', '.xlsx', '.pptx', '.csv', '.png', '.jpg', '.jpeg'}
+_BUNDLE_DIRS = ('.app', '.pkg', '.mpkg', '.bundle', '.workflow', '.action', '.prefpane', '.kext')
 
 
 class ExtractError(Exception):
@@ -706,10 +713,57 @@ def save_state(state):
             raise StateError('대화 기록을 저장하지 못했어요. 저장 장치 연결을 확인해 주세요.') from e
 
 
-def allowed_folder(folder):
+def _read_folders():
+    try:
+        with open(FOLDERS, encoding='utf-8') as f:
+            data = json.load(f)
+        return {p for p in data if isinstance(p, str)} if isinstance(data, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def _write_folders(folders):
+    os.makedirs(os.path.dirname(FOLDERS), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='folders.json.tmp-', dir=os.path.dirname(FOLDERS))
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(sorted(folders), f, ensure_ascii=False, indent=1)
+    os.replace(tmp, FOLDERS)
+
+
+def _seed_folders():
+    """서버 시작 때 한 번: 허용 폴더 목록이 아직 없으면(이전 버전에서 올라온 경우) 기존 대화 기록의 프로젝트 폴더로 만든다."""
+    with _FOLDERS_LOCK:
+        if os.path.exists(FOLDERS):
+            return
+        try:
+            seed = {os.path.realpath(p['folder']) for p in load_state().get('projects', []) if p.get('folder')}
+        except StateError:
+            seed = set()
+        _write_folders(seed)
+
+
+def _remember_folder(folder):
     real = os.path.realpath(folder)
-    known = picked_folders | {os.path.realpath(p.get('folder') or '') for p in load_state().get('projects', [])}
-    return real if folder and real in known else None
+    picked_folders.add(real)
+    with _FOLDERS_LOCK:
+        known = _read_folders()
+        if real not in known:
+            _write_folders(known | {real})
+    return real
+
+
+def allowed_folder(folder):
+    if not folder:
+        return None
+    real = os.path.realpath(folder)
+    return real if real in (picked_folders | _read_folders()) else None
+
+
+def safe_to_open(path):
+    """open(맥)·startfile(윈도우)로 실행되지 않는 대상인지: 폴더(앱 묶음 제외)와 문서·그림 형식만 연다."""
+    if os.path.isdir(path):
+        return not path.rstrip('/\\').lower().endswith(_BUNDLE_DIRS)
+    return os.path.splitext(path)[1].lower() in _OPEN_OK
 
 
 def inside(root, rel):
@@ -932,7 +986,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if r.returncode != 0 or not out.strip():
                     return self._json({'cancelled': True})
                 folder = out.strip().rstrip('/\\') or os.sep
-                picked_folders.add(os.path.realpath(folder))
+                _remember_folder(folder)
                 return self._json({'folder': folder})
             req = json.loads(self._body(10 * 1024 * 1024) or b'{}')
             if url.path == '/api/refine/save':
@@ -1056,6 +1110,10 @@ class Handler(SimpleHTTPRequestHandler):
                 ok_root = any(r and (path == r or path.startswith(r.rstrip(os.sep) + os.sep)) for r in roots)
                 if not (os.path.isfile(path) or os.path.isdir(path)) or not ok_root:
                     return self._json({'error': '파일을 찾을 수 없습니다'})
+                if (os.path.isdir(path) or req.get('open')) and not safe_to_open(path):
+                    # 실행 파일·스크립트·앱 묶음은 열지(실행하지) 않고 탐색기·Finder에서 위치만 보여 준다
+                    subprocess.run(['explorer', '/select,', path] if WIN else ['open', '-R', path], timeout=30)
+                    return self._json({'ok': True, 'revealedOnly': True})
                 if WIN:
                     if os.path.isdir(path) or req.get('open'):
                         os.startfile(path)
@@ -1316,6 +1374,7 @@ if __name__ == '__main__':
         redact.cleanup()  # 서버 시작 시 24시간 지난 가리기 임시 작업 폴더를 즉시 정리한다
     except Exception:
         pass
+    _seed_folders()  # 요청을 받기 전에 허용 폴더 목록을 만든다(그 뒤 대화 기록에 적힌 폴더는 믿지 않는다)
     threading.Thread(target=ollama_watchdog, daemon=True).start()
     _HTTPD = _ReusableHTTPServer(('127.0.0.1', PORT), Handler)
     print(f'[조감도] 웹 서버 실행 중: {OLLAMA.replace(":11434", "")}:{PORT}', flush=True)

@@ -240,6 +240,8 @@ assert captured.get('Referrer-Policy') == 'no-referrer', f'Referrer-Policy 누�
 assert offline_guard.status().get('installed') is True
 print('  OK: 외부 URL 0건 + npm 화이트리스트(kordoc) + 런타임 외부연결/DNS 차단 + CSP 헤더 검증 통과')
 PY
+PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_security.py" || { echo "  실패: 보안 경계 회귀 테스트"; exit 1; }
+echo "  OK: 보안 경계 회귀 테스트(폴더 허용·실행 파일 열기·도구 확인 기본값) 통과"
 
 echo ""
 echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"

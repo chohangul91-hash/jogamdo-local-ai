@@ -108,8 +108,8 @@ cat > "$OUT/data/mcp.json" <<'JSON'
       "command": "{BASE}/node/node.exe",
       "args": ["{BASE}/mcp/node_modules/kordoc/dist/cli.js", "mcp"],
       "env": {"KORDOC_OFFLINE": "1", "KORDOC_ROOT": "{HOME}"},
-      "confirm": false,
-      "tools": {"parse_document": ["file_path"], "compare_documents": null, "generate_document": ["markdown", "output_path"], "lint_document": ["file_path", "text"]}
+      "confirm": true,
+      "tools": {"parse_document": ["file_path"], "compare_documents": null, "lint_document": ["file_path", "text"]}
     }
   }
 }
