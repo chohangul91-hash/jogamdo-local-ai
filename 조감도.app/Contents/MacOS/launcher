@@ -1,0 +1,14 @@
+#!/bin/zsh
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+BASE="$(cd "$(dirname "$0")/../../.." && pwd)"
+export LOCAL_AI_PORT="${LOCAL_AI_PORT:-11450}"
+
+if "$BASE/launch.sh"; then
+  open "http://127.0.0.1:$LOCAL_AI_PORT"
+else
+  # 웹서버라도 떠 있으면 열고, Ollama 미연결 원인을 알린다
+  if curl -s -m 1 http://127.0.0.1:$LOCAL_AI_PORT/ >/dev/null; then
+    open "http://127.0.0.1:$LOCAL_AI_PORT"
+  fi
+  osascript -e 'display alert "조감도 AI 엔진(Ollama)을 시작하지 못했습니다" message "외장 SSD(모델 저장 장치)가 연결되어 있는지 확인하거나, 시스템에 Ollama가 설치되어 있는지 확인해 주세요." as warning' >/dev/null 2>&1 || true
+fi

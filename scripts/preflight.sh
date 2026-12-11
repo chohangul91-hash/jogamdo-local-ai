@@ -1,0 +1,162 @@
+#!/bin/zsh
+# 조감도(JoGamDo) 배포 전 자동 점검 스크립트
+# 사용법: ./scripts/preflight.sh
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+echo "=== [1/7] 파이썬 모듈 문법 및 임포트 검증 ==="
+for f in "$ROOT"/server/*.py; do
+  python3 -I -m py_compile "$f"
+done
+python3 -I - "$ROOT" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], 'server'))
+import agency, app, mcp, hwpx, regs, redact, dismiss, templates_mgr, skills
+assert os.path.isfile(app.NODE), f'app.NODE 없음: {app.NODE}'
+assert os.path.isfile(app.KORDOC_CLI), f'app.KORDOC_CLI 없음: {app.KORDOC_CLI}'
+print(f'  OK: server/*.py 9개 모듈 임포트 정상 (node: {app.NODE})')
+PY
+
+echo "=== [2/7] 쉘 스크립트 문법 검증 ==="
+for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT/install_mac_dock.sh" "$ROOT/scripts/preflight.sh" "$ROOT/scripts/sync_skills.sh" "$ROOT/조감도.app/Contents/MacOS/launcher" "$ROOT/조감도 끄기.app/Contents/MacOS/stopper"; do
+  if [ ! -f "$f" ]; then
+    echo "  [실패] 파일 없음: $f" >&2
+    exit 1
+  fi
+  zsh -n "$f"
+done
+echo "  OK: 모든 쉘·앱 런처 문법 정상"
+
+echo "=== [3/7] kordoc 버전 및 HWP→HWPX(to-hwpx) 변환 검증 ==="
+if [ ! -f "$ROOT/mcp/node_modules/kordoc/package.json" ]; then
+  echo "  [실패] mcp/node_modules/kordoc 이 설치되어 있지 않습니다. cd mcp && npm ci 를 실행하세요." >&2
+  exit 1
+fi
+python3 -I - "$ROOT/mcp/node_modules/kordoc/package.json" "$ROOT/mcp/package.json" <<'PY'
+import json, sys
+installed = json.load(open(sys.argv[1], encoding='utf-8')).get('version', '0.0.0')
+declared = json.load(open(sys.argv[2], encoding='utf-8')).get('dependencies', {}).get('kordoc', '')
+ver = tuple(int(x) for x in installed.split('.')[:3])
+if ver < (4, 25, 56):
+    sys.stderr.write(f"  [실패] kordoc 구버전({installed} < 4.25.56) — cd mcp && npm install kordoc@latest 필요\n")
+    sys.exit(1)
+print(f"  OK: kordoc {installed} (package.json: {declared})")
+PY
+KORDOC_OFFLINE=1 node "$ROOT/mcp/node_modules/kordoc/dist/cli.js" to-hwpx --help >/dev/null
+echo "  OK: kordoc to-hwpx 서브커맨드 동작 확인"
+
+echo "=== [4/7] 윈도우 번들 스크립트 파일 누락 검증 ==="
+python3 -I - "$ROOT" <<'PY'
+import glob, os, sys
+root = sys.argv[1]
+bundle_sh = open(os.path.join(root, 'make_windows_bundle.sh'), encoding='utf-8').read()
+missing = []
+for p in sorted(glob.glob(os.path.join(root, 'server', '*.py'))):
+    name = os.path.basename(p)
+    if name not in bundle_sh:
+        missing.append(name)
+if missing:
+    sys.stderr.write(f"  [실패] make_windows_bundle.sh에 누락된 서버 파일: {', '.join(missing)}\n")
+    sys.exit(1)
+print("  OK: server/*.py 전체가 make_windows_bundle.sh에 포함됨")
+PY
+
+echo "=== [5/7] 양식 보관함 등록·출력 왕복 스모크 테스트 ==="
+python3 -I - "$ROOT" <<'PY'
+import io, os, sys, tempfile, zipfile, xml.etree.ElementTree as ET
+root = sys.argv[1]
+sys.path.insert(0, os.path.join(root, 'server'))
+import templates_mgr
+st = templates_mgr.kordoc_hwp_status(force=True)
+assert st.get('supported') is True, f"kordoc_hwp_status failed: {st}"
+
+sample = os.path.join(root, 'templates', 'report.hwpx')
+data = open(sample, 'rb').read()
+with tempfile.TemporaryDirectory() as td:
+    templates_mgr.CUSTOM_DIR = td
+    templates_mgr.register_template('report', 'preflight_test.hwpx', data, ollama_url=None, model=None)
+    out_path = os.path.join(td, 'out.hwpx')
+    ret = templates_mgr.fill_custom('report', '# 1. 개요\n사전점검 본문입니다.', {'caseNo': '2026-TEST', 'caseName': '사전점검 테스트', 'date': '2026. 12. 10.'}, out_path)
+    assert ret == out_path and isinstance(ret, str), f'fill_custom 반환값 오류: {ret!r}'
+    assert os.path.isfile(out_path) and os.path.getsize(out_path) > 1000, 'fill_custom 출력이 비어 있음'
+    with zipfile.ZipFile(out_path) as z:
+        xml_bytes = z.read('Contents/section0.xml')
+        ET.fromstring(xml_bytes)
+        assert '사전점검 본문입니다' in xml_bytes.decode('utf-8')
+print(f"  OK: kordoc_hwp_status({st['version']}) + 양식 등록/채우기/XML검증 통과")
+PY
+
+echo "=== [6/7] 잔여 임시 브랜드명 및 UTF-8 BOM 검증 ==="
+if grep -rn "LocalAudit" "$ROOT/server" "$ROOT/web" "$ROOT/win" "$ROOT/launch.sh" "$ROOT/make_windows_bundle.sh" 2>/dev/null; then
+  echo "  [실패] 잔여 LocalAudit 문자열 발견" >&2
+  exit 1
+fi
+for ps in "$ROOT/win/check.ps1" "$ROOT/win/start.ps1" "$ROOT/win/stop.ps1"; do
+  BOM=$(head -c 3 "$ps" | od -An -tx1 | tr -d ' \n')
+  if [ "$BOM" != "efbbbf" ]; then
+    echo "  [실패] UTF-8 BOM 누락: $ps" >&2
+    exit 1
+  fi
+done
+echo "  OK: 잔여 브랜드명 없음 + PowerShell UTF-8 BOM 정상"
+
+echo "=== [7/7] 동봉 스킬(kr-investigator-skills) 무결성 및 회귀 테스트 ==="
+# 동봉본은 릴리스 태그를 그대로 복사한 것이어야 한다(scripts/sync_skills.sh). 직접 고친 흔적이 있으면 막는다.
+SK="$ROOT/vendor/kr-investigator-skills"
+python3 -I - "$SK" <<'PY'
+import hashlib, os, sys, unicodedata
+sk = sys.argv[1]
+
+
+def fail(msg):
+    sys.stderr.write('  [실패] ' + msg + '\n')
+    sys.exit(1)
+
+
+if not (os.path.isfile(os.path.join(sk, 'VERSION')) and os.path.isfile(os.path.join(sk, 'SHA256SUMS'))):
+    fail('vendor/kr-investigator-skills 의 VERSION·SHA256SUMS 가 없습니다. ./scripts/sync_skills.sh <스킬 저장소 경로> <태그> 를 실행하세요.')
+with open(os.path.join(sk, 'VERSION'), encoding='utf-8') as f:
+    ver = dict(l.split('=', 1) for l in f.read().splitlines() if '=' in l)
+want = {}
+with open(os.path.join(sk, 'SHA256SUMS'), encoding='utf-8') as f:
+    for line in f.read().splitlines():
+        if line:
+            h, rel = line.split('  ', 1)
+            want[rel] = h
+have = {}  # NFC 상대 경로 → 실제 경로(파일 이름이 NFD 로 풀린 저장 장치에서도 대조되게)
+for dirpath, dirnames, filenames in os.walk(sk):
+    for n in filenames:
+        full = os.path.join(dirpath, n)
+        rel = unicodedata.normalize('NFC', os.path.relpath(full, sk).replace(os.sep, '/'))
+        if rel not in ('VERSION', 'SHA256SUMS') and n != '.DS_Store':
+            have[rel] = full
+redo = ' (직접 고치지 말고 스킬 저장소에서 릴리스한 뒤 ./scripts/sync_skills.sh 로 다시 복사하세요)'
+missing = sorted(set(want) - set(have))
+extra = sorted(set(have) - set(want))
+if missing:
+    fail('동봉 스킬 파일 누락: ' + ', '.join(missing) + redo)
+if extra:
+    fail('동봉 스킬에 목록에 없는 파일: ' + ', '.join(extra) + redo)
+changed = []
+for rel, h in sorted(want.items()):
+    with open(have[rel], 'rb') as f:
+        if hashlib.sha256(f.read()).hexdigest() != h:
+            changed.append(rel)
+if changed:
+    fail('동봉 스킬 파일이 릴리스와 다릅니다: ' + ', '.join(changed) + redo)
+print('  OK: %s (%s) 파일 %d개 체크섬 일치' % (ver.get('tag', '?'), ver.get('commit', '')[:7], len(want)))
+PY
+if ! SK_OUT="$(bash "$SK/tests/run_tests.sh" 2>&1)"; then
+  echo "$SK_OUT" | sed 's/^/  /' >&2
+  echo "  [실패] 동봉 스킬 회귀 테스트 실패" >&2
+  exit 1
+fi
+echo "  OK: 동봉 스킬 회귀 테스트 $(echo "$SK_OUT" | tail -1)"
+if [ -n "$(find "$SK" -name '__pycache__' -o -name '*.pyc')" ]; then
+  echo "  [실패] 동봉 스킬 폴더에 __pycache__·.pyc 가 생겼습니다" >&2
+  exit 1
+fi
+
+echo ""
+echo "✅ 모든 배포 전 점검(7/7)을 통과했습니다!"

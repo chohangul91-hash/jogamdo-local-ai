@@ -1,0 +1,3 @@
+# 동봉 스킬은 받은 그대로(바이트 단위) 보관한다. Windows(core.autocrlf=true)에서 줄 끝이 CRLF로 바뀌면
+# SHA256SUMS 대조가 깨지고 스킬 회귀 테스트(run_tests.sh)도 Git Bash에서 실행되지 않는다.
+vendor/kr-investigator-skills/** -text

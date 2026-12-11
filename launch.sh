@@ -1,0 +1,67 @@
+#!/bin/zsh
+setopt null_glob
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+# Ollama 서버와 조감도 웹서버를 (꺼져 있으면) 함께 켠다
+BASE="$(cd "$(dirname "$0")" && pwd)"
+export LOCAL_AI_PORT="${LOCAL_AI_PORT:-11450}"
+export OLLAMA_CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-40960}"
+export LOCAL_AI_ENGINE="${LOCAL_AI_ENGINE:-ollama}"
+
+OLLAMA_BIN="${LOCAL_AI_OLLAMA_BIN:-}"
+if [ -z "$OLLAMA_BIN" ] || [ ! -x "$OLLAMA_BIN" ]; then
+  for cand in \
+    "$BASE/ollama/ollama" \
+    "$HOME/LocalLLM/ollama/ollama" \
+    /Volumes/*/LocalLLM/ollama/ollama \
+    /Volumes/*/ollama/ollama \
+    /Volumes/*/*/ollama/ollama \
+    "$(command -v ollama 2>/dev/null)" \
+    /opt/homebrew/bin/ollama \
+    /usr/local/bin/ollama \
+    /Applications/Ollama.app/Contents/Resources/ollama; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      OLLAMA_BIN="$cand"
+      break
+    fi
+  done
+fi
+
+MODELS_DIR="${LOCAL_AI_MODELS_DIR:-}"
+if [ -z "$MODELS_DIR" ]; then
+  if [ -d "$BASE/models" ]; then
+    MODELS_DIR="$BASE/models"
+  elif [ -n "$OLLAMA_BIN" ]; then
+    PARENT="$(dirname "$(dirname "$OLLAMA_BIN")")"
+    [ -d "$PARENT/models" ] && MODELS_DIR="$PARENT/models"
+  fi
+fi
+
+# 1) Ollama 가 꺼져 있으면 먼저 켠다
+if ! curl -s -m 3 http://127.0.0.1:11434/api/version >/dev/null; then
+  pkill -f "ollama serve" 2>/dev/null && sleep 1 || true
+  pkill -9 -f "ollama serve" 2>/dev/null || true
+  if [ -n "$OLLAMA_BIN" ] && [ -x "$OLLAMA_BIN" ]; then
+    if [ -n "$MODELS_DIR" ]; then
+      OLLAMA_MODELS="$MODELS_DIR" OLLAMA_CONTEXT_LENGTH="$OLLAMA_CONTEXT_LENGTH" OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_KEEP_ALIVE=-1 nohup "$OLLAMA_BIN" serve >> "$BASE/ollama.log" 2>&1 &
+    else
+      OLLAMA_CONTEXT_LENGTH="$OLLAMA_CONTEXT_LENGTH" OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_KEEP_ALIVE=-1 nohup "$OLLAMA_BIN" serve >> "$BASE/ollama.log" 2>&1 &
+    fi
+    for i in {1..20}; do
+      curl -s -m 1 http://127.0.0.1:11434/api/version >/dev/null && break
+      sleep 0.5
+    done
+  else
+    echo "[조감도] ollama 실행 파일을 찾지 못했습니다. 외장 SSD 연결 또는 ollama 설치를 확인하세요." >> "$BASE/ollama.log"
+  fi
+fi
+
+# 2) 웹서버가 꺼져 있으면 켠다
+if ! curl -s -m 2 http://127.0.0.1:$LOCAL_AI_PORT/ >/dev/null; then
+  nohup /usr/bin/python3 -I "$BASE/server/app.py" > "$BASE/web.log" 2>&1 &
+fi
+
+for i in {1..30}; do
+  curl -s -m 1 http://127.0.0.1:11434/api/version >/dev/null && curl -s -m 1 http://127.0.0.1:$LOCAL_AI_PORT/ >/dev/null && exit 0
+  sleep 0.5
+done
+exit 1

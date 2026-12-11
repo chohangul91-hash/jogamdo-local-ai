@@ -1,0 +1,23 @@
+name: Preflight Check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install zsh & MCP dependencies
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+          cd mcp && npm ci
+      - name: Run preflight checks
+        run: ./scripts/preflight.sh

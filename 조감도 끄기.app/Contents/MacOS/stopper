@@ -1,0 +1,4 @@
+#!/bin/zsh
+BASE="$(cd "$(dirname "$0")/../../.." && pwd)"
+"$BASE/stop.sh" >/dev/null 2>&1 || true
+osascript -e 'display notification "조감도 웹 서버와 AI 엔진을 안전하게 종료했습니다." with title "조감도"' >/dev/null 2>&1 || true

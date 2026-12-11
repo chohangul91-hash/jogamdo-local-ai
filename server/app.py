@@ -1,0 +1,1305 @@
+# 로컬 AI 대화창 서버: 웹 화면 제공, 대화 저장, 파일 텍스트 추출, 프로젝트 폴더 읽기
+# 127.0.0.1 에서만 동작하며 외부 패키지 없이 macOS 기본 Python 으로 실행된다.
+import base64
+import json
+import os
+import urllib.request
+import re
+import shutil
+import sys
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+import xml.etree.ElementTree as ET
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs, unquote
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I 모드에서도 mcp.py 를 찾도록
+import agency
+import mcp
+import hwpx
+import templates_mgr
+import regs
+import redact
+import dismiss
+import skills
+
+BASE =os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WIN = os.name == 'nt'  # 윈도우(내부망 PC)에서는 macOS 전용 도구 대신 winredact.ps1·kordoc 을 쓴다
+def _resolve_node_exe():
+    cands = [
+        os.environ.get('LOCAL_AI_NODE_BIN'),
+        os.path.join(BASE, 'node', 'node.exe' if WIN else os.path.join('bin', 'node')),
+        shutil.which('node'),
+        '/opt/homebrew/bin/node',
+        '/usr/local/bin/node',
+    ]
+    return next((c for c in cands if c and os.path.isfile(c)), os.path.join(BASE, 'node', 'node.exe' if WIN else os.path.join('bin', 'node')))
+
+
+NODE = _resolve_node_exe()
+POWERSHELL = ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']
+WINREDACT = os.path.join(BASE, 'server', 'winredact.ps1')
+KORDOC_CLI = os.path.join(BASE, 'mcp', 'node_modules', 'kordoc', 'dist', 'cli.js')
+MCP = mcp.Manager()
+WEB = os.path.join(BASE, 'web')
+STATE = os.path.join(BASE, 'data', 'state.json')
+PDFTEXT = os.path.join(BASE, 'server', 'pdftext')
+IMGOCR = os.path.join(BASE, 'server', 'imgocr')  # macOS 내장 문자 인식(Vision)
+OLLAMA = 'http://127.0.0.1:11434'
+VISION_MODEL = 'qwen3-vl:8b-instruct'
+IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.gif', '.heic', '.webp', '.bmp', '.tif', '.tiff')
+PORT = int(os.environ.get('LOCAL_AI_PORT', '11435'))
+ALLOWED_HOSTS = {'127.0.0.1:%d' % PORT, 'localhost:%d' % PORT}
+
+MAX_UPLOAD = 150 * 1024 * 1024
+MAX_CHARS = 200000
+MAX_LIST = 500
+TEXT_EXT = {'.txt', '.md', '.csv', '.tsv', '.json', '.xml', '.html', '.htm', '.css', '.js', '.ts', '.tsx', '.jsx',
+            '.py', '.java', '.c', '.cpp', '.h', '.swift', '.sh', '.yaml', '.yml', '.toml', '.ini', '.log', '.sql', '.srt'}
+DOC_EXT = {'.pdf', '.docx', '.hwpx', '.hwp', '.pptx', '.xlsx'}
+SKIP_DIRS = {'node_modules', '__pycache__', 'venv', '.venv', 'dist', 'build'}
+
+picked_folders = set()
+
+
+class ExtractError(Exception):
+    pass
+
+
+def decode_text(data):
+    for enc in ('utf-8-sig', 'cp949'):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return data.decode('utf-8', errors='replace')
+
+
+def xml_paragraphs(xml_bytes):
+    """XML에서 문단(p) 단위로 글자(t)를 모은다. docx·hwpx·pptx 공통."""
+    lines, cur = [], []
+    for event, el in ET.iterparse(_bytes_io(xml_bytes), events=('end',)):
+        tag = el.tag.rsplit('}', 1)[-1]
+        if tag == 't':
+            cur.append(''.join(el.itertext()))
+        elif tag == 'p':
+            line = ''.join(cur).strip()
+            if line:
+                lines.append(line)
+            cur = []
+            el.clear()  # 큰 문서에서 XML 트리가 메모리에 쌓이지 않게 비운다
+    return '\n'.join(lines)
+
+
+def _bytes_io(b):
+    import io
+    return io.BytesIO(b)
+
+
+def _numbered(names, pattern):
+    found = [(int(m.group(1)), n) for n in names for m in [re.search(pattern, n)] if m]
+    return [n for _, n in sorted(found)]
+
+
+def extract_xlsx(z):
+    names = z.namelist()
+    shared = []
+    if 'xl/sharedStrings.xml' in names:
+        root = ET.fromstring(z.read('xl/sharedStrings.xml'))
+        for si in root:
+            shared.append(''.join(t.text or '' for t in si.iter() if t.tag.endswith('}t')))
+    out = []
+    for i, sheet in enumerate(_numbered(names, r'xl/worksheets/sheet(\d+)\.xml$'), 1):
+        out.append('[시트 %d]' % i)
+        root = ET.fromstring(z.read(sheet))
+        for row in root.iter():
+            if not row.tag.endswith('}row'):
+                continue
+            cells = []
+            for c in row:
+                if not c.tag.endswith('}c'):
+                    continue
+                kind = c.get('t')
+                v = next((x.text for x in c if x.tag.endswith('}v')), None)
+                if kind == 's' and v is not None:
+                    cells.append(shared[int(v)])
+                elif kind == 'inlineStr':
+                    cells.append(''.join(t.text or '' for t in c.iter() if t.tag.endswith('}t')))
+                else:
+                    cells.append(v or '')
+            if any(cells):
+                out.append('\t'.join(cells))
+    return '\n'.join(out)
+
+
+def extract(name, data):
+    ext = os.path.splitext(name)[1].lower()
+    if ext in TEXT_EXT:
+        text = decode_text(data)
+    elif ext == '.pdf':
+        pages, used_ocr = _extract_pdf_pages_with_flag(data, require_header=False)
+        if len(pages) > 1:
+            text = '\n\n'.join('[%d쪽]\n%s' % (i + 1, p) for i, p in enumerate(pages))
+        else:
+            text = pages[0]
+        if used_ocr:
+            text = '[스캔 PDF — 문자 인식 결과. 오탈자가 있을 수 있으니 원본과 대조하세요]\n' + text
+    elif ext in ('.docx', '.hwpx', '.pptx', '.xlsx'):
+        try:
+            z = zipfile.ZipFile(_bytes_io(data))
+        except zipfile.BadZipFile:
+            raise ExtractError('파일이 손상되었거나 형식이 맞지 않습니다')
+        names = z.namelist()
+        if ext == '.docx':
+            text = xml_paragraphs(z.read('word/document.xml'))
+        elif ext == '.hwpx':
+            text = '\n'.join(xml_paragraphs(z.read(n)) for n in _numbered(names, r'Contents/section(\d+)\.xml$'))
+        elif ext == '.pptx':
+            text = '\n'.join('[슬라이드 %d]\n%s' % (i, xml_paragraphs(z.read(n)))
+                             for i, n in enumerate(_numbered(names, r'ppt/slides/slide(\d+)\.xml$'), 1))
+        else:
+            text = extract_xlsx(z)
+    elif ext == '.hwp':
+        text = kordoc_convert(data, ext)
+    elif ext in IMAGE_EXT:
+        text = read_image(data, ext)
+    else:
+        raise ExtractError('지원하지 않는 형식입니다 (%s)' % (ext or '확장자 없음'))
+    text = text.strip()
+    if not text:
+        raise ExtractError('읽을 수 있는 글자가 없습니다')
+    if len(text) > MAX_CHARS:
+        text = text[:MAX_CHARS] + '\n…(너무 길어서 뒷부분 생략)'
+    return text
+
+
+def refine_record_text(text):
+    """AI 요약 없이 사건기록 텍스트의 반복 머리말·쪽번호·공백 노이즈만 규칙 기반으로 정리한다."""
+    raw_chars = len(text or '')
+    raw_lines = (text or '').replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    # 3회 이상 반복되는 짧은 머리말/꼬리말(쪽 표지·기계적 상단 문구) 탐지
+    freq = {}
+    for ln in raw_lines:
+        s = re.sub(r'[ \t\u3000]+', ' ', ln).strip()
+        if 2 <= len(s) <= 45 and not re.match(r'^\[\d+쪽\]$', s) and not re.match(r'^(?:문|답|질문|답변)\b', s):
+            freq[s] = freq.get(s, 0) + 1
+    repeated = {k for k, v in freq.items() if v >= 3}
+
+    page_num_re = re.compile(r'^(?:[-–—]\s*\d{1,4}\s*[-–—]|\d{1,4}\s*/\s*\d{1,4}|(?:페이지|쪽|page)\s*\d{1,4}(?:\s*/\s*\d{1,4})?)$', re.I)
+    out = []
+    removed = 0
+    blank_run = 0
+    for ln in raw_lines:
+        s = re.sub(r'[ \t\u3000]+', ' ', ln).strip()
+        if not s:
+            blank_run += 1
+            if blank_run <= 1 and out:
+                out.append('')
+            continue
+        if page_num_re.match(s) or s in repeated:
+            removed += 1
+            continue
+        blank_run = 0
+        out.append(s)
+    clean = '\n'.join(out).strip()
+    return {
+        'text': clean,
+        'rawChars': raw_chars,
+        'cleanChars': len(clean),
+        'removedLines': removed,
+    }
+
+
+def _win_ocr(data, ext, pos):
+    """윈도우 내장 문자 인식(winredact.ps1 ocr)으로 읽고 macOS imgocr 와 같은 모양의 글로 바꾼다"""
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, 'src' + ext)
+        out_json = os.path.join(d, 'ocr.json')
+        with open(src, 'wb') as f:
+            f.write(data)
+        try:
+            r = subprocess.run(POWERSHELL + [WINREDACT, 'ocr', src, out_json, '200'], capture_output=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            raise ExtractError('문자 인식이 30분이 넘게 걸려 멈췄어요. 스캔 PDF를 몇 쪽씩 나눠서 넣어 주세요')
+        try:
+            with open(out_json, encoding='utf-8-sig') as jf:
+                pages = json.load(jf)['pages']
+        except (OSError, ValueError):
+            raise ExtractError('문자 인식 실패: ' + r.stderr.decode('utf-8', errors='replace').strip()[-300:])
+    out = []
+    for i, pg in enumerate(pages):
+        if len(pages) > 1:
+            out.append('[%d쪽]' % (i + 1))
+        for l in pg['lines']:
+            x, _, w, _ = l['box']
+            tag = '[오른쪽] ' if x > 0.45 else '[왼쪽] ' if x + w < 0.55 else '[가운데] ' if abs(x + w / 2 - 0.5) < 0.08 else '[오른쪽] ' if x + w / 2 > 0.5 else '[왼쪽] '
+            out.append((tag if pos else '') + l['text'])
+    return '\n'.join(out).strip()
+
+
+def ocr(data, ext, pos=False):
+    if WIN:
+        return _win_ocr(data, ext, pos)
+    with tempfile.NamedTemporaryFile(suffix=ext) as f:
+        f.write(data)
+        f.flush()
+        try:
+            r = subprocess.run([IMGOCR, f.name] + (['--pos'] if pos else []), capture_output=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            raise ExtractError('문자 인식이 15분이 넘게 걸려 멈췄어요. 스캔 PDF를 몇 쪽씩 나눠서 넣어 주세요')
+    if r.returncode == 2:
+        raise ExtractError('이미지를 열 수 없습니다')
+    return r.stdout.decode('utf-8', errors='replace').strip()
+
+
+VISION_PROMPT = """이 이미지에 무엇이 보이는지 조사 기록용으로 짧게 설명하라. 글자 내용은 따로 문자 인식으로 옮기므로 옮겨 쓰지 않는다.
+1. 첫 줄: 이미지 종류. 예: 카카오톡 대화 캡처, 문자 메시지 캡처, 문서 사진, 현장 사진, 영수증, 포스터.
+2. 보이는 것: 사람(수, 옷차림, 자세, 행동), 장소, 사물, 그림·캐릭터, 표시나 표지판. 대화 캡처이면 앱 종류, 대화방 이름, 프로필 사진 여부, 사진·이모티콘 같은 글자가 아닌 메시지만 쓴다.
+3. 확인할 점: 잘림, 흐림, 편집 흔적처럼 보이는 부분이 있으면 쓴다. 없으면 쓰지 않는다.
+보이는 것만 쓴다. 누구인지, 감정, 의도, 잘잘못, 말풍선이 누구 것인지는 추측하지 않는다. 5~10줄로 쓴다.
+
+참고 — 이미지에서 읽힌 글자:
+"""
+
+
+NATIVE_VISION_RE = re.compile(r'^(?:gemma4|qwen3\.5)(?:[:/-]|$)', re.I)
+NATIVE_VISION_PREF = ('gemma4:26b-a4b-it-qat', 'gemma4:12b-it-qat', 'qwen3.5:9b', 'gemma4:e4b-it-qat')
+
+
+def _ollama_names(path):
+    try:
+        with urllib.request.urlopen(OLLAMA + path, timeout=3) as r:
+            return [m.get('name') for m in json.load(r).get('models', []) if m.get('name')]
+    except Exception:
+        return []
+
+
+def pick_vision_model():
+    """이미지 설명에 쓸 (모델명, 네이티브 여부)를 고른다.
+    1) 전용 이미지 AI(qwen3-vl)가 있으면 그것을 쓴다.
+    2) 없으면 이미 메모리에 올라온(또는 설치된) gemma4·qwen3.5 의 네이티브 비전으로 자동 폴백한다."""
+    installed = _ollama_names('/api/tags')
+    if not installed:
+        return None, False
+    if VISION_MODEL in installed:
+        return VISION_MODEL, False
+    # 이미 메모리에 올라온 네이티브 비전 모델이 있으면 모델 교체 없이 그대로 쓴다
+    for m in _ollama_names('/api/ps'):
+        if NATIVE_VISION_RE.match(m):
+            return m, True
+    for pref in NATIVE_VISION_PREF:
+        if pref in installed:
+            return pref, True
+    for m in installed:
+        if NATIVE_VISION_RE.match(m):
+            return m, True
+    return None, False
+
+
+def vision_ready():
+    return pick_vision_model()[0] is not None
+
+
+def _to_jpeg(data, ext):
+    """Ollama 가 직접 못 읽는 이미지 형식은 JPEG 로 바꾼다(맥: sips, 윈도우: System.Drawing)."""
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = os.path.join(d, 'img' + ext), os.path.join(d, 'img.jpg')
+        with open(src, 'wb') as f:
+            f.write(data)
+        if WIN:
+            ps = ('Add-Type -AssemblyName System.Drawing; '
+                  '$im=[System.Drawing.Image]::FromFile($env:LOCAL_AI_SRC); '
+                  'try { $im.Save($env:LOCAL_AI_DST, [System.Drawing.Imaging.ImageFormat]::Jpeg) } '
+                  'finally { $im.Dispose() }')
+            r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', ps],
+                               capture_output=True, timeout=60,
+                               env=dict(os.environ, LOCAL_AI_SRC=src, LOCAL_AI_DST=dst))
+        else:
+            r = subprocess.run(['/usr/bin/sips', '-s', 'format', 'jpeg', src, '--out', dst],
+                               capture_output=True, timeout=60)
+        if r.returncode != 0 or not os.path.isfile(dst):
+            raise ExtractError('이미지 형식(%s) 변환 실패' % ext)
+        with open(dst, 'rb') as f:
+            return f.read()
+
+
+def _env_int(name, default=0):
+    raw = (os.environ.get(name) or '').strip()
+    try:
+        v = int(raw)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+def describe_image(data, ext, ocr_text, model_info=None):
+    """이미지 AI(전용 qwen3-vl 또는 gemma4·qwen3.5 네이티브 비전)로 이미지 내용을 글로 정리한다."""
+    model_name, native = model_info or pick_vision_model()
+    if not model_name:
+        raise ExtractError('사용할 수 있는 이미지 AI 모델이 없습니다')
+    if ext in ('.heic', '.tif', '.tiff', '.bmp', '.webp', '.gif'):
+        data = _to_jpeg(data, ext)
+    options = {'temperature': 0, 'num_predict': 600}
+    threads = _env_int('LOCAL_AI_THREADS', 0)
+    if threads:
+        options['num_thread'] = threads
+    body = {'model': model_name, 'stream': False, 'think': False, 'options': options,
+            'messages': [{'role': 'user', 'content': VISION_PROMPT + (ocr_text or '(글자 없음)'),
+                          'images': [base64.b64encode(data).decode()]}]}
+    if native:
+        # 네이티브 비전 호출도 대화창과 같은 num_ctx 를 명시해야 기본 4096 으로 모델이 재로드(1~2분 멈춤)되지 않는다.
+        options['num_ctx'] = _env_int('OLLAMA_CONTEXT_LENGTH', int(OLLAMA_ENV['OLLAMA_CONTEXT_LENGTH']))
+    else:
+        options['num_ctx'] = 8192
+        body['keep_alive'] = '1m'  # 별도 VL 모델은 메모리를 아끼려 1분 뒤 내려놓는다
+    req = urllib.request.Request(OLLAMA + '/api/chat', json.dumps(body).encode(), {'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        return json.load(r)['message']['content'].strip()
+
+
+def read_image(data, ext):
+    """이미지 → 글: 문자 인식(정확한 철자) + 이미지 AI 설명(구조·장면). 둘 다 SSD 안에서만 처리한다."""
+    text = ocr(data, ext, pos=True)
+    parts = []
+    model_info = pick_vision_model()
+    if model_info[0]:
+        try:
+            parts.append('[이미지 설명 — 이미지 AI(%s)가 본 장면이라 원본 이미지와 대조 필요]\n%s' % (
+                model_info[0], describe_image(data, ext, text, model_info)))
+        except Exception as e:
+            parts.append('[이미지 AI 정리 실패: %s]' % e)
+    if text:
+        parts.append('[이미지 속 글자 — 문자 인식 원문, 위에서 아래 순서. [왼쪽]/[오른쪽]은 화면 위치로, '
+                     '대화 캡처라면 [오른쪽]은 캡처한 사람, [왼쪽]은 상대방의 말풍선이다]\n' + text)
+    if not parts:
+        raise ExtractError('이미지에서 글자를 찾지 못했습니다(이미지 AI가 설치되면 사진 내용도 읽을 수 있어요)')
+    return '\n\n'.join(parts)
+
+
+def kordoc_convert(data, ext):
+    """kordoc CLI로 문서를 마크다운으로 변환한다(구형 .hwp 등)."""
+    with tempfile.TemporaryDirectory() as d:
+        src, out = os.path.join(d, 'doc' + ext), os.path.join(d, 'doc.md')
+        with open(src, 'wb') as f:
+            f.write(data)
+        env = dict(os.environ, KORDOC_OFFLINE='1')
+        try:
+            subprocess.run([NODE, KORDOC_CLI, src, '-o', out], capture_output=True, timeout=180, env=env)
+        except subprocess.TimeoutExpired:
+            raise ExtractError('문서를 읽는 데 3분이 넘게 걸려 멈췄어요. 한글에서 hwpx로 다시 저장하거나 나눠서 넣어 주세요')
+        if not os.path.exists(out):
+            raise ExtractError('문서를 읽지 못했습니다(배포용·암호 문서일 수 있어요)')
+        with open(out, encoding='utf-8') as f:
+            return f.read()
+
+
+EXPORT_LABELS = {'qa_reporter': '신고인 문답조서', 'qa_respondent': '피신고인 문답조서', 'qa_written': '서면 문답조서',
+                 'report': '조사결과보고서', 'precheck': '사전조사 결과보고서', 'reason': '이유문', 'analysis': '신고서 분석'}
+
+
+def record_rows(text):
+    """조사기록목록 마크다운 표 → [[번호, 기록명, 작성자, 작성일, 쪽수], ...]"""
+    rows = []
+    for line in text.split('\n'):
+        if not line.strip().startswith('|') or re.fullmatch(r'\s*\|[\s:|-]+\|?\s*', line):
+            continue
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if '기록명' in ''.join(cells) or len(cells) < 2:
+            continue
+        cells = (cells + [''] * 5)[:5]
+        cells[0] = str(len(rows) + 1)
+        cells[4] = '' if '확인' in cells[4] else cells[4]
+        rows.append(cells)
+    return rows
+
+
+_PDF_MIN_CHARS = 30
+
+
+def _pdf_meaningful_len(text):
+    """쪽 번호('- 1 -', '1 / 10')와 공백을 제외한 실질 글자 수를 센다."""
+    t = re.sub(r'\[\d+쪽\]', '', text or '')
+    t = re.sub(r'(?:^|\n)\s*[-–—]?\s*\d{1,4}\s*[-–—]?\s*(?=\n|$)', '', t)
+    t = re.sub(r'\d{1,4}\s*/\s*\d{1,4}', '', t)
+    t = re.sub(r'\s+', '', t)
+    return len(t)
+
+
+def _extract_pdf_pages_with_flag(data, require_header=False):
+    """PDF 에서 쪽별 텍스트와 OCR 사용 여부를 뽑는다(디지털 PDF 우선, 스캔·혼합·쪽번호만 있는 쪽은 OCR 로 보충)."""
+    if require_header and not data.startswith(b'%PDF'):
+        raise ExtractError('PDF 파일만 올릴 수 있어요')
+    total_pages = dismiss.pdf_page_count(data)
+    if WIN:
+        try:
+            text = kordoc_convert(data, '.pdf')
+        except ExtractError:
+            text = ''
+        pages = dismiss.split_pages_text(text) if re.sub(r'\[\d+쪽\]|\s', '', text) else []
+    else:
+        with tempfile.NamedTemporaryFile(suffix='.pdf') as f:
+            f.write(data)
+            f.flush()
+            r = subprocess.run([PDFTEXT, f.name], capture_output=True, timeout=120)
+        text = r.stdout.decode('utf-8', errors='replace')
+        pages = dismiss.split_pages_text(text) if re.sub(r'\[\d+쪽\]|\s', '', text) else []
+    # 전체 스캔본, 쪽 수 부족, 빈 쪽, 쪽번호·워터마크만 있는 저밀도 쪽(< 30자)이 있으면 OCR 로 보충한다
+    need_ocr = (not pages) or (total_pages > 0 and len(pages) < total_pages) or any(_pdf_meaningful_len(p) < _PDF_MIN_CHARS for p in pages)
+    used_ocr = False
+    if need_ocr:
+        ocr_err = None
+        try:
+            ocr_pages = dismiss.split_pages_text(ocr(data, '.pdf'))
+        except ExtractError as e:
+            ocr_err = e
+            ocr_pages = []
+        except Exception:
+            ocr_pages = []
+        if not pages:
+            if ocr_err and not ocr_pages:
+                raise ocr_err
+            pages = ocr_pages
+            if pages and any(_pdf_meaningful_len(p) > 0 for p in pages):
+                used_ocr = True
+        elif ocr_pages:
+            n = max(len(pages), len(ocr_pages))
+            merged = []
+            for idx in range(n):
+                dig = pages[idx] if idx < len(pages) else ''
+                sc = ocr_pages[idx] if idx < len(ocr_pages) else ''
+                if _pdf_meaningful_len(dig) >= _PDF_MIN_CHARS:
+                    merged.append(dig)
+                elif _pdf_meaningful_len(sc) > _pdf_meaningful_len(dig):
+                    merged.append(sc)
+                    used_ocr = True
+                else:
+                    merged.append(dig)
+            pages = merged
+        elif ocr_err and not any(_pdf_meaningful_len(p) >= _PDF_MIN_CHARS for p in pages):
+            raise ocr_err
+    if not pages or not any(p.strip() for p in pages):
+        raise ExtractError('PDF에서 글자를 찾지 못했습니다')
+    return pages, used_ocr
+
+
+def extract_pdf_pages(data):
+    """PDF 에서 쪽별 텍스트 목록(['1쪽 내용', '2쪽 내용', ...])을 뽑는다(디지털 PDF 우선, 혼합 PDF 의 스캔 쪽은 OCR 로 보충)."""
+    return _extract_pdf_pages_with_flag(data, require_header=True)[0]
+
+
+def export_docs(req):
+    """업무 결과물을 기관 양식 hwpx 로 만든다. 저장 위치: 프로젝트 폴더(지정 시) 또는 LocalLLM/outputs/사건별"""
+    kind, meta = req['kind'], req.get('meta') or {}
+    folder = allowed_folder(req.get('folder')) if req.get('folder') else None
+    base = os.path.join(folder, '로컬AI_출력') if folder else os.path.join(hwpx.OUTPUTS, hwpx.safe_name(meta.get('caseNo') or meta.get('caseName') or '사건번호 미입력'))
+    stamp = time.strftime('%m%d_%H%M')
+
+    def path(label):
+        p = os.path.join(base, hwpx.safe_name(label) + '_' + stamp + '.hwpx')
+        n = 2
+        while os.path.exists(p):
+            p = os.path.join(base, '%s_%s(%d).hwpx' % (hwpx.safe_name(label), stamp, n))
+            n += 1
+        return p
+    label = EXPORT_LABELS[kind]
+    if kind.startswith('qa_'):
+        person = (meta.get('person') or '').strip()
+        out_p = path(label + ('_' + person if person else ''))
+        qa_text = hwpx.qa_for_form(req['text'])  # 스킬 형식(문 1. / 답 :) → 양식 형식(문 / 답)
+        if templates_mgr.has_custom(kind):
+            return [templates_mgr.fill_custom(kind, qa_text, meta, out_p)]
+        return [hwpx.fill_qa(kind, qa_text, meta, out_p)]
+    if kind in ('report', 'precheck'):
+        slots = req.get('slots') or {}
+        out_p = path(label)
+        if templates_mgr.has_custom(kind):
+            body_text = req.get('text') or '\n\n'.join(v for k, v in slots.items() if k != 'records' and v)
+            files = [templates_mgr.fill_custom(kind, body_text, meta, out_p)]
+        else:
+            files = [hwpx.fill_report(kind, slots, meta, out_p, req.get('sources'))]  # 첨부 자료 이름: [자료명] → 각주
+        rows = record_rows(slots.get('records', ''))
+        if rows:
+            files.append(hwpx.fill_record_list(rows, meta, path('조사기록목록')))
+        return files
+    if kind == 'analysis':
+        return [hwpx.fill_plain('신고서 분석 결과', req['text'], meta, path(label))]
+    if kind == 'reason':
+        if templates_mgr.has_custom('reason'):
+            return [templates_mgr.fill_custom('reason', pt['text'], meta, path(label + '_' + pt.get('title', '').replace(' 이유문', ''))) for pt in req.get('parts', [])]
+        return [hwpx.fill_reason(pt['text'], meta, path(label + '_' + pt.get('title', '').replace(' 이유문', ''))) for pt in req.get('parts', [])]
+    raise ValueError('알 수 없는 문서 종류: %s' % kind)
+
+
+STATE_LOCK = threading.Lock()
+STATE_ERROR = '대화 기록을 불러오지 못했어요. 기록을 지키려고 저장을 멈췄어요. 저장 장치 연결을 확인한 뒤 다시 시도해 주세요.'
+
+
+class StateError(Exception):
+    pass
+
+
+def validate_state(state):
+    if not isinstance(state, dict) or not all(isinstance(state.get(k), list) for k in ('projects', 'chats')):
+        raise ValueError('대화 기록의 형식이 올바르지 않아요.')
+
+
+def _read_state(path):
+    with open(path, encoding='utf-8') as f:
+        state = json.load(f)
+    validate_state(state)
+    return state
+
+
+def _read_state_with_retry(path):
+    # 백신 등의 일시적인 잠금을 내용 손상으로 취급하면 정상 기록까지 옮기게 된다.
+    for attempt in range(5):
+        try:
+            return _read_state(path)
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            if attempt == 4:
+                raise StateError('대화 기록 파일을 일시적으로 읽지 못했어요. 파일이 잠겨 있거나 저장 장치에 접근할 수 없어요. 잠시 뒤 다시 시도해 주세요.') from e
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _replace_state_file(src, dst):
+    # 윈도우에서 백신 등이 잠깐 파일을 열고 있으면 닫힐 때까지 짧게 기다린다.
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _cleanup_state_temps():
+    folder = os.path.dirname(STATE)
+    for name in os.listdir(folder):
+        if name == 'state.json.tmp' or (name.startswith('state.json.tmp-') and name.endswith('.tmp')):
+            try:
+                os.unlink(os.path.join(folder, name))
+            except OSError:
+                pass  # 잠긴 파일 때문에 정상 기록 저장까지 막지 않는다.
+
+
+def _write_state_file(state, destination):
+    # 같은 폴더에 써야 바꿔 넣기가 같은 장치 안에서 끝난다. 바꿔 넣기 전에는 꼭 닫는다.
+    fd, tmp = tempfile.mkstemp(prefix='state.json.tmp-', suffix='.tmp', dir=os.path.dirname(STATE))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(state, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        _replace_state_file(tmp, destination)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _archive_corrupt_state(path):
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    corrupt = os.path.join(os.path.dirname(STATE), 'state.corrupt-' + stamp + '.json')
+    # 본 기록과 백업이 함께 깨져도 각각 보관해 수동 복구할 원본을 지킨다.
+    number = 1
+    while os.path.exists(corrupt):
+        corrupt = os.path.join(os.path.dirname(STATE), 'state.corrupt-%s-%d.json' % (stamp, number))
+        number += 1
+    _replace_state_file(path, corrupt)
+
+
+def _load_state_locked():
+    backup = STATE + '.bak'
+    try:
+        return _read_state_with_retry(STATE), False
+    except FileNotFoundError:
+        folder = os.path.dirname(STATE)
+        # 이전 버전이 깨진 파일만 옮기고 멈춘 경우에도 복구 안내를 띄운다.
+        damaged = os.path.isdir(folder) and any(
+            n.startswith('state.corrupt-') and n.endswith('.json') for n in os.listdir(folder))
+        if not os.path.lexists(STATE) and not os.path.lexists(backup) and not damaged:
+            return {'projects': [], 'chats': []}, False
+    except ValueError:
+        _archive_corrupt_state(STATE)
+    # 백업으로 되돌린 경우(True)와 대화가 전부 사라져 빈 기록으로 시작한 경우('empty')를 나눈다.
+    # 화면이 빈 기록을 "일부만 빠졌다"고 잘못 안내하지 않게 하려는 것이다.
+    recovered = True
+    try:
+        state = _read_state_with_retry(backup)
+    except FileNotFoundError:
+        state = {'projects': [], 'chats': []}
+        recovered = 'empty'
+    except ValueError:
+        _archive_corrupt_state(backup)
+        state = {'projects': [], 'chats': []}
+        recovered = 'empty'
+    # 빈 기록도 저장해야 예전 손상 흔적 때문에 다음 읽기에서 복구를 되풀이하지 않는다.
+    _cleanup_state_temps()
+    _write_state_file(state, STATE)
+    return state, recovered
+
+
+def load_state(with_recovery=False):
+    with STATE_LOCK:
+        try:
+            state, recovered = _load_state_locked()
+        except OSError as e:
+            raise StateError(STATE_ERROR) from e
+        if with_recovery and recovered:
+            # True 는 .bak 복구, 'empty' 는 빈 기록으로 새로 시작(화면과 정한 약속).
+            return {**state, '_stateRecovered': recovered}
+        return state
+
+
+def _copy_state_file(src, destination):
+    """이미 검증된 state.json 을 JSON 재직렬화 없이 그대로 백업해 대용량 기록 저장 시간을 줄인다."""
+    fd, tmp = tempfile.mkstemp(prefix='state.json.tmp-', suffix='.tmp', dir=os.path.dirname(STATE))
+    try:
+        with open(src, 'rb') as sf, os.fdopen(fd, 'wb') as df:
+            shutil.copyfileobj(sf, df, 1024 * 1024)
+            df.flush()
+            os.fsync(df.fileno())
+        _replace_state_file(tmp, destination)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def save_state(state):
+    validate_state(state)
+    # 복구 안내는 응답에만 쓰고 기록 파일에 섞이지 않게 한다.
+    state = {k: v for k, v in state.items() if k != '_stateRecovered'}
+    with STATE_LOCK:
+        try:
+            _load_state_locked()
+            os.makedirs(os.path.dirname(STATE), exist_ok=True)
+            _cleanup_state_temps()
+            if os.path.exists(STATE):
+                _copy_state_file(STATE, STATE + '.bak')
+            _write_state_file(state, STATE)
+        except OSError as e:
+            raise StateError('대화 기록을 저장하지 못했어요. 저장 장치 연결을 확인해 주세요.') from e
+
+
+def allowed_folder(folder):
+    real = os.path.realpath(folder)
+    known = picked_folders | {os.path.realpath(p.get('folder') or '') for p in load_state().get('projects', [])}
+    return real if folder and real in known else None
+
+
+def inside(root, rel):
+    path = os.path.realpath(os.path.join(root, rel))
+    return path if path.startswith(root.rstrip(os.sep) + os.sep) else None
+
+
+def list_files(root):
+    files = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith('.') and d not in SKIP_DIRS)
+        for n in sorted(filenames):
+            ext = os.path.splitext(n)[1].lower()
+            if n.startswith('.') or (ext not in TEXT_EXT and ext not in DOC_EXT and ext not in IMAGE_EXT):
+                continue
+            full = os.path.join(dirpath, n)
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                continue  # 끊긴 링크나 접근 불가 파일 때문에 목록 전체가 깨지지 않게 건너뛴다
+            files.append({'path': os.path.relpath(full, root), 'size': size})
+            if len(files) >= MAX_LIST:
+                return files, True
+    return files, False
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=WEB, **kw)
+
+    def log_message(self, *a):
+        pass
+
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
+
+    def _guard(self, api):
+        # 다른 사이트가 이 서버를 건드리지 못하게: Host 확인 + API는 전용 헤더 필수(교차 출처 요청 차단)
+        if self.headers.get('Host') not in ALLOWED_HOSTS or (api and self.headers.get('X-Local-AI') != '1'):
+            self.send_error(403)
+            return False
+        return True
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self, limit=MAX_UPLOAD):
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > limit:
+            raise ExtractError('파일이 너무 큽니다 (%dMB 이하만 가능)' % (limit // (1024 * 1024)))
+        return self.rfile.read(n)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if not self._guard(url.path.startswith('/api/')):
+            return
+        if url.path == '/api/state':
+            try:
+                return self._json(load_state(with_recovery=True))
+            except StateError as e:
+                return self._json({'error': str(e)}, 503)
+        if url.path == '/api/config':
+            # 화면이 이 값을 num_ctx·num_thread 로 보내므로 AI 엔진을 띄울 때 쓰는 값과 같아야 한다. 다르면 이미 올라간
+            # 모델을 다시 올린다. 시작 스크립트 없이 띄워 환경변수가 없을 때도 OLLAMA_ENV(맥 40960, 윈도우 32768)를 따른다.
+            return self._json({
+                'ctx': _env_int('OLLAMA_CONTEXT_LENGTH', int(OLLAMA_ENV['OLLAMA_CONTEXT_LENGTH'])),
+                'windows': WIN,
+                'regsCount': len(regs.regs_list()),
+                'threads': _env_int('LOCAL_AI_THREADS', 0),
+                'engine': (os.environ.get('LOCAL_AI_ENGINE') or 'ollama').strip() or 'ollama',
+                'agency': agency.load(),
+                'customTemplates': templates_mgr.config_summary(),
+                'hwpImportSupported': templates_mgr.kordoc_hwp_status(),
+                'skills': skills.info(NODE),  # 동봉 조사·감사 스킬 버전·사용 가능 여부
+            })
+        if url.path == '/api/home':
+            return self._json({'home': os.path.expanduser('~')})
+        if url.path == '/api/mcp/tools':
+            return self._json({'servers': MCP.catalog()})
+        if url.path == '/api/regs':
+            return self._json({'regs': regs.regs_list()})
+        if url.path == '/api/templates':
+            return self._json({'templates': templates_mgr.list_templates()})
+        if url.path == '/api/redact/page':  # 미리보기용 쪽 이미지(JPEG)
+            q = parse_qs(url.query)
+            try:
+                data = redact.page_image(q.get('id', [''])[0], q.get('n', ['1'])[0])
+            except (OSError, ValueError):
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return self.wfile.write(data)
+        if url.path == '/api/redact/history':
+            return self._json({'jobs': redact.history()})
+        if url.path == '/api/redact/status':
+            return self._json(redact.status(parse_qs(url.query).get('id', [''])[0]))
+        if url.path.startswith('/api/'):
+            return self.send_error(404)
+        super().do_GET()
+
+    def do_PUT(self):
+        if not self._guard(True):
+            return
+        if urlparse(self.path).path != '/api/state':
+            return self.send_error(404)
+        try:
+            save_state(json.loads(self._body(200 * 1024 * 1024)))
+        except (ValueError, ExtractError):
+            return self._json({'error': '대화 기록의 형식이 올바르지 않아요. 저장하지 않았어요.'}, 400)
+        except StateError as e:
+            return self._json({'error': str(e)}, 503)
+        self._json({'ok': True})
+
+    def do_POST(self):
+        if not self._guard(True):
+            return
+        url = urlparse(self.path)
+        try:
+            if url.path == '/api/extract':
+                name = unquote(parse_qs(url.query).get('name', [''])[0])
+                return self._json({'text': extract(name, self._body())})
+            if url.path == '/api/refine/extract':  # 추가기능: 사건기록 원문 보존 텍스트 정제
+                name = unquote(parse_qs(url.query).get('name', [''])[0]) or '사건기록'
+                raw = extract(name, self._body())
+                res = refine_record_text(raw)
+                res['name'] = name
+                return self._json(res)
+            if url.path == '/api/dismiss/parse-cover':  # 사전조사 결과보고서 1건 → 표지 항목 자동 추출
+                q = {k: unquote(v[0]) for k, v in parse_qs(url.query).items()}
+                name = q.get('name') or '사전조사결과보고서.pdf'
+                text = extract(name, self._body())
+                defaults = {'dept': q.get('dept', ''), 'manager': q.get('manager', '')}
+                return self._json({'item': dismiss.parse_precheck_report(name, text, defaults)})
+            if url.path == '/api/dismiss/parse-record-file':  # 기록목록용 개별 파일 1건 → 제목·날짜·쪽수 추출
+                name = unquote(parse_qs(url.query).get('name', [''])[0]) or '기록.pdf'
+                data = self._body()
+                ext = os.path.splitext(name)[1].lower()
+                pages = 1
+                text = ''
+                if ext == '.pdf':
+                    if not WIN:
+                        try:
+                            pgs = extract_pdf_pages(data)
+                            pages = len(pgs)
+                            text = '\n'.join(pgs[:2] + (pgs[-1:] if len(pgs) > 2 else []))
+                        except ExtractError:
+                            pages = dismiss.pdf_page_count(data)
+                    else:
+                        pages = dismiss.pdf_page_count(data)
+                        try:
+                            text = extract(name, data)
+                        except ExtractError:
+                            text = ''
+                elif ext in IMAGE_EXT:
+                    # 기록목록에서는 이미지는 1쪽으로 보고, 느린 비전 AI 대신 OCR 만 빠르게 돌린다
+                    try:
+                        text = ocr(data, ext, pos=False)
+                    except ExtractError:
+                        text = ''
+                else:
+                    try:
+                        text = extract(name, data)
+                    except ExtractError:
+                        text = ''
+                return self._json({'item': dismiss.parse_record_file(name, text, pages)})
+            if url.path == '/api/dismiss/parse-record-pdf':  # 합철된 사건기록 PDF 1건 → 문서 경계·목록 추출
+                name = unquote(parse_qs(url.query).get('name', [''])[0]) or '사건기록.pdf'
+                data = self._body(200 * 1024 * 1024)
+                pages = extract_pdf_pages(data)
+                return self._json(dismiss.parse_merged_pdf(name, pages))
+            if url.path == '/api/redact/start':  # 본문 = PDF 바이트(스캔 사건기록은 커서 1GB까지, 메모리 절약을 위해 스트리밍 저장)
+                name = unquote(parse_qs(url.query).get('name', [''])[0]) or '사건기록.pdf'
+                try:
+                    length = int(self.headers.get('Content-Length') or 0)
+                    return self._json({'id': redact.start_stream(name, self.rfile, length)})
+                except ValueError as e:
+                    return self._json({'error': str(e)})
+            if url.path == '/api/regs/add':  # 규정 파일 등록: 본문 = 파일 바이트, 주소창 = 규정명·시행일·파일명
+                q = {k: unquote(v[0]) for k, v in parse_qs(url.query).items()}
+                if not q.get('name'):
+                    return self._json({'error': '규정명을 적어 주세요'})
+                text = extract(q.get('file', ''), self._body())
+                return self._json({'reg': regs.add(q['name'].strip(), q.get('date', '').strip(), q.get('file', ''), text)})
+            if url.path == '/api/templates/register':  # 기관 HWPX 양식 등록 + 1회 AI 구조 인식
+                q = {k: unquote(v[0]) for k, v in parse_qs(url.query).items()}
+                try:
+                    mapping = templates_mgr.register_template(
+                        q.get('kind', ''), q.get('file', ''), self._body(),
+                        ollama_url=OLLAMA, model=q.get('model', ''),
+                    )
+                    return self._json({'template': mapping, 'templates': templates_mgr.list_templates()})
+                except ValueError as e:
+                    return self._json({'error': str(e)})
+            if url.path == '/api/pick-folder':
+                if WIN:
+                    ps = ('Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding=[Text.Encoding]::UTF8; '
+                          '$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description="프로젝트에 연결할 폴더를 선택하세요"; '
+                          'if($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq "OK"){$d.SelectedPath}else{exit 1}')
+                    r = subprocess.run(['powershell', '-NoProfile', '-STA', '-Command', ps], capture_output=True, timeout=600)
+                    out = r.stdout.decode('utf-8', errors='replace')
+                else:
+                    r = subprocess.run(['osascript', '-e', 'activate', '-e',
+                                        'POSIX path of (choose folder with prompt "프로젝트에 연결할 폴더를 선택하세요")'],
+                                       capture_output=True, text=True, timeout=600)
+                    out = r.stdout
+                if r.returncode != 0 or not out.strip():
+                    return self._json({'cancelled': True})
+                folder = out.strip().rstrip('/\\') or os.sep
+                picked_folders.add(os.path.realpath(folder))
+                return self._json({'folder': folder})
+            req = json.loads(self._body(10 * 1024 * 1024) or b'{}')
+            if url.path == '/api/refine/save':
+                content = (req.get('content') or '').strip()
+                if not content:
+                    return self._json({'error': '저장할 정제 텍스트가 비어 있어요.'})
+                folder = allowed_folder(req.get('folder')) if req.get('folder') else None
+                base = os.path.join(folder, '정제_사건기록') if folder else os.path.join(hwpx.OUTPUTS, '정제_사건기록')
+                os.makedirs(base, exist_ok=True)
+                stem = hwpx.safe_name((req.get('filename') or '').replace('.txt', '').strip() or ('사건기록_정제_' + time.strftime('%m%d_%H%M')))
+                out_p = os.path.join(base, stem + '.txt')
+                n = 2
+                while os.path.exists(out_p):
+                    out_p = os.path.join(base, '%s(%d).txt' % (stem, n))
+                    n += 1
+                with open(out_p, 'w', encoding='utf-8') as f:
+                    f.write(content + '\n')
+                return self._json({'file': out_p})
+            if url.path == '/api/regs/delete':
+                regs.delete(req.get('id', ''))
+                return self._json({'regs': regs.regs_list()})
+            if url.path == '/api/templates/update':
+                try:
+                    m = templates_mgr.update_mapping(
+                        req.get('kind', ''),
+                        body_insert_after_para=req.get('body_insert_after_para'),
+                        prompt_hint=req.get('prompt_hint'),
+                    )
+                    return self._json({'template': m, 'templates': templates_mgr.list_templates()})
+                except ValueError as e:
+                    return self._json({'error': str(e)})
+            if url.path == '/api/templates/delete':
+                try:
+                    return self._json({'templates': templates_mgr.delete_template(req.get('kind', ''))})
+                except ValueError as e:
+                    return self._json({'error': str(e)})
+            if url.path == '/api/regs/search':
+                return self._json({'articles': regs.search(req.get('query', ''), int(req.get('k', 6)))})
+            if url.path == '/api/regs/lookup':
+                return self._json({'articles': regs.lookup(req.get('query', ''))})
+            if url.path == '/api/regs/verify':
+                return self._json({'citations': regs.verify(req.get('text', ''))})
+            if url.path.startswith('/api/skills/'):  # 동봉 조사·감사 스킬(vendor/kr-investigator-skills) 점검
+                try:
+                    if url.path == '/api/skills/lint-qa':  # 문답조서 문항 점검
+                        return self._json(skills.lint_qa(req.get('text', ''), NODE))
+                    if url.path == '/api/skills/index':  # 원문 줄 색인 붙이기(index)·지우기(strip)
+                        return self._json(skills.index_text(req.get('text', ''), req.get('mode', ''), NODE))
+                    if url.path == '/api/skills/verify-regs':  # 인용 조문 실존 검증(규정 보관함의 규정마다)
+                        grouped = {}
+                        for r, a in regs.articles():
+                            grouped.setdefault(r['id'], {'name': r['name'], 'articles': []})['articles'].append(a)
+                        return self._json(skills.verify_regs(req.get('text', ''), list(grouped.values())))
+                except skills.SkillError as e:
+                    return self._json({'error': str(e)})
+            if url.path == '/api/export':
+                try:
+                    files = export_docs(req)
+                    empty = hwpx.missing_slots(req.get('kind'), req.get('slots') or {})
+                    return self._json({'files': files, 'warnings': ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else []})
+                except (hwpx.FillError, KeyError, ValueError) as e:
+                    return self._json({'error': '한글 파일을 만들지 못했습니다: %s' % e})
+            if url.path == '/api/dismiss/export-covers':  # 표지 1~50건 개별 hwpx 일괄 저장
+                items = req.get('items') or []
+                if not items:
+                    return self._json({'error': '저장할 표지 항목이 없습니다'})
+                folder = allowed_folder(req.get('folder')) if req.get('folder') else None
+                stamp = time.strftime('%m%d_%H%M')
+                base = os.path.join(folder, '로컬AI_출력', '사건기록_표지_' + stamp) if folder else os.path.join(hwpx.OUTPUTS, '사건기록_표지_' + stamp)
+                os.makedirs(base, exist_ok=True)
+                files = []
+                for idx, it in enumerate(items, 1):
+                    stem = hwpx.safe_name((it.get('caseNo') or '').strip() or (it.get('caseName') or '').strip() or ('사건_%02d' % idx))
+                    p = os.path.join(base, stem + '_사건기록(표지).hwpx')
+                    n = 2
+                    while os.path.exists(p):
+                        p = os.path.join(base, '%s_사건기록(표지)(%d).hwpx' % (stem, n))
+                        n += 1
+                    files.append(hwpx.fill_case_cover(it, p))
+                return self._json({'files': files, 'dir': base})
+            if url.path == '/api/dismiss/ai-records':  # 로컬 AI(Ollama)로 조사기록목록 항목·작성자·작성일·경계 분석
+                mode = (req.get('mode') or '').strip()
+                model = (req.get('model') or '').strip() or None
+                return self._json(dismiss.ai_analyze_records(mode, req, ollama_url=OLLAMA, model=model))
+            if url.path == '/api/dismiss/export-record-list':  # 조사기록목록 hwpx 저장
+                rows = req.get('rows') or []
+                meta = req.get('meta') or {}
+                if not rows:
+                    return self._json({'error': '저장할 조사기록목록 항목이 없습니다'})
+                folder = allowed_folder(req.get('folder')) if req.get('folder') else None
+                case_no = (meta.get('caseNo') or '').strip()
+                base = os.path.join(folder, '로컬AI_출력') if folder else os.path.join(hwpx.OUTPUTS, hwpx.safe_name(case_no or '조사기록목록'))
+                os.makedirs(base, exist_ok=True)
+                stamp = time.strftime('%m%d_%H%M')
+                stem = hwpx.safe_name((case_no + '_' if case_no else '') + '조사기록목록_' + stamp)
+                p = os.path.join(base, stem + '.hwpx')
+                n = 2
+                while os.path.exists(p):
+                    p = os.path.join(base, '%s(%d).hwpx' % (stem, n))
+                    n += 1
+                return self._json({'files': [hwpx.fill_record_list(rows, meta, p)], 'dir': base})
+            if url.path == '/api/redact/apply':
+                job = redact.status(req.get('id', ''))
+                if job.get('status') != 'ready':
+                    return self._json({'error': job.get('error') or '아직 준비되지 않았습니다'})
+                folder = allowed_folder(req.get('folder')) if req.get('folder') else None
+                base = os.path.join(folder, '로컬AI_출력') if folder else os.path.join(hwpx.OUTPUTS, '개인정보_가림')
+                stem = hwpx.safe_name(os.path.splitext(job['name'])[0])
+                out = os.path.join(base, '%s_가림_%s.pdf' % (stem, time.strftime('%m%d_%H%M%S')))
+                items = [t for t in (req.get('items') or []) if isinstance(t, str) and t.strip()]
+                areas = [a for a in (req.get('areas') or []) if isinstance(a, dict) and isinstance(a.get('box'), list) and len(a['box']) == 4]
+                return self._json(redact.apply(req['id'], items, out, areas))
+            if url.path == '/api/redact/preview':
+                return self._json({'boxes': redact.page_boxes(redact.load_ocr(req['id']), int(req.get('page', 1)), req.get('items') or [])})
+            if url.path == '/api/redact/finish':
+                redact.finish(req.get('id', ''))
+                return self._json({'ok': True})
+            if url.path == '/api/reveal':
+                path = os.path.realpath(req.get('path') or '')
+                roots = [os.path.realpath(hwpx.OUTPUTS)] + [allowed_folder(p.get('folder')) for p in load_state().get('projects', [])]
+                ok_root = any(r and (path == r or path.startswith(r.rstrip(os.sep) + os.sep)) for r in roots)
+                if not (os.path.isfile(path) or os.path.isdir(path)) or not ok_root:
+                    return self._json({'error': '파일을 찾을 수 없습니다'})
+                if WIN:
+                    if os.path.isdir(path) or req.get('open'):
+                        os.startfile(path)
+                    else:
+                        subprocess.run(['explorer', '/select,', path], timeout=30)
+                else:
+                    subprocess.run(['open', path] if (os.path.isdir(path) or req.get('open')) else ['open', '-R', path], timeout=30)
+                return self._json({'ok': True})
+            if url.path == '/api/mcp/call':
+                try:
+                    text, is_error = MCP.call(req.get('server'), req.get('tool'), req.get('arguments') or {})
+                except Exception as e:
+                    text, is_error = '도구 실행 실패: %s' % e, True
+                return self._json({'text': text, 'isError': is_error})
+            if url.path == '/api/list-files':
+                root = allowed_folder(req.get('folder'))
+                if not root or not os.path.isdir(root):
+                    return self._json({'error': '폴더를 찾을 수 없습니다'})
+                files, truncated = list_files(root)
+                return self._json({'files': files, 'truncated': truncated})
+            if url.path == '/api/shutdown':
+                SHUTTING_DOWN.set()
+                threading.Thread(target=_shutdown_all, daemon=True).start()
+                return self._json({'ok': True})
+            if url.path == '/api/read-files':
+                root = allowed_folder(req.get('folder'))
+                if not root:
+                    return self._json({'error': '폴더를 찾을 수 없습니다'})
+                sigs = req.get('sigs') or {}
+                out = []
+                for rel in req.get('files', []):
+                    path = inside(root, rel)
+                    try:
+                        if not path or not os.path.isfile(path):
+                            raise ExtractError('파일이 없습니다(이동·삭제됨)')
+                        st = os.stat(path)
+                        sig = '%d:%d' % (st.st_mtime_ns, st.st_size)
+                        if sigs.get(rel) == sig:  # 바뀌지 않은 참고 파일은 OCR·변환을 다시 돌리지 않는다
+                            out.append({'path': rel, 'unchanged': True, 'sig': sig})
+                            continue
+                        with open(path, 'rb') as f:
+                            out.append({'path': rel, 'text': extract(path, f.read()), 'sig': sig})
+                    except ExtractError as e:
+                        out.append({'path': rel, 'error': str(e)})
+                return self._json({'files': out})
+            self.send_error(404)
+        except ExtractError as e:
+            self._json({'error': str(e)})
+        except Exception as e:  # 예기치 못한 오류도 화면에 보여준다
+            self._json({'error': '처리 중 오류: %s' % e})
+
+
+# Ollama 감시: 0.40.13 은 일을 마친 뒤 응답 없이 CPU만 쓰며 멈추는 일이 있다(맥에서 재현).
+# 20초마다 확인해서 세 번 연속(약 1분 반) 응답이 없으면 끄고 다시 켠다. 쓰던 작업은 화면의 [이어서 작성]으로 계속한다.
+OLLAMA_ENV = {'OLLAMA_HOST': '127.0.0.1:11434',
+              'OLLAMA_CONTEXT_LENGTH': '32768' if WIN else '40960', 'OLLAMA_KEEP_ALIVE': '-1',
+              'OLLAMA_FLASH_ATTENTION': '1', 'OLLAMA_KV_CACHE_TYPE': 'q8_0',
+              'OLLAMA_NUM_PARALLEL': '1', 'OLLAMA_MAX_LOADED_MODELS': '1', 'NO_PROXY': '127.0.0.1,localhost'}
+
+
+def _resolve_ollama_exe():
+    import glob as _glob
+    cands = [
+        os.environ.get('LOCAL_AI_OLLAMA_BIN'),
+        os.path.join(BASE, 'ollama', 'ollama.exe' if WIN else 'ollama'),
+        shutil.which('ollama'),
+        '/opt/homebrew/bin/ollama',
+        '/usr/local/bin/ollama',
+        '/Applications/Ollama.app/Contents/Resources/ollama',
+    ]
+    if not WIN:
+        cands.extend(_glob.glob('/Volumes/*/LocalLLM/ollama/ollama'))
+        cands.extend(_glob.glob('/Volumes/*/ollama/ollama'))
+        cands.extend(_glob.glob('/Volumes/*/*/ollama/ollama'))
+    for cand in cands:
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _find_llama_blob(base_dir=None, ns='gemma4', tag='12b-it-qat'):
+    """Ollama manifest JSON 에서 모델 레이어(GGUF)의 blob 경로를 찾아 7GB 모델 복사 없이 llama-server 에 마운트한다."""
+    root = base_dir or BASE
+    man = os.path.join(root, 'models', 'manifests', 'registry.ollama.ai', 'library', ns, tag)
+    try:
+        with open(man, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    for layer in data.get('layers') or []:
+        if 'model' in str(layer.get('mediaType') or '').lower() and layer.get('digest'):
+            blob = os.path.join(root, 'models', 'blobs', str(layer['digest']).replace(':', '-'))
+            if os.path.isfile(blob):
+                return blob
+    return None
+
+
+def ollama_alive():
+    """Ollama(/api/version) 또는 선택형 llama-server(/health)의 생존 여부를 확인한다."""
+    engine = (os.environ.get('LOCAL_AI_ENGINE') or 'ollama').strip().lower()
+    paths = ('/health', '/api/version') if engine == 'llamacpp' else ('/api/version', '/health')
+    for path in paths:
+        try:
+            with urllib.request.urlopen(OLLAMA + path, timeout=8):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def restart_ollama():
+    engine = (os.environ.get('LOCAL_AI_ENGINE') or 'ollama').strip().lower()
+    llama_exe = os.path.join(BASE, 'llama', 'llama-server.exe' if WIN else 'llama-server')
+    if engine == 'llamacpp' and os.path.isfile(llama_exe):
+        blob = _find_llama_blob()
+        if blob:
+            if WIN:
+                ps_env = dict(os.environ, LOCAL_AI_BASE=BASE)
+                subprocess.run(['powershell', '-NoProfile', '-Command',
+                                'Get-Process llama-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($env:LOCAL_AI_BASE, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force'],
+                               capture_output=True, timeout=60, env=ps_env)
+            else:
+                subprocess.run(['pkill', '-9', '-f', llama_exe], capture_output=True)
+            time.sleep(2)
+            ctx = str(_env_int('OLLAMA_CONTEXT_LENGTH', int(OLLAMA_ENV['OLLAMA_CONTEXT_LENGTH'])))
+            threads = str(_env_int('LOCAL_AI_THREADS', 6 if WIN else max(1, (os.cpu_count() or 4) // 2)))
+            logical = str(os.cpu_count() or int(threads))
+            cmd = [
+                llama_exe, '-m', blob, '--alias', 'gemma4:12b-it-qat',
+                '--host', '127.0.0.1', '--port', '11434',
+                '-c', ctx, '-t', threads, '-tb', logical,
+                '-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '--cache-reuse', '256',
+                '--spec-type', 'ngram-mod', '--spec-ngram-size-n', '12',
+                '--draft-min', '4', '--draft-max', '16',
+            ]
+            log_path = os.path.join(BASE, 'logs', 'llama.log') if WIN else os.path.join(BASE, 'llama.log')
+            flags = 0x08000000 if WIN else 0
+            with open(log_path, 'ab') as log:
+                subprocess.Popen(cmd, env=dict(os.environ), stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                                 creationflags=flags, start_new_session=not WIN)
+            with open(os.path.join(BASE, 'logs', 'watchdog.log'), 'a', encoding='utf-8') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S') + ' llama-server가 응답하지 않아 다시 켬\n')
+            return
+    exe = _resolve_ollama_exe()
+    if not exe:
+        return
+    if WIN:
+        # 폴더 경로에 공백·특수문자가 있어도 안전하게 환경변수로 넘긴다.
+        ps_env = dict(os.environ, LOCAL_AI_BASE=BASE)
+        subprocess.run(['powershell', '-NoProfile', '-Command',
+                        'Get-Process ollama -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($env:LOCAL_AI_BASE, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force'],
+                       capture_output=True, timeout=60, env=ps_env)
+    else:
+        subprocess.run(['pkill', '-9', '-f', 'ollama serve'], capture_output=True)
+    time.sleep(2)
+    env = dict(os.environ)
+    sibling_models = os.path.join(os.path.dirname(os.path.dirname(exe)), 'models')
+    models_dir = (
+        os.environ.get('LOCAL_AI_MODELS_DIR')
+        or (os.path.join(BASE, 'models') if os.path.isdir(os.path.join(BASE, 'models')) else '')
+        or (sibling_models if os.path.isdir(sibling_models) else '')
+    )
+    if models_dir:
+        env.setdefault('OLLAMA_MODELS', models_dir)
+    for k, v in OLLAMA_ENV.items():
+        env.setdefault(k, v)  # 켜기 스크립트가 정한 값이 있으면 그대로 쓴다
+    log_path = os.path.join(BASE, 'logs', 'ollama.log') if WIN else os.path.join(BASE, 'ollama.log')
+    flags = 0x08000000 if WIN else 0  # 윈도우: 검은 창을 띄우지 않는다
+    with open(log_path, 'ab') as log:
+        subprocess.Popen([exe, 'serve'], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=flags,
+                         start_new_session=not WIN)
+    with open(os.path.join(BASE, 'logs', 'watchdog.log'), 'a', encoding='utf-8') as f:
+        f.write(time.strftime('%Y-%m-%d %H:%M:%S') + ' Ollama가 응답하지 않아 다시 켬\n')
+
+
+SHUTTING_DOWN = threading.Event()
+_HTTPD = None
+
+
+def _shutdown_all():
+    """화면의 [종료] 버튼 요청 시 Ollama·llama-server·MCP(node)·웹서버를 모두 안전하게 종료한다."""
+    time.sleep(0.25)  # 브라우저가 종료 응답({'ok': True})을 먼저 받도록 잠시 기다린다
+    try:
+        if hasattr(MCP, 'close'):
+            MCP.close()
+    except Exception:
+        pass
+    if WIN:
+        ps_env = dict(os.environ, LOCAL_AI_BASE=BASE)
+        ps_cmd = (
+            'Get-Process ollama, llama-server, node -ErrorAction SilentlyContinue '
+            '| Where-Object { $_.Path -and $_.Path.StartsWith($env:LOCAL_AI_BASE, [System.StringComparison]::OrdinalIgnoreCase) } '
+            '| Stop-Process -Force'
+        )
+        try:
+            subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', ps_cmd],
+                           capture_output=True, timeout=15, env=ps_env, creationflags=0x08000000)
+        except Exception:
+            pass
+    else:
+        pats = [
+            os.path.join(BASE, 'ollama') + '/',
+            os.path.join(BASE, 'llama') + '/',
+            os.path.join(BASE, 'node') + '/',
+            'ollama serve',
+            'LocalLLM/ollama/',
+            'LocalLLM/llama/',
+        ]
+        for sig in ('-TERM', '-KILL'):
+            for pat in pats:
+                try:
+                    subprocess.run(['pkill', sig, '-f', pat], capture_output=True, timeout=5)
+                except Exception:
+                    pass
+            if sig == '-TERM':
+                time.sleep(1.2)
+    try:
+        if _HTTPD is not None:
+            _HTTPD.shutdown()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+def ollama_watchdog():
+    fails = 0
+    ticks = 0
+    while not SHUTTING_DOWN.is_set():
+        time.sleep(20)
+        if SHUTTING_DOWN.is_set():
+            return
+        ticks += 1
+        # 업로드를 안 해도 24시간 지난 개인정보 가리기 임시 폴더가 자동으로 지워지도록 1시간마다 정리한다
+        if ticks % 180 == 0:
+            try:
+                redact.cleanup()
+            except Exception:
+                pass
+        fails = 0 if ollama_alive() else fails + 1
+        if fails >= 3 and not SHUTTING_DOWN.is_set():
+            try:
+                restart_ollama()
+            except Exception:
+                pass
+            fails = 0
+            time.sleep(60)  # 다시 켜는 동안은 기다린다
+
+
+class _ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
+if __name__ == '__main__':
+    os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
+    try:
+        redact.cleanup()  # 서버 시작 시 24시간 지난 가리기 임시 작업 폴더를 즉시 정리한다
+    except Exception:
+        pass
+    threading.Thread(target=ollama_watchdog, daemon=True).start()
+    _HTTPD = _ReusableHTTPServer(('127.0.0.1', PORT), Handler)
+    print(f'[조감도] 웹 서버 실행 중: {OLLAMA.replace(":11434", "")}:{PORT}', flush=True)
+    if ollama_alive():
+        print('[조감도] Ollama AI 엔진 연결됨 (127.0.0.1:11434)', flush=True)
+    else:
+        print('[조감도] Ollama AI 엔진(127.0.0.1:11434)이 꺼져 있습니다. 별도 터미널에서 `ollama serve` 또는 `./launch.sh`를 실행하세요.', flush=True)
+    _HTTPD.serve_forever()

@@ -1,0 +1,25 @@
+# 실제 사건 자료·대화 기록·기관 양식·등록 규정 (저장소에 절대 넣지 않는다)
+# data/ 는 대화 기록(state.json), 양식 보관함(custom_templates/), 규정 보관함(regs/), 개인정보 가리기 작업(redact/),
+# 도구 설정(mcp.json)이 쌓이는 실행 중 데이터 폴더다. 서버가 필요할 때 만들므로 통째로 뺀다.
+data/
+outputs/
+logs/
+*.log
+# 큰 프로그램·모델
+models/
+ollama/
+node/
+officecli/
+win_dl/
+cache/
+mcp/node_modules/
+# 맥 부속 파일
+._*
+.DS_Store
+.claude/
+# Codex·에이전트 임시 파일
+work/
+# 단독 앱 배포 묶음
+dist/
+# 파이썬 바이트코드
+__pycache__/

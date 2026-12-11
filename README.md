@@ -1,0 +1,96 @@
+# 조감도 (JoGamDo) — 조사·감사 도우미 오프라인 로컬 AI
+
+100% 오프라인·로컬 환경에서 동작하는 **조사·감사·감찰 실무 보조 AI 워크스페이스**입니다.  
+외부 서버나 클라우드로 사건 기록이 전혀 전송되지 않으며, 16GB RAM·GPU 없는 일반 업무용 Windows PC에서도 바로 실행할 수 있도록 저사양 튜닝과 휴대용 런타임 패키징을 기본으로 설계했습니다.
+
+## 핵심 특징
+
+- **완전 오프라인 & 제로 의존성**
+  - Python 표준 라이브러리만 사용 (`pip install` 불필요), 프런트엔드는 순수 HTML/JS (빌드 단계 없음).
+  - 모든 대화·파일·추론이 사용자 PC 내부(`127.0.0.1`)에서만 처리됩니다.
+- **저사양 CPU PC 자동 최적화**
+  - `gemma4:12b-it-qat` 기준 16GB RAM CPU 전용 PC에서 스왑·멈춤을 막도록 `OLLAMA_KV_CACHE_TYPE=q8_0`, 물리 코어 자동 감지, 여유 RAM 기반 컨텍스트 자동 조정(`32768` → `24576`)을 내장했습니다.
+  - 선택형 `llama-server` N-gram 추측 디코딩 가속(`LOCAL_AI_ENGINE=llamacpp`)을 지원합니다.
+- **조사·감사 실무 파이프라인 & HWPX 자동 작성**
+  - ① 신고서 분석 → ② 신고인 문답조서 → ③ 피신고인 문답조서(서면조사 포함) → ④ 조사결과보고서(쟁점별 대조표·체크포인트·조사기록목록·각주 자동 삽입) → ⑤ 결정 이유서(신고인/피신고인용) → 사전조사 결과보고서(각하·취하 종결) → 사건기록 표지·목록 일괄 생성.
+  - 모든 9종 HWPX 양식(`templates/*.hwpx`)은 오픈소스 배포를 위해 백지에서 새로 생성된 범용 서식이며, `scripts/generate_templates.py`로 언제든 재생성할 수 있습니다.
+- **환각·오류 방지 자동 검증**
+  - 문장 색인(`[S001]`) 기반 근거 추적, 인물·역할 혼동 검사, 미확인 수치·날짜 경고, 근거 없는 법령 인용 감지를 UI에서 바로 확인합니다.
+- **오프라인 규정 보관함 (BM25) & PDF 개인정보 가리기**
+  - 기관 내부 규정 파일(`.txt`, `.hwpx`, `.pdf` 등)을 등록하면 관련 조문만 오프라인 BM25 검색으로 자동 첨부합니다.
+  - Windows 내장 OCR·얼굴 인식(또는 macOS Vision)을 활용한 PDF 개인정보 마스킹을 지원합니다.
+
+## 빠른 시작
+
+### macOS
+1. Ollama를 설치하고 `ollama pull gemma4:12b-it-qat` (또는 26B 모델)을 내려받습니다.
+2. 터미널에서 실행합니다:
+   ```bash
+   ./launch.sh
+   ```
+3. 브라우저에서 자동으로 `127.0.0.1:11450`이 열립니다. 종료는 `./stop.sh`.
+4. (선택) `./install_mac_dock.sh`로 `조감도.app` Dock 바로가기를 만들 수 있습니다.
+
+### Windows (16GB RAM · CPU 전용 PC 포함)
+1. 릴리즈 번들(`JoGamDo-Windows.zip` 또는 경량 `JoGamDo-Windows-Lite.zip`)을 내려받아 원하는 폴더(예: `C:\JoGamDo`)에 압축을 풉니다.
+2. `로컬AI 켜기.bat`을 더블클릭합니다.
+   - 경량(`Lite`) 번들은 첫 실행 시 인터넷을 통해 `gemma4:12b-it-qat`(약 7GB)을 자동 다운로드합니다.
+   - 풀(오프라인) 번들은 인터넷 없이 즉시 실행됩니다.
+   - 브라우저에서 `127.0.0.1:11435`가 자동으로 열립니다.
+3. `설치 점검.bat`으로 환경·OCR·엔진 응답 속도를 한 번에 확인할 수 있습니다.
+
+## Windows 배포 번들 직접 만들기 (macOS 빌드)
+
+```bash
+# 오프라인 풀 번들 (win_dl/ 런타임 + 로컬 gemma4:12b-it-qat 모델 포함)
+./make_windows_bundle.sh
+
+# 경량 온라인 번들 (모델 제외, 첫 실행 시 자동 다운로드)
+./make_windows_bundle.sh --lite
+```
+
+## 프로젝트 구조
+
+```text
+jogamdo/
+├── config/agency.json          # 기관명·앱명·기본 봇 이름/말투 설정
+├── server/
+│   ├── agency.py               # 기관 설정 로더
+│   ├── app.py                  # 로컬 HTTP 서버 (기본 11435, macOS launch.sh는 11450)
+│   ├── hwpx.py                 # 9종 HWPX 양식 채우기·각주·합본 엔진
+│   ├── regs.py                 # 오프라인 규정 BM25 검색기
+│   ├── dismiss.py              # 사건철 표지·조사기록목록 파서
+│   ├── redact.py / winredact.ps1  # PDF 개인정보 마스킹
+│   └── mcp.py                  # 로컬 MCP 도구 브리지 (kordoc 등)
+├── web/
+│   ├── index.html              # 단일 페이지 워크스페이스 UI
+│   ├── tasks.js                # 조사·감사 9종 업무 프롬프트·파이프라인
+│   ├── checks.js               # 환각·근거·역할 혼동 자동 검증기
+│   └── assets/logo.svg         # 기본 앱 아이콘
+├── templates/                  # 9종 범용 HWPX 양식
+├── scripts/generate_templates.py  # 9종 HWPX 양식 백지 생성 스크립트
+├── scripts/sync_skills.sh      # 스킬 릴리스를 vendor/로 복사(오프라인)
+├── vendor/kr-investigator-skills/  # 동봉 조사·감사 스킬(고정 릴리스)
+├── samples/                    # 가상사건 2종(직장내괴롭힘·회계부정) + 가상규정
+├── win/                        # Windows 실행·종료·점검 스크립트 및 안내문
+├── launch.sh / stop.sh / install_mac_dock.sh
+├── make_windows_bundle.sh
+├── CUSTOMIZING.md              # 기관 맞춤 커스터마이징 가이드
+└── LICENSE                     # MIT
+```
+
+## 동봉 스킬 (kr-investigator-skills)
+
+조감도는 공개 스킬 저장소 [kr-investigator-skills](https://github.com/chohangul91-hash/kr-investigator-skills)의 정해진 릴리스를 `vendor/kr-investigator-skills/`에 통째로 넣어 함께 배포합니다. 실행·설치 중에 스킬을 인터넷에서 받아 오지 않으므로 폐쇄망 PC에서도 그대로 동작합니다.
+
+- 현재 버전: `vendor/kr-investigator-skills/VERSION`
+- 갱신(인터넷이 되는 PC에서 스킬 저장소를 받아 둔 뒤): `./scripts/sync_skills.sh <스킬 저장소 경로> <태그>`
+- `./scripts/preflight.sh`가 동봉본의 파일 체크섬을 대조하고 스킬 자체 회귀 테스트를 오프라인으로 실행합니다.
+
+## 기관 맞춤 설정
+
+기관명, 위원회명, 서식 양식, 내부 규정을 우리 기관에 맞게 바꾸는 방법은 [CUSTOMIZING.md](CUSTOMIZING.md)를 참고하세요.
+
+## 라이선스
+
+MIT License — 자세한 내용은 [LICENSE](LICENSE)를 참고하세요.

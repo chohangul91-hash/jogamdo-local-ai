@@ -1,0 +1,19 @@
+{
+  "name": "mcp",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "kordoc": "^4.25.73",
+    "korean-law-mcp": "^4.15.14",
+    "mcp-remote": "^0.15.2",
+    "sharp": "^0.35.5"
+  }
+}

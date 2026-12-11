@@ -1,0 +1,201 @@
+# 동봉 조사·감사 스킬(vendor/kr-investigator-skills) 실행부: 스킬의 검증 스크립트를 하위 프로세스로 돌려 결과를 돌려준다.
+# 스크립트는 동봉본 그대로 쓴다(scripts/preflight.sh 가 체크섬으로 확인). 네트워크를 쓰지 않으며, 사건 글은 임시 폴더에만 잠깐 쓴다.
+#   - 문답조서 문항 점검: statement-qa-designer/scripts/lint_qa.mjs (Node)
+#   - 원문 줄 색인 붙이기·지우기: investigation-guardrail/scripts/index_sentences.mjs (Node)
+#   - 인용 조문 실존 검증: investigation-guardrail/scripts/search_regs.py verify (Python)
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.join(BASE, 'vendor', 'kr-investigator-skills')
+LINT_QA = os.path.join(ROOT, 'skills', 'statement-qa-designer', 'scripts', 'lint_qa.mjs')
+INDEX_JS = os.path.join(ROOT, 'skills', 'investigation-guardrail', 'scripts', 'index_sentences.mjs')
+REGS_PY = os.path.join(ROOT, 'skills', 'investigation-guardrail', 'scripts', 'search_regs.py')
+TIMEOUT = 60
+_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0  # 윈도우: 검은 창을 띄우지 않는다
+
+
+class SkillError(Exception):
+    pass
+
+
+def version():
+    """VERSION 파일 → {'tag': 'v0.1.2', 'commit': '…', …}. 동봉본이 없으면 빈 dict."""
+    try:
+        with open(os.path.join(ROOT, 'VERSION'), encoding='utf-8') as f:
+            return dict(l.split('=', 1) for l in f.read().splitlines() if '=' in l)
+    except OSError:
+        return {}
+
+
+def info(node):
+    v = version()
+    return {
+        'available': bool(v) and all(os.path.isfile(p) for p in (LINT_QA, INDEX_JS, REGS_PY)),
+        'tag': v.get('tag', ''),
+        'commit': v.get('commit', '')[:7],
+        'node': bool(node and os.path.isfile(node)),
+    }
+
+
+def _run(cmd, files):
+    """files: {이름: 글} 을 임시 폴더에 UTF-8 로 쓰고 cmd 의 '{이름}' 자리를 그 경로로 바꿔 실행한다. → (종료 코드, 표준 출력, 표준 오류)"""
+    with tempfile.TemporaryDirectory(prefix='jogamdo-skill-') as d:
+        paths = {}
+        for name, text in files.items():
+            p = os.path.join(d, name)
+            with open(p, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(text)
+            paths[name] = p
+        args = [paths.get(a[1:-1], a) if a.startswith('{') and a.endswith('}') else a for a in cmd]
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8', NO_COLOR='1')
+        try:
+            r = subprocess.run(args, capture_output=True, timeout=TIMEOUT, cwd=d, env=env, creationflags=_NO_WINDOW)
+        except subprocess.TimeoutExpired:
+            raise SkillError('스킬 점검이 %d초 안에 끝나지 않았어요' % TIMEOUT)
+        except OSError as e:
+            raise SkillError('스킬 점검 프로그램을 실행하지 못했어요: %s' % e)
+    out = r.stdout.decode('utf-8', errors='replace').replace('\r\n', '\n')
+    err = r.stderr.decode('utf-8', errors='replace').replace('\r\n', '\n')
+    return r.returncode, out, err
+
+
+def _need_node(node):
+    if not (node and os.path.isfile(node)):
+        raise SkillError('Node 실행 파일을 찾지 못해 스킬 점검을 건너뛰었어요')
+    if not version():
+        raise SkillError('동봉 스킬(vendor/kr-investigator-skills)이 없어요')
+
+
+# ---------- 문답조서 문항 점검 ----------
+_QA_Q = re.compile(r'^\s*(?:\*\*)?\s*(문|질문|Q)\s*(\d{1,3})?\s*[.:)]?\s*(?:\*\*)?\s*(.*)$')
+_QA_A = re.compile(r'^\s*(답|답변|A)\s*[：:]?\s*(.*)$')
+_QA_TOPIC = re.compile(r'^\s*\[([^\]\n]{1,60})\]\s*$')
+
+
+def to_skill_qa(text):
+    """조감도 질문지(「[소주제]」·번호 없는 「문 …」·「답」)를 스킬 형식(「#### 소주제」·「문 N.」·「답 :」)으로 맞춘다.
+    이미 스킬 형식이면 번호만 다시 매긴다. → (스킬 형식 글, [N번째 질문 글])"""
+    out, questions = [], []
+    for raw in (text or '').replace('\r\n', '\n').split('\n'):
+        line = raw.rstrip()
+        if not line.strip() or line.strip().startswith('```'):
+            continue
+        t = _QA_TOPIC.match(line)
+        if t:
+            out.append('#### ' + t.group(1).strip())
+            continue
+        q = _QA_Q.match(line)
+        if q and (q.group(2) or line.lstrip().startswith(('문 ', '문\t', '질문 ', 'Q'))) and q.group(3).strip():
+            questions.append(q.group(3).strip())
+            out.append('문 %d. %s' % (len(questions), q.group(3).strip()))
+            continue
+        a = _QA_A.match(line)
+        if a and not a.group(2).strip():
+            out.append('답 :')
+            continue
+        out.append(line)
+    return '\n'.join(out) + '\n', questions
+
+
+_LINT_ITEM = re.compile(r'^- (?:(\[참고\])\s*)?(?:문\s*(\d+)\s*:\s*)?(.+)$')
+
+
+def lint_qa(text, node):
+    """→ {'count': 문항 수, 'issues': [{'no', 'question', 'message'}], 'notes': [...], 'exit': 종료 코드}"""
+    _need_node(node)
+    skill_text, questions = to_skill_qa(text)
+    if not questions:
+        return {'count': 0, 'issues': [], 'notes': [], 'exit': 0}
+    code, out, err = _run([node, LINT_QA, '{qa.md}'], {'qa.md': skill_text})
+    if code == 2:
+        raise SkillError((err or out).strip()[:300] or '문항 점검 실행 오류')
+    issues, notes = [], []
+    for line in out.split('\n'):
+        m = _LINT_ITEM.match(line.strip())
+        if not m:
+            continue
+        no = int(m.group(2)) if m.group(2) else None
+        if m.group(1):
+            notes.append(m.group(3).strip())
+        else:
+            issues.append({'no': no, 'question': questions[no - 1] if no and no <= len(questions) else '',
+                           'message': m.group(3).strip()})
+    return {'count': len(questions), 'issues': issues, 'notes': notes, 'exit': code}
+
+
+# ---------- 원문 줄 색인 ----------
+def index_text(text, mode, node):
+    """mode: 'index'(줄마다 [S001] 붙이기) | 'strip'([S…] 지우기) → 결과 글"""
+    _need_node(node)
+    if mode not in ('index', 'strip'):
+        raise SkillError('알 수 없는 색인 방식: %s' % mode)
+    code, out, err = _run([node, INDEX_JS, mode, '{src.md}'], {'src.md': text or ''})
+    if code != 0:
+        raise SkillError((err or out).strip()[:300] or '색인 실행 오류')
+    return {'text': out, 'warning': err.strip()}
+
+
+# ---------- 인용 조문 검증 ----------
+def _nfc(s):
+    # 맥 파일 이름에서 온 규정 이름은 한글이 자모로 풀린 NFD 로 저장되기도 한다. 초안(NFC)과 같은 글자로 비교되게 모은다.
+    return unicodedata.normalize('NFC', s or '')
+
+
+def _reg_file_text(name, articles):
+    """규정 보관함에 저장된 조문 목록 → 스킬 검증용 규정 파일(첫 줄 「# 규정명」, 규정 하나만)"""
+    return _nfc('# %s\n\n%s\n' % (name, '\n\n'.join(a.get('text', '') for a in articles if a.get('text'))))
+
+
+def _name_variants(name):
+    """보관함에 적은 이름(가상_조사감사규정)과 초안에 쓴 이름(가상 조사·감사 규정)이 달라도 자기 규정으로 알아보게 한다."""
+    spaced = re.sub(r'[_\-]+', ' ', name).strip()
+    return [n for n in dict.fromkeys([name, spaced]) if n]
+
+
+def verify_regs(text, regs):
+    """regs: [{'name': 규정명, 'articles': [{no, title, text}]}]. 규정마다 따로 검증하되(스킬은 규정 파일 하나씩 대조),
+    다른 등록 규정의 인용은 그 규정 차례에 검증하도록 이번 차례에서는 외부 법령으로 넘긴다.
+    → {'regs': [{'name', 'exit', 'lines': ['[OK] …', '[WARN] …']}], 'problems': [[CHECK]·[WARN] 줄(중복 제거)]}"""
+    if not version():
+        raise SkillError('동봉 스킬(vendor/kr-investigator-skills)이 없어요')
+    regs = [dict(r, name=_nfc(r.get('name'))) for r in regs if r.get('articles')]
+    text = _nfc(text)
+    result = []
+    for r in regs:
+        others = [v for o in regs if o is not r for v in _name_variants(o['name'])]
+        cmd = [sys.executable, '-I', REGS_PY, 'verify', '{reg.md}', '{draft.md}', '--name'] + _name_variants(r['name'])
+        if others:
+            cmd += ['--external'] + others
+        code, out, err = _run(cmd, {'reg.md': _reg_file_text(r['name'], r['articles']), 'draft.md': text or ''})
+        if code == 2:
+            raise SkillError((err or out).strip()[:300] or '조문 검증 실행 오류')
+        lines = [l.strip() for l in out.split('\n') if l.strip().startswith(('[OK]', '[CHECK]', '[WARN]'))]
+        result.append({'name': r['name'], 'exit': code, 'lines': lines})
+    # 규정 이름 없이 쓴 조문(「제7조」)은 규정마다 자기 조문으로 대조되므로, 다른 등록 규정에서 [OK]로 확인된 번호는
+    # 그 규정을 인용한 것으로 보고 [WARN]에서 뺀다. (같은 번호를 이름 붙여 없는 규정에 인용한 드문 경우는 놓칠 수 있다)
+    ok_by_reg = {i: set(_items(l)) for i, x in enumerate(result) for l in x['lines'] if l.startswith('[OK]')}
+    problems, seen = [], set()
+    for i, x in enumerate(result):
+        ok_elsewhere = set().union(*[s for j, s in ok_by_reg.items() if j != i]) if len(result) > 1 else set()
+        for l in x['lines']:
+            if l.startswith('[CHECK]') and '등록 규정이 아닌' in l:  # 어느 규정 차례에서나 같은 줄이 나온다
+                if l not in seen:
+                    seen.add(l)
+                    # 명령줄 안내(--external·--name)는 화면에서 쓸 수 없으니 화면용 안내로 바꾼다
+                    problems.append(re.sub(r'\(확인 필요, --external[^)]*\)', '(규정 보관함에 없는 규정·법령, 원문 확인 필요)', l))
+            elif l.startswith(('[CHECK]', '[WARN]')):
+                label = l.split(':', 1)[0]
+                items = [it for it in _items(l) if not (l.startswith('[WARN]') and it in ok_elsewhere)]
+                if items:
+                    problems.append('「%s」 %s: %s' % (x['name'], label, ', '.join(items)))
+    return {'regs': result, 'problems': problems}
+
+
+def _items(line):
+    """'[WARN] 등록 규정에 없는 조문: 제7조, 제9조' → ['제7조', '제9조']"""
+    return [it.strip() for it in line.split(':', 1)[-1].split(', ') if it.strip()]
