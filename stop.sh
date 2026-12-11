@@ -1,15 +1,17 @@
 #!/bin/zsh
 # 조감도(JoGamDo) 웹서버·AI 엔진·도구 프로세스를 모두 안전하게 끈다
 BASE="$(cd "$(dirname "$0")" && pwd)"
+# pkill·pgrep -f 는 확장 정규식이라 경로의 ( ) [ ] + . 등을 이스케이프해야 일치한다
+QBASE="$(printf '%s' "$BASE" | sed -e 's/[][\\.*^$(){}?+|]/\\&/g')"
 
 stop_all() {
   sig="$1"
   for pat in \
-    "$BASE/server/app.py" \
-    "$BASE/ollama/" \
-    "$BASE/llama/" \
-    "$BASE/node/" \
-    "$BASE/officecli/" \
+    "$QBASE/server/app.py" \
+    "$QBASE/ollama/" \
+    "$QBASE/llama/" \
+    "$QBASE/node/" \
+    "$QBASE/officecli/" \
     "LocalLLM/server/app.py" \
     "LocalLLM/ollama/" \
     "LocalLLM/llama/" \
@@ -21,11 +23,11 @@ stop_all() {
 
 any_running() {
   for pat in \
-    "$BASE/server/app.py" \
-    "$BASE/ollama/" \
-    "$BASE/llama/" \
-    "$BASE/node/" \
-    "$BASE/officecli/" \
+    "$QBASE/server/app.py" \
+    "$QBASE/ollama/" \
+    "$QBASE/llama/" \
+    "$QBASE/node/" \
+    "$QBASE/officecli/" \
     "LocalLLM/server/app.py" \
     "LocalLLM/ollama/" \
     "LocalLLM/llama/" \

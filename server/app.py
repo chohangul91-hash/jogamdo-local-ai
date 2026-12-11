@@ -91,6 +91,12 @@ class ExtractError(Exception):
 
 
 def decode_text(data):
+    # 메모장 '유니코드'(UTF-16) 저장본은 BOM 으로 알아본다
+    if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        try:
+            return data.decode('utf-16')
+        except UnicodeDecodeError:
+            pass
     for enc in ('utf-8-sig', 'cp949'):
         try:
             return data.decode(enc)
@@ -197,31 +203,89 @@ def extract(name, data):
     return text
 
 
-def refine_record_text(text):
-    """AI 요약 없이 사건기록 텍스트의 반복 머리말·쪽번호·공백 노이즈만 규칙 기반으로 정리한다."""
-    raw_chars = len(text or '')
-    raw_lines = (text or '').replace('\r\n', '\n').replace('\r', '\n').split('\n')
-    # 3회 이상 반복되는 짧은 머리말/꼬리말(쪽 표지·기계적 상단 문구) 탐지
-    freq = {}
-    for ln in raw_lines:
-        s = re.sub(r'[ \t\u3000]+', ' ', ln).strip()
-        if 2 <= len(s) <= 45 and not re.match(r'^\[\d+쪽\]$', s) and not re.match(r'^(?:문|답|질문|답변)\b', s):
-            freq[s] = freq.get(s, 0) + 1
-    repeated = {k for k, v in freq.items() if v >= 3}
+_RF_PAGE_MARK = re.compile(r'^\[\d+쪽\]$')
+# 그 자체로 쪽번호인 줄(- 6 -, 제 6 쪽, 6쪽, 페이지 6, page 6/14). 위치와 상관없이 지운다.
+_RF_PAGE_NUM = re.compile(r'^(?:[-–—]\s*\d{1,4}\s*[-–—]|제?\s*\d{1,4}\s*(?:쪽|페이지)(?:\s*/\s*\d{1,4}\s*(?:쪽|페이지)?)?'
+                          r'|(?:페이지|쪽|page|p\.)\s*\d{1,4}(?:\s*/\s*\d{1,4})?)$', re.I)
+# 6/14 처럼 날짜와 구별되지 않는 꼴은 쪽 경계에서 분모가 3쪽 이상 같을 때만 쪽번호로 본다
+_RF_FRACTION = re.compile(r'^(\d{1,4})\s*/\s*(\d{1,4})$')
+# 머리말·꼬리말로 보지 않는 줄: 문답·짧은 답변, 숫자·금액·날짜뿐인 줄
+_RF_KEEP = re.compile(r'^(?:문|답|질문|답변)\b|^(?:예|네|아니(?:오|요)|아닙니다|그렇습니다|맞습니다|모릅니다|없습니다|있습니다)[.!]?$'
+                      r'|^[\d\s,.\-~:/()원만억천%년월일시분초]+$')
+_RF_EDGE = 2  # 쪽마다 위·아래 몇 줄을 머리말·꼬리말 자리로 볼지
+_RF_FF = '\ue000쪽나눔\ue000'  # 쪽 나눔 문자(\x0c)는 strip() 에 지워지므로 표지로 바꿔 둔다
 
-    page_num_re = re.compile(r'^(?:[-–—]\s*\d{1,4}\s*[-–—]|\d{1,4}\s*/\s*\d{1,4}|(?:페이지|쪽|page)\s*\d{1,4}(?:\s*/\s*\d{1,4})?)$', re.I)
-    out = []
-    removed = 0
-    blank_run = 0
-    for ln in raw_lines:
-        s = re.sub(r'[ \t\u3000]+', ' ', ln).strip()
+
+def extract_with_precheck(name, data):
+    """자료 올리기 경로: 글자를 뽑고, 색인·모델 투입 전에 스킬 점검(색인 표식 위조·AI 지시문 의심 줄)을 붙여 돌려준다.
+    원문 글자는 바꾸지 않는다. 막을지(차단)·사람 확인을 받을지(확인 필요)는 화면이 정한다."""
+    text = extract(name, data)
+    return {'text': text, 'precheck': skills.precheck(text, NODE)}
+
+
+def refine_record_text(text):
+    """AI 요약 없이 사건기록 텍스트의 반복 머리말·쪽번호·공백 노이즈만 규칙 기반으로 정리한다(원문은 그대로 두고 사본을 만든다).
+
+    반복 줄은 쪽 경계([N쪽] 표지 또는 쪽 나눔 문자)의 위·아래 _RF_EDGE 줄에서, 3쪽 이상·절반 이상의 쪽에 되풀이될 때만 지운다.
+    쪽 구분이 없는 글에서는 반복 줄을 지우지 않는다(같은 답변·금액이 여러 번 나오는 문답을 지우지 않도록).
+    지운 줄은 'removed' 목록으로 돌려줘 사용자가 확인할 수 있게 한다."""
+    raw_chars = len(text or '')
+    norm = (text or '').replace('\r\n', '\n').replace('\r', '\n').replace('\x0c', '\n' + _RF_FF + '\n')
+    lines = [re.sub(r'[ \t\u3000]+', ' ', ln).strip() for ln in norm.split('\n')]
+
+    # 쪽 나누기: 쪽 표지·쪽 나눔 문자 사이의 내용 줄 번호 목록
+    pages, cur = [], []
+    for i, s in enumerate(lines):
+        if s == _RF_FF or _RF_PAGE_MARK.match(s):
+            if cur:
+                pages.append(cur)
+            cur = []
+        elif s:
+            cur.append(i)
+    if cur:
+        pages.append(cur)
+    edges = [set(p[:_RF_EDGE] + p[-_RF_EDGE:]) for p in pages]
+
+    drop = {}  # 줄 번호 → 종류
+    for i, s in enumerate(lines):
+        if s and s != _RF_FF and _RF_PAGE_NUM.match(s):
+            drop[i] = '쪽번호'
+    if len(pages) >= 3:
+        need = max(3, (len(pages) + 1) // 2)
+        fracs, seen = {}, {}
+        for pi, edge in enumerate(edges):
+            for i in edge:
+                s = lines[i]
+                if i in drop:
+                    continue
+                m = _RF_FRACTION.match(s)
+                if m:
+                    fracs.setdefault(m.group(2), set()).add(pi)
+                elif 2 <= len(s) <= 60 and not _RF_KEEP.search(s):
+                    seen.setdefault(s, set()).add(pi)
+        header = {s for s, ps in seen.items() if len(ps) >= need}
+        totals = {d for d, ps in fracs.items() if len(ps) >= need}
+        for edge in edges:
+            for i in edge:
+                s = lines[i]
+                m = _RF_FRACTION.match(s)
+                if m and m.group(2) in totals:
+                    drop[i] = '쪽번호'
+                elif s in header:
+                    drop[i] = '머리말·꼬리말'
+
+    out, blank_run, removed = [], 0, {}
+    for i, s in enumerate(lines):
+        if s == _RF_FF:
+            s = ''
         if not s:
             blank_run += 1
             if blank_run <= 1 and out:
                 out.append('')
             continue
-        if page_num_re.match(s) or s in repeated:
-            removed += 1
+        if i in drop:
+            key = (drop[i], s if drop[i] != '쪽번호' else '')
+            removed[key] = removed.get(key, 0) + 1
             continue
         blank_run = 0
         out.append(s)
@@ -230,7 +294,8 @@ def refine_record_text(text):
         'text': clean,
         'rawChars': raw_chars,
         'cleanChars': len(clean),
-        'removedLines': removed,
+        'removedLines': sum(removed.values()),
+        'removed': [{'kind': k, 'text': t, 'count': n} for (k, t), n in removed.items()],
     }
 
 
@@ -407,8 +472,14 @@ def kordoc_convert(data, ext):
         with open(src, 'wb') as f:
             f.write(data)
         env = dict(os.environ, KORDOC_OFFLINE='1')
+        if not (os.path.isfile(NODE) and os.path.isfile(KORDOC_CLI)):
+            raise ExtractError('이 PC에 구형 한글(.hwp) 문서를 읽는 도구(Node.js·kordoc)가 없어 읽지 못했어요. '
+                               '한글에서 "다른 이름으로 저장 → HWPX"로 바꿔 넣거나, 맥이면 Node.js 를 설치한 뒤 '
+                               '"cd mcp && npm ci --ignore-scripts"를 실행해 주세요')
         try:
             subprocess.run([NODE, KORDOC_CLI, src, '-o', out], capture_output=True, timeout=180, env=env)
+        except OSError as e:
+            raise ExtractError('구형 한글(.hwp) 문서를 읽는 도구를 실행하지 못했어요(%s). 한글에서 HWPX로 저장해 넣어 주세요' % e.strerror)
         except subprocess.TimeoutExpired:
             raise ExtractError('문서를 읽는 데 3분이 넘게 걸려 멈췄어요. 한글에서 hwpx로 다시 저장하거나 나눠서 넣어 주세요')
         if not os.path.exists(out):
@@ -562,6 +633,21 @@ class StateError(Exception):
     pass
 
 
+MAX_STATE_BYTES = 200 * 1024 * 1024
+STATE_BACKUPS = 3  # state.json.bak(가장 최근) · .bak2 · .bak3
+
+
+class StateConflict(Exception):
+    """다른 창이 먼저 저장했거나(rev 불일치) 대화 수가 한꺼번에 줄어든 저장 요청. 409 로 돌려준다."""
+    def __init__(self, msg, rev, kind):
+        super().__init__(msg)
+        self.rev, self.kind = rev, kind
+
+
+def _backup_paths():
+    return [STATE + '.bak'] + [STATE + '.bak%d' % i for i in range(2, STATE_BACKUPS + 1)]
+
+
 def validate_state(state):
     if not isinstance(state, dict) or not all(isinstance(state.get(k), list) for k in ('projects', 'chats')):
         raise ValueError('대화 기록의 형식이 올바르지 않아요.')
@@ -652,16 +738,16 @@ def _load_state_locked():
         _archive_corrupt_state(STATE)
     # 백업으로 되돌린 경우(True)와 대화가 전부 사라져 빈 기록으로 시작한 경우('empty')를 나눈다.
     # 화면이 빈 기록을 "일부만 빠졌다"고 잘못 안내하지 않게 하려는 것이다.
-    recovered = True
-    try:
-        state = _read_state_with_retry(backup)
-    except FileNotFoundError:
-        state = {'projects': [], 'chats': []}
-        recovered = 'empty'
-    except ValueError:
-        _archive_corrupt_state(backup)
-        state = {'projects': [], 'chats': []}
-        recovered = 'empty'
+    recovered, state = 'empty', {'projects': [], 'chats': []}
+    for b in _backup_paths():  # 가장 최근 세대부터 차례로 시도한다
+        try:
+            state = _read_state_with_retry(b)
+            recovered = True
+            break
+        except FileNotFoundError:
+            continue
+        except ValueError:
+            _archive_corrupt_state(b)
     # 빈 기록도 저장해야 예전 손상 흔적 때문에 다음 읽기에서 복구를 되풀이하지 않는다.
     _cleanup_state_temps()
     _write_state_file(state, STATE)
@@ -698,17 +784,37 @@ def _copy_state_file(src, destination):
 
 
 def save_state(state):
+    """기록을 저장하고 새 rev 를 돌려준다.
+
+    - rev: 들어온 기록에 rev 가 있으면 지금 파일의 rev 와 같아야 한다(다른 창·늦게 도착한 낡은 저장이 새 기록을 덮지 않게).
+    - 대화 수 급감: 대화가 2개 이상 한꺼번에 줄거나 0개가 되는 저장은 _shrinkOk(화면에서 사용자가 지운 경우)가 없으면 거절한다.
+    - 백업: 저장 전 기록을 .bak 으로 두고 이전 백업은 .bak2·.bak3 으로 밀어 3세대를 남긴다."""
     validate_state(state)
-    # 복구 안내는 응답에만 쓰고 기록 파일에 섞이지 않게 한다.
-    state = {k: v for k, v in state.items() if k != '_stateRecovered'}
+    shrink_ok = state.get('_shrinkOk') is True
+    # 복구 안내·삭제 허용 표시는 응답·요청에만 쓰고 기록 파일에 섞이지 않게 한다.
+    state = {k: v for k, v in state.items() if k not in ('_stateRecovered', '_shrinkOk')}
     with STATE_LOCK:
         try:
-            _load_state_locked()
+            current, _ = _load_state_locked()
+            cur_rev = current.get('rev') if isinstance(current.get('rev'), int) else 0
+            if 'rev' in state and state['rev'] != cur_rev:
+                raise StateConflict('다른 창(또는 탭)에서 대화 기록이 먼저 저장됐어요. 이 창의 변경은 저장하지 않았어요. '
+                                    '새로 고침한 뒤 다시 해 주세요.', cur_rev, 'rev')
+            cur_n, new_n = len(current.get('chats') or []), len(state['chats'])
+            if not shrink_ok and new_n < cur_n and (cur_n - new_n >= 2 or new_n == 0):
+                raise StateConflict('저장하려는 기록의 대화 수가 %d개에서 %d개로 한꺼번에 줄어 저장을 막았어요(화면 오류 의심). '
+                                    '새로 고침해 기록을 확인해 주세요.' % (cur_n, new_n), cur_rev, 'shrink')
+            state['rev'] = cur_rev + 1
             os.makedirs(os.path.dirname(STATE), exist_ok=True)
             _cleanup_state_temps()
             if os.path.exists(STATE):
-                _copy_state_file(STATE, STATE + '.bak')
+                backups = _backup_paths()
+                for older, newer in zip(reversed(backups[1:]), reversed(backups[:-1])):
+                    if os.path.exists(newer):
+                        _replace_state_file(newer, older)
+                _copy_state_file(STATE, backups[0])
             _write_state_file(state, STATE)
+            return state['rev']
         except OSError as e:
             raise StateError('대화 기록을 저장하지 못했어요. 저장 장치 연결을 확인해 주세요.') from e
 
@@ -832,7 +938,10 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if url.path == '/api/state':
             try:
-                return self._json(load_state(with_recovery=True))
+                st = load_state(with_recovery=True)
+                if not isinstance(st.get('rev'), int):
+                    st['rev'] = 0  # 화면이 저장할 때 그대로 돌려보내 다른 창과의 충돌을 알아챈다
+                return self._json(st)
             except StateError as e:
                 return self._json({'error': str(e)}, 503)
         if url.path == '/api/config':
@@ -883,13 +992,23 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if urlparse(self.path).path != '/api/state':
             return self.send_error(404)
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > MAX_STATE_BYTES:
+            self.close_connection = True  # 본문을 읽지 않고 답하므로 연결을 닫는다
+            return self._json({'error': '대화 기록이 %dMB를 넘어 저장하지 못했어요. 오래된 대화를 정리하거나 내보낸 뒤 지워 주세요.'
+                                        % (MAX_STATE_BYTES // (1024 * 1024)), 'tooLarge': True}, 413)
         try:
-            save_state(json.loads(self._body(200 * 1024 * 1024)))
+            body = json.loads(self.rfile.read(n))
+            if not isinstance(body, dict) or not isinstance(body.get('rev'), int):
+                return self._json({'error': '화면이 오래된 버전이라 저장하지 않았어요. 새로 고침해 주세요.', 'conflict': 'rev'}, 409)
+            rev = save_state(body)
+        except StateConflict as e:
+            return self._json({'error': str(e), 'conflict': e.kind, 'rev': e.rev}, 409)
         except (ValueError, ExtractError):
             return self._json({'error': '대화 기록의 형식이 올바르지 않아요. 저장하지 않았어요.'}, 400)
         except StateError as e:
             return self._json({'error': str(e)}, 503)
-        self._json({'ok': True})
+        self._json({'ok': True, 'rev': rev})
 
     def do_POST(self):
         if not self._guard(True):
@@ -898,7 +1017,10 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             if url.path == '/api/extract':
                 name = unquote(parse_qs(url.query).get('name', [''])[0])
-                return self._json({'text': extract(name, self._body())})
+                return self._json(extract_with_precheck(name, self._body()))
+            if url.path == '/api/precheck':  # 화면에서 만든 글(정제본 등)을 첨부하기 전 점검
+                body = json.loads(self._body() or b'{}')
+                return self._json(skills.precheck(str(body.get('text') or ''), NODE))
             if url.path == '/api/refine/extract':  # 추가기능: 사건기록 원문 보존 텍스트 정제
                 name = unquote(parse_qs(url.query).get('name', [''])[0]) or '사건기록'
                 raw = extract(name, self._body())

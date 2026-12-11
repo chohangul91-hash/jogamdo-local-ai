@@ -33,7 +33,9 @@ class MCPServer:
     def start(self):
         env = dict(os.environ)
         node_dir = os.path.join(BASE, 'node') if os.name == 'nt' else os.path.join(BASE, 'node', 'bin')
-        env['PATH'] = node_dir + os.pathsep + '/opt/homebrew/bin:/usr/local/bin:' + env.get('PATH', '/usr/bin:/bin')
+        # 윈도우는 구분자가 ; 이고 드라이브 문자(C:)가 있어 맥 경로를 ':' 로 이어 붙이면 첫 항목이 깨진다
+        extra = [] if os.name == 'nt' else ['/opt/homebrew/bin', '/usr/local/bin']
+        env['PATH'] = os.pathsep.join([node_dir] + extra + [env.get('PATH') or os.defpath])
         env.update({k: expand(v) for k, v in self.conf.get('env', {}).items()})
         cmd = expand(self.conf['command'])
         if not os.path.isfile(cmd) and os.path.basename(cmd) in ('node', 'node.exe'):

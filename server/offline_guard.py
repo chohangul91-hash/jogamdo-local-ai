@@ -22,6 +22,7 @@ _PROXY_VARS = (
     'http_proxy', 'https_proxy', 'all_proxy',
 )
 _LOOPBACK_NAMES = {'localhost', 'localhost.localdomain', '127.0.0.1', '::1'}
+_RESOLVED = {}  # 루프백 이름 → 실제 해석 결과가 모두 루프백인지(hosts 파일이 바뀐 PC 대비)
 
 
 class OfflineGuardError(PermissionError):
@@ -39,6 +40,7 @@ def is_loopback_host(host):
         h = h[1:-1]
     if '%' in h:
         h = h.split('%', 1)[0]
+    h = h.rstrip('.') if h not in ('.',) else h  # 'localhost.' 같은 완전한 이름 표기
     if not h or h in _LOOPBACK_NAMES:
         return True
     try:
@@ -47,8 +49,31 @@ def is_loopback_host(host):
         return False
 
 
+def _is_ip_literal(h):
+    try:
+        ipaddress.ip_address(h.split('%', 1)[0].strip('[]'))
+        return True
+    except ValueError:
+        return False
+
+
+def _name_resolves_to_loopback(host):
+    """localhost 같은 이름이 실제로도 루프백 주소로만 해석되는지 확인한다(원래 getaddrinfo 로, 결과는 기억)."""
+    h = (host.decode('ascii', 'ignore') if isinstance(host, bytes) else str(host)).strip().lower().rstrip('.')
+    if h not in _RESOLVED:
+        try:
+            infos = (_ORIG_GETADDRINFO or socket.getaddrinfo)(h, None)
+            _RESOLVED[h] = bool(infos) and all(ipaddress.ip_address(i[4][0].split('%', 1)[0]).is_loopback for i in infos)
+        except (OSError, ValueError):
+            _RESOLVED[h] = False
+    return _RESOLVED[h]
+
+
 def _assert_loopback(host, op):
-    if not is_loopback_host(host):
+    ok = is_loopback_host(host)
+    if ok and host and not _is_ip_literal(host.decode('ascii', 'ignore') if isinstance(host, bytes) else str(host)):
+        ok = _name_resolves_to_loopback(host)
+    if not ok:
         raise OfflineGuardError('오프라인 보안 잠금: 외부 네트워크 접근 차단됨 (%s -> %s)' % (op, host))
 
 

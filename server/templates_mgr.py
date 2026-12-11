@@ -174,6 +174,8 @@ def inspect_hwpx(path):
     """HWPX 파일에서 문단 목록과 표 셀 격자를 추출한다."""
     try:
         d = hwpx.Doc(path)
+    except hwpx.FillError as e:
+        raise ValueError(f'유효한 HWPX 파일이 아닙니다: {e}')
     except Exception as e:
         raise ValueError(f'유효한 HWPX 파일이 아닙니다: {e}')
     tables = _extract_tables(d.x)
@@ -185,10 +187,44 @@ def inspect_hwpx(path):
     return {'paras': paras, 'tables': tables}
 
 
+# 값 칸의 자리표시 글자(○○○, 0000, 20  .  .  ., 년 월 일 등): 비어 있는 것과 같게 보고 채워도 되는 칸으로 친다
+_PLACEHOLDER_RE = re.compile(r'^(?:20)?[\s○◯●□_.\-/:~()·×xX0년월일시분]*$')
+
+
+def _is_label_text(text):
+    """셀 글자가 알려진 항목 이름(사건번호·성명 등)인가. 자리표시 글자는 이름으로 보지 않는다"""
+    if not text or len(text) > 20 or _PLACEHOLDER_RE.match(text):
+        return False
+    return any(pat.search(text) for pat in META_LABEL_PATTERNS.values())
+
+
+def validate_package(path):
+    """등록 전 검사: zip 인지, 해제 크기 상한, 모든 XML 이 파싱되는지, 본문 문단이 1개 이상인지.
+    통과하면 문단 수를 돌려주고, 아니면 한국어 ValueError. 파일은 바꾸지 않는다."""
+    try:
+        infos, files = hwpx.open_package(path)
+        hwpx.check_xml_parts(files)
+    except hwpx.FillError as e:
+        raise ValueError(f'양식을 등록할 수 없습니다: {e}')
+    if 'Contents/section0.xml' not in files:
+        raise ValueError('양식을 등록할 수 없습니다: HWPX 안에 본문(Contents/section0.xml)이 없습니다.')
+    try:
+        d = hwpx.Doc(path)
+        n = len(d.paras())
+    except hwpx.FillError as e:
+        raise ValueError(f'양식을 등록할 수 없습니다: {e}')
+    if n < 1:
+        raise ValueError('양식을 등록할 수 없습니다: 본문에 문단이 하나도 없는 빈 양식입니다. 한글에서 내용을 확인해 다시 저장해 주세요.')
+    return n
+
+
 def _heuristic_map(kind, info):
-    """규칙 기반 기본 매핑(AI 미응답 또는 보조용)."""
+    """규칙 기반 기본 매핑(AI 미응답 또는 보조용).
+    값 칸은 오른쪽 이웃 셀이 비었거나 자리표시일 때만 쓴다: 이웃이 다른 항목 이름이거나 이미 글이 들어 있으면 덮어쓰지 않는다.
+    같은 항목 이름이 여러 곳에 있으면 빈 값 칸을 먼저 고른다."""
     meta_cells = []
-    seen_fields = set()
+    cands = {f: [] for f in META_LABEL_PATTERNS}  # field → [(순위, 순서, 셀)]
+    order = 0
     for tbl in info['tables']:
         by_row = {}
         for c in tbl['cells']:
@@ -197,24 +233,41 @@ def _heuristic_map(kind, info):
             r_cells.sort(key=lambda x: x['col'])
         for c in tbl['cells']:
             label = c['text']
-            if not label or len(label) > 20:
+            if not _is_label_text(label):
                 continue
+            # 병합 셀(colSpan)을 고려해 같은 행에서 가장 가까운 오른쪽 셀을 본다
+            rights = [x for x in by_row.get(c['row'], []) if x['col'] > c['col']]
+            if not rights:
+                continue
+            tgt = rights[0]
+            txt = tgt['text']
+            if _is_label_text(txt):
+                continue  # 오른쪽이 다른 항목 이름 → 값 칸이 아님
+            if txt == '':
+                rank = 0
+            elif len(txt) <= 30 and _PLACEHOLDER_RE.match(txt):
+                rank = 1
+            else:
+                continue  # 이미 글이 있는 칸은 덮어쓰지 않는다
             for field, pat in META_LABEL_PATTERNS.items():
-                if field in seen_fields:
-                    continue
                 if pat.search(label):
-                    # 병합 셀(colSpan)을 고려해 같은 행에서 가장 가까운 오른쪽 빈칸/자리표시 셀을 찾는다
-                    rights = [x for x in by_row.get(c['row'], []) if x['col'] > c['col']]
-                    if rights and len(rights[0]['text']) <= 30:
-                        meta_cells.append({
-                            'field': field,
-                            'table': tbl['index'],
-                            'row': rights[0]['row'],
-                            'col': rights[0]['col'],
-                            'label_hint': label,
-                        })
-                        seen_fields.add(field)
-                        break
+                    order += 1
+                    cands[field].append((rank, order, tbl['index'], tgt, label))
+    used = set()
+    for field in META_LABEL_PATTERNS:
+        for rank, _, t_idx, tgt, label in sorted(cands[field], key=lambda x: (x[0], x[1])):
+            key = (t_idx, tgt['row'], tgt['col'])
+            if key in used:
+                continue
+            used.add(key)
+            meta_cells.append({
+                'field': field,
+                'table': t_idx,
+                'row': tgt['row'],
+                'col': tgt['col'],
+                'label_hint': label,
+            })
+            break
 
     is_qa = kind in QA_KINDS
     outline = []
@@ -449,18 +502,21 @@ def register_template(kind, filename, data, ollama_url=None, model=None):
         converted_from_hwp = True
     elif not low.endswith('.hwpx'):
         raise ValueError('한글 문서(.hwp, .hwpx) 파일만 등록할 수 있어요.')
+    if len(data) > hwpx.MAX_ZIP_BYTES:
+        raise ValueError(f'양식 파일이 너무 큽니다({len(data) // 1048576}MB, 상한 {hwpx.MAX_ZIP_BYTES // 1048576}MB).')
     _ensure_dir()
     dst = _hwpx_path(kind)
-    tmp = dst + '.tmp'
-    with open(tmp, 'wb') as f:
-        f.write(data)
+    # 임시 파일에 먼저 쓰고 검증한 뒤에만 교체한다: 거절된 양식이 기존 양식을 건드리지 않는다
+    fd, tmp = tempfile.mkstemp(prefix=f'.{kind}-', suffix='.tmp', dir=CUSTOM_DIR)
     try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        validate_package(tmp)
         info = inspect_hwpx(tmp)
-    except Exception:
+        os.replace(tmp, dst)
+    finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-        raise
-    os.replace(tmp, dst)
 
     heur = _heuristic_map(kind, info)
     ai = _ai_analyze(kind, info, ollama_url, model)
@@ -527,8 +583,10 @@ def register_template(kind, filename, data, ollama_url=None, model=None):
         'prompt_hint': prompt_hint,
         'paragraphs': para_choices,
     }
-    with open(_map_path(kind), 'w', encoding='utf-8') as f:
+    mtmp = _map_path(kind) + '.tmp'
+    with open(mtmp, 'w', encoding='utf-8') as f:
         json.dump(mapping, f, ensure_ascii=False, indent=2)
+    os.replace(mtmp, _map_path(kind))
     return mapping
 
 
@@ -584,6 +642,8 @@ def fill_custom(kind, text, meta, out):
     lines = hwpx.text_lines(text)
     if lines:
         ps = d.paras()
+        if not ps:
+            raise hwpx.FillError('등록된 기관 양식에 문단이 없어 본문을 넣을 수 없습니다. 양식을 다시 등록해 주세요.')
         if ps:
             bp = m.get('body_insert_after_para', -1)
             if not (0 <= bp < len(ps)):

@@ -30,6 +30,12 @@ if command -v lipo >/dev/null && command -v vtool >/dev/null; then
   done
   echo "  OK: 맥 보조 바이너리 3개 universal(x86_64·arm64)·최소 macOS 13"
 fi
+if ! (cd "$ROOT" && shasum -a 256 -c --status scripts/binaries.sha256); then
+  echo "  [실패] 맥 보조 바이너리 해시가 scripts/binaries.sha256 과 다릅니다. 직접 빌드했다면 ./scripts/build_mac_helpers.sh 로 다시 만드세요" >&2
+  (cd "$ROOT" && shasum -a 256 -c scripts/binaries.sha256 >&2) || true
+  exit 1
+fi
+echo "  OK: 맥 보조 바이너리 해시 목록(scripts/binaries.sha256) 일치"
 
 echo "=== [2/8] 쉘 스크립트 문법 검증 ==="
 for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT/install_mac_dock.sh" "$ROOT/scripts/preflight.sh" "$ROOT/scripts/sync_skills.sh" "$ROOT/scripts/build_mac_helpers.sh" "$ROOT/조감도.app/Contents/MacOS/launcher" "$ROOT/조감도 끄기.app/Contents/MacOS/stopper"; do
@@ -296,6 +302,11 @@ print('  OK: 외부 URL 0건 + npm 화이트리스트(kordoc) + 런타임 외부
 PY
 PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_security.py" || { echo "  실패: 보안 경계 회귀 테스트"; exit 1; }
 echo "  OK: 보안 경계 회귀 테스트(폴더 허용·실행 파일 열기·도구 확인 기본값·UDP·Node 외부 연결 차단) 통과"
+# 원문 충실성·데이터 보존 회귀 테스트(2단계): 대화 기록 저장, HWPX 쓰기·양식 등록, 원문 대조 검증기
+PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_state.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 대화 기록 저장 회귀 테스트(scripts/test_state.py)" >&2; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_hwpx.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] HWPX·양식 회귀 테스트(scripts/test_hwpx.py)" >&2; exit 1; }
+node "$ROOT/scripts/test_verifier.mjs" >/dev/null || { echo "  [실패] 원문 대조 검증기 회귀 테스트(scripts/test_verifier.mjs)" >&2; exit 1; }
+echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(억·항·호·이름·진술 주체) 회귀 테스트 통과"
 
 echo ""
 echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"

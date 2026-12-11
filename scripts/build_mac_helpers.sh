@@ -13,3 +13,6 @@ for b in imgocr pdftext pdfredact; do
   codesign -s - -f "$ROOT/server/$b"
   echo "  $b: $(lipo -archs "$ROOT/server/$b"), minos $(vtool -show-build "$ROOT/server/$b" | awk '/minos/{print $2; exit}')"
 done
+# 바이너리는 diff 로 검토할 수 없으므로 해시 목록을 함께 커밋한다(preflight [1/8] 이 대조)
+(cd "$ROOT" && shasum -a 256 server/imgocr server/pdftext server/pdfredact > scripts/binaries.sha256)
+echo "  scripts/binaries.sha256 갱신"

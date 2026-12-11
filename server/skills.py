@@ -3,6 +3,7 @@
 #   - 문답조서 문항 점검: statement-qa-designer/scripts/lint_qa.mjs (Node)
 #   - 원문 줄 색인 붙이기·지우기: investigation-guardrail/scripts/index_sentences.mjs (Node)
 #   - 인용 조문 실존 검증: investigation-guardrail/scripts/search_regs.py verify (Python)
+#   - 자료 투입 전 점검(색인 표식 위조·AI 지시문 의심 줄): investigation-guardrail/scripts/preflight.mjs (Node)
 import os
 import re
 import subprocess
@@ -15,6 +16,7 @@ ROOT = os.path.join(BASE, 'vendor', 'kr-investigator-skills')
 LINT_QA = os.path.join(ROOT, 'skills', 'statement-qa-designer', 'scripts', 'lint_qa.mjs')
 INDEX_JS = os.path.join(ROOT, 'skills', 'investigation-guardrail', 'scripts', 'index_sentences.mjs')
 REGS_PY = os.path.join(ROOT, 'skills', 'investigation-guardrail', 'scripts', 'search_regs.py')
+PREFLIGHT_JS = os.path.join(ROOT, 'skills', 'investigation-guardrail', 'scripts', 'preflight.mjs')
 TIMEOUT = 60
 _NO_WINDOW = 0x08000000 if os.name == 'nt' else 0  # 윈도우: 검은 창을 띄우지 않는다
 
@@ -35,7 +37,7 @@ def version():
 def info(node):
     v = version()
     return {
-        'available': bool(v) and all(os.path.isfile(p) for p in (LINT_QA, INDEX_JS, REGS_PY)),
+        'available': bool(v) and all(os.path.isfile(p) for p in (LINT_QA, INDEX_JS, REGS_PY, PREFLIGHT_JS)),
         'tag': v.get('tag', ''),
         'commit': v.get('commit', '')[:7],
         'node': bool(node and os.path.isfile(node)),
@@ -126,6 +128,32 @@ def lint_qa(text, node):
             issues.append({'no': no, 'question': questions[no - 1] if no and no <= len(questions) else '',
                            'message': m.group(3).strip()})
     return {'count': len(questions), 'issues': issues, 'notes': notes, 'exit': code}
+
+
+# ---------- 자료 투입 전 점검 ----------
+_PF_LINE = re.compile(r'^\[(차단|확인 필요|참고)\]\s*(?:\S*source\.txt:\s*)?(.*)$')
+_PF_KIND = {'차단': 'block', '확인 필요': 'review', '참고': 'notes'}
+
+
+def precheck(text, node):
+    """올린 자료를 색인·모델 투입 전에 스킬 preflight.mjs 로 점검한다.
+    → {'available', 'exit', 'block': [[차단] 사유], 'review': [[확인 필요] 사유], 'notes': [[참고]]}
+    Node·동봉 스킬이 없으면 available=False 로 돌려준다(자료 읽기 자체는 막지 않는다)."""
+    empty = {'available': False, 'exit': None, 'block': [], 'review': [], 'notes': []}
+    if not (node and os.path.isfile(node)) or not os.path.isfile(PREFLIGHT_JS):
+        return empty
+    try:
+        code, out, err = _run([node, PREFLIGHT_JS, '{source.txt}'], {'source.txt': text or ''})
+    except SkillError as e:
+        return dict(empty, error=str(e))
+    if code == 2:
+        return dict(empty, error=(err or out).strip()[:300] or '자료 점검 실행 오류')
+    res = dict(empty, available=True, exit=code)
+    for line in out.split('\n'):
+        m = _PF_LINE.match(line.strip())
+        if m:
+            res[_PF_KIND[m.group(1)]].append(m.group(2).strip())
+    return res
 
 
 # ---------- 원문 줄 색인 ----------

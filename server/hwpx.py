@@ -3,8 +3,11 @@
 # 줄 배치 정보(linesegarray)는 넣지 않는다 — 한글이 열 때 다시 계산한다.
 import os
 import re
+import tempfile
 import zipfile
-from xml.sax.saxutils import escape
+from zlib import error as zlib_error
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as _sax_escape
 import agency
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,6 +18,91 @@ TAB = '⇥'  # 문단 글자에서 <hp:tab/> 자리를 나타내는 표시
 
 class FillError(Exception):
     pass
+
+
+# ---------- XML 글자 정리 ----------
+# XML 1.0 이 허용하지 않는 글자(제어문자·U+FFFE/FFFF·짝 없는 서로게이트)가 한 글자라도 들어가면
+# section0.xml 이 깨져 한글이 파일을 열지 못한다 → XML 로 들어가는 모든 글자를 이 함수로 거른다.
+_ILLEGAL_RE = re.compile('[\x00-\x08\x0e-\x1f\ufffe\uffff]')
+_BREAK_RE = re.compile('[\x0b\x0c]')  # 세로탭·쪽 나누기: 글자가 붙지 않게 공백으로
+_SURR_RE = re.compile('[\ud800-\udfff]')  # 파이썬 str 에서 서로게이트는 항상 짝 없는 것
+
+
+def sanitize_text(s):
+    if not s:
+        return s
+    s = _SURR_RE.sub('\ufffd', s)
+    s = _BREAK_RE.sub(' ', s)
+    return _ILLEGAL_RE.sub('', s)
+
+
+def escape(s):
+    """xml.sax.saxutils.escape + 불법 글자 정리(이 모듈의 모든 글자 삽입 경로가 이 함수를 지난다)"""
+    return _sax_escape(sanitize_text(s))
+
+
+# ---------- 압축 해제 폭탄 방어 ----------
+# 실제 HWPX 양식은 해제 후에도 10MB 미만이다. 넉넉히 잡되 수백 MB 로 부풀리는 파일은 읽기 전에 거절한다.
+MAX_ZIP_BYTES = 50 * 1024 * 1024        # 업로드(압축) 파일 최대 크기
+MAX_TOTAL_UNCOMPRESSED = 64 * 1024 * 1024  # 모든 항목 해제 후 합계
+MAX_MEMBER_UNCOMPRESSED = 32 * 1024 * 1024  # 항목 하나의 해제 후 크기
+MAX_RATIO = 100                          # 압축률 상한(1MB 넘는 항목에만 적용: 작은 XML 은 원래 잘 줄어든다)
+MAX_MEMBERS = 2000
+_RATIO_FLOOR = 1024 * 1024
+
+
+def check_zip(z):
+    """항목을 하나도 읽기 전에 헤더의 크기 정보로 과도한 해제를 거절한다. ZipFile 을 받는다."""
+    infos = z.infolist()
+    if len(infos) > MAX_MEMBERS:
+        raise FillError('HWPX 안의 파일 수가 너무 많아 열지 않았습니다(%d개).' % len(infos))
+    total = 0
+    for i in infos:
+        total += i.file_size
+        if i.file_size > MAX_MEMBER_UNCOMPRESSED:
+            raise FillError('HWPX 안의 "%s" 가 해제 후 %dMB 로 너무 커서 열지 않았습니다(상한 %dMB).' % (
+                i.filename, i.file_size // 1048576, MAX_MEMBER_UNCOMPRESSED // 1048576))
+        if i.file_size > _RATIO_FLOOR and i.file_size > max(i.compress_size, 1) * MAX_RATIO:
+            raise FillError('HWPX 안의 "%s" 압축률이 비정상적으로 높아 열지 않았습니다(압축 폭탄 의심).' % i.filename)
+    if total > MAX_TOTAL_UNCOMPRESSED:
+        raise FillError('HWPX 를 해제하면 %dMB 로 너무 커서 열지 않았습니다(상한 %dMB).' % (
+            total // 1048576, MAX_TOTAL_UNCOMPRESSED // 1048576))
+    return infos
+
+
+def read_member(z, info):
+    """헤더가 거짓이어도 선언 크기를 넘기면 중단하는 제한 읽기"""
+    with z.open(info) as f:
+        data = f.read(info.file_size + 1)
+    if len(data) > info.file_size:
+        raise FillError('HWPX 안의 "%s" 크기 정보가 실제와 달라 열지 않았습니다.' % info.filename)
+    return data
+
+
+_XML_EXT = ('.xml', '.hpf', '.rdf')
+
+
+def check_xml_parts(files):
+    """{이름: bytes} 중 XML 부분을 모두 파싱해 보고, 깨진 것이 있으면 FillError"""
+    for name, data in files.items():
+        if name.lower().endswith(_XML_EXT):
+            try:
+                ET.fromstring(data)
+            except ET.ParseError as e:
+                raise FillError('HWPX 안의 "%s" 가 올바른 XML 이 아닙니다(%s).' % (name, e))
+
+
+def open_package(path):
+    """HWPX(zip)를 안전하게 열어 (infos, {이름: bytes}) 반환. 깨진 zip·폭탄은 FillError"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = check_zip(z)
+            files = {i.filename: read_member(z, i) for i in infos}
+    except zipfile.BadZipFile:
+        raise FillError('HWPX(zip) 형식이 아니거나 파일이 손상되었습니다.')
+    except (EOFError, zlib_error, NotImplementedError, RuntimeError) as e:
+        raise FillError('HWPX 압축을 풀 수 없습니다(%s).' % e)
+    return infos, files
 
 
 def josa(word, pair):
@@ -44,7 +132,7 @@ def clean(line):
 def text_lines(text):
     """결과물 텍스트를 문단 줄 목록으로(코드블록 표시·마크다운 표 구분선 제거)"""
     out = []
-    for raw in text.replace('\r', '').split('\n'):
+    for raw in sanitize_text(text).replace('\r', '').split('\n'):
         l = clean(raw)
         if l.strip().startswith('```') or re.fullmatch(r'\s*\|?[\s:|-]+\|?\s*', l or 'x'):
             continue
@@ -61,9 +149,9 @@ def text_lines(text):
 
 class Doc:
     def __init__(self, path):
-        z = zipfile.ZipFile(path)
-        self.infos = z.infolist()
-        self.files = {i.filename: z.read(i.filename) for i in self.infos}
+        self.infos, self.files = open_package(path)
+        if 'Contents/section0.xml' not in self.files:
+            raise FillError('HWPX 안에 본문(Contents/section0.xml)이 없습니다.')
         self.x = self.files['Contents/section0.xml'].decode('utf-8')
 
     # ---------- 문단 찾기 ----------
@@ -126,17 +214,30 @@ class Doc:
     def save(self, out):
         # 양식의 줄 배치 정보는 원래 내용 기준이라, 내용이 바뀌면 빈 공간·겹침이 생긴다 → 모두 지우고 한글이 다시 계산하게 한다
         self.x = re.sub(r'<hp:linesegarray>.*?</hp:linesegarray>', '', self.x, flags=re.S)
+        self.x = sanitize_text(self.x)
         self.files['Contents/section0.xml'] = self.x.encode('utf-8')
         if 'Preview/PrvText.txt' in self.files:  # 미리보기 글자는 옛 양식 내용이므로 비운다
             self.files['Preview/PrvText.txt'] = b''
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        tmp = out + '.tmp'
-        with zipfile.ZipFile(tmp, 'w') as z:
-            for i in self.infos:
-                info = zipfile.ZipInfo(i.filename, date_time=i.date_time)
-                info.compress_type = zipfile.ZIP_STORED if i.filename == 'mimetype' else zipfile.ZIP_DEFLATED
-                z.writestr(info, self.files[i.filename])
-        os.replace(tmp, out)
+        # 저장 전에 만든 XML 을 모두 파싱해 본다: 깨진 파일이 "성공"으로 저장되면 한글에서 열리지 않는다
+        check_xml_parts(self.files)
+        out_dir = os.path.dirname(os.path.abspath(out))
+        os.makedirs(out_dir, exist_ok=True)
+        # 같은 폴더의 임시 파일에 쓴 뒤 os.replace: 중간에 실패해도 반쯤 쓴 파일·기존 파일 훼손이 남지 않는다
+        fd, tmp = tempfile.mkstemp(prefix='.hwpx-', suffix='.tmp', dir=out_dir)
+        try:
+            with os.fdopen(fd, 'wb') as fh, zipfile.ZipFile(fh, 'w') as z:
+                for i in self.infos:
+                    info = zipfile.ZipInfo(i.filename, date_time=i.date_time)
+                    info.compress_type = zipfile.ZIP_STORED if i.filename == 'mimetype' else zipfile.ZIP_DEFLATED
+                    z.writestr(info, self.files[i.filename])
+            os.replace(tmp, out)
+        except FillError:
+            raise
+        except Exception as e:
+            raise FillError('HWPX 파일을 저장하지 못했습니다(%s: %s).' % (type(e).__name__, e))
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
 
 def P(ppr, cpr, text='', page_break=False, tab=None):

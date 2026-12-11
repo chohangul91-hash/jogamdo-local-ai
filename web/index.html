@@ -2291,15 +2291,41 @@ async function api(path, opts = {}) {
 }
 let saveTimer = null;
 let stateLoaded = false, initBusy = false;
-function save() {
+// 저장은 한 번에 하나씩 보낸다: 큰 기록을 보내는 중에 다음 저장이 먼저 끝나 낡은 기록이 새 기록을 덮는 일을 막는다.
+// 서버는 rev 가 다르면(다른 창이 먼저 저장) 409, 대화가 한꺼번에 사라진 기록이면 409, 200MB 를 넘으면 413 으로 답한다.
+let saving = false, savePending = false, saveBlocked = false, shrinkOk = false;
+const STATE_MAX_BYTES = 200 * 1024 * 1024;
+function save(opts = {}) {
+  if (opts.shrink) shrinkOk = true;  // 사용자가 직접 대화를 지운 저장(서버의 대화 수 급감 차단을 이번만 푼다)
   clearTimeout(saveTimer);
   if (!stateLoaded) return;  // 기록을 확인하기 전에는 빈 화면의 상태를 저장하지 않는다.
+  saveTimer = setTimeout(flushSave, 300);
+}
+async function flushSave() {
+  if (!stateLoaded || saveBlocked) return;
+  if (saving) { savePending = true; return; }
+  saving = true; savePending = false;
+  const allow = shrinkOk; shrinkOk = false;
   // 아직 아무것도 보내지 않은 빈 대화는 저장하지 않는다
-  saveTimer = setTimeout(() => {
-    if (!stateLoaded) return;
-    api('/api/state', { method: 'PUT', body: JSON.stringify({ ...state, chats: state.chats.filter(c => c.messages.length) }) })
-      .catch(() => setStatus('대화를 저장하지 못했어요', true));
-  }, 300);
+  const body = JSON.stringify({ ...state, chats: state.chats.filter(c => c.messages.length), ...(allow ? { _shrinkOk: true } : {}) });
+  try {
+    if (body.length * 3 > STATE_MAX_BYTES && new Blob([body]).size > STATE_MAX_BYTES) {
+      setStatus('대화 기록이 200MB를 넘어 저장하지 못했어요. 오래된 대화를 정리해 주세요', true);
+      return;
+    }
+    const r = await fetch('/api/state', { method: 'PUT', headers: { 'X-Local-AI': '1' }, body });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { state.rev = j.rev; return; }
+    if (allow) shrinkOk = true;
+    if (r.status === 409) saveBlocked = true;  // 새로 고침 전까지 자동 저장을 멈춰 다른 창의 기록을 덮지 않는다
+    setStatus(j.error || '대화를 저장하지 못했어요', true);
+  } catch {
+    if (allow) shrinkOk = true;
+    setStatus('대화를 저장하지 못했어요', true);
+  } finally {
+    saving = false;
+    if (savePending && !saveBlocked) flushSave();
+  }
 }
 
 const current = () => state.chats.find(c => c.id === currentId);
@@ -2726,7 +2752,7 @@ function renderList() {
       if (!confirm(`"${c.title}" 대화를 삭제할까요?`)) return;
       state.chats = state.chats.filter(x => x.id !== c.id);
       if (currentId === c.id) currentId = chatsInView()[0]?.id ?? null;
-      save(); renderList(); renderMsgs();
+      save({ shrink: true }); renderList(); renderMsgs();
     };
     box.appendChild(el);
   });
@@ -3401,6 +3427,7 @@ function addMessage(m) {
   if (!m.typing) {
     decorate(el, m);
     if (m.check) col.appendChild(checkBox(m.check));
+    const an = approvalNote(m); if (an) col.appendChild(an);
     (m.notes || []).forEach(n => col.appendChild(renderNoteEl(n)));
     if (m.regs?.length) {
       const regText = m.regs.map(a => `「${a.reg}」 ${a.no}${a.title ? `(${a.title})` : ''}`).join(' · ');
@@ -3481,6 +3508,17 @@ function checkBox(ch) {
       (bad.length ? `${bad.length}줄에 ⚠ 표시했어요 — 이 줄만 확인하세요.<br>${bad.map(r => `· ${esc(r.fact)}: ${esc(r.problems.join('; '))}`).join('<br>')}` : '모두 통과했어요.');
   }
   d.innerHTML = h;
+  return d;
+}
+function approvalNote(m) {
+  if (!m.bApproval) return null;
+  const d = document.createElement('div');
+  const valid = m.bApproval.hash === contentHash(m.content);
+  d.className = 'verify' + (valid ? ' ok' : ' bad');
+  const at = new Date(m.bApproval.at).toLocaleString();
+  d.textContent = valid
+    ? `✓ 원문 대조 불일치 ${m.bApproval.items.length}개를 ${m.bApproval.by}님이 원문 확인 후 승인함 (${at})`
+    : `⚠ ${m.bApproval.by}님의 승인(${at}) 뒤에 결과물이 바뀌어 승인이 무효가 됐어요. 다시 확인해 주세요.`;
   return d;
 }
 function downloadMd(m) {
@@ -3604,6 +3642,15 @@ function actionsBar(m) {
     x.type = 'button'; x.className = 'strong';
     x.textContent = m.files?.length ? '한글(.hwpx) 다시 저장' : '한글(.hwpx) 저장';
     x.onclick = () => openExport(m);
+    if (bBlocked(m)) {
+      x.disabled = true;
+      x.title = `원문 대조 불일치 ${bItems(m).length}개가 있어요. 원문을 확인하고 승인해야 저장할 수 있어요`;
+      const ap = document.createElement('button');
+      ap.type = 'button'; ap.className = 'strong';
+      ap.textContent = `원문 확인 후 승인 (불일치 ${bItems(m).length}개)`;
+      ap.onclick = () => approveB(m);
+      d.appendChild(ap);
+    }
     d.appendChild(x);
   }
   const next = taskById(m.task)?.next;
@@ -3885,6 +3932,18 @@ function loadingText(a) {
   if (sec >= 60) return `읽는 중${t}… 오래 걸리면 ✕로 빼고 hwpx·pdf로 다시 저장해 넣어 보세요`;
   return `읽는 중${t}…`;
 }
+// 자료 투입 전 점검(동봉 스킬 preflight.mjs) 결과로 첨부 여부를 정한다.
+// [차단](원본에 이미 [S001] 같은 근거 번호가 있음 등): 첨부하지 않는다. 근거 번호 위조를 막기 위해 사람이 원문 출처를 먼저 확인해야 한다.
+// [확인 필요](AI 지시문 의심 줄 등): 사람이 원문을 직접 읽고 확인했다고 눌러야 첨부한다.
+function precheckGate(name, pc) {
+  if (!pc || !pc.available) return true;  // Node·동봉 스킬이 없는 PC: 읽기는 막지 않는다
+  if (pc.block?.length) return false;
+  if (pc.review?.length) {
+    return confirm(`「${name}」 자료 점검 결과 확인이 필요해요.\n\n- ${pc.review.join('\n- ')}\n\n`
+      + '원문에서 해당 줄을 직접 읽어 확인했으면 [확인]을 눌러 첨부하세요. [취소]하면 첨부하지 않아요.');
+  }
+  return true;
+}
 // 여러 파일은 모두 먼저 목록에 올리고 두 개씩 동시에 읽는다(한 파일이 오래 걸려도 나머지는 계속 읽히게)
 async function addFiles(files) {
   // 맥·exFAT 은 파일 이름을 NFD(자모 분리)로 준다. 검사 함수·근거 이름 대조가 모두 NFC 라 여기서 맞춘다
@@ -3904,8 +3963,12 @@ async function addFiles(files) {
       try {
         const r = await api('/api/extract?name=' + encodeURIComponent(f.name), { method: 'POST', body: f, signal: a.abort.signal });
         if (r.error) a.error = r.error;
-        else {
+        else if (!precheckGate(a.name, r.precheck)) {
+          if (r.precheck?.block?.length) a.error = '[차단] ' + r.precheck.block.join(' ');
+          else { pending.splice(pending.indexOf(a), 1); }  // [확인 필요]를 사람이 확인하지 않음 → 첨부하지 않는다
+        } else {
           a.text = String(r.text || '').normalize('NFC');
+          if (r.precheck?.review?.length) a.reviewed = r.precheck.review;
           // 본문을 읽은 뒤 성명·표지 기반 역할로 보정한다(사람이 이미 고쳤으면 그대로 둔다).
           if (!a.roleManual) a.role = inferSourceRole({ name: a.name, text: a.text }, pending);
         }
@@ -4318,6 +4381,7 @@ async function runTask(c, task, bubble, userText, ctx) {
   if (p?.instructions) system += '\n\n## 프로젝트 지시사항\n' + p.instructions;
   // 등록된 근거 규정에서 이 사건과 관련된 조문을 골라 지시문에 붙인다
   let regsUsed = [];
+  const bIssues = [];  // 원문 대조(B) 불일치: 근거 이름·따온 말·진술 주체. 내보내기 게이트에 쓴다
   if (task.useRegs) {
     regsUsed = await pickRegs(task, sources, userText);
     if (regsUsed.length) system += '\n\n## 근거 규정 (등록된 최신 규정에서 자동으로 고른 조문)\n규정·조항은 아래 조문과 사건 자료에 있는 것만 근거로 쓴다. 인용할 때는 「규정명」 제○조 제○항 제○호 형식으로 쓴다. 아래에 없는 조항은 [적용 조항 확인 필요]로 쓴다.\n\n' +
@@ -4635,6 +4699,10 @@ async function runTask(c, task, bubble, userText, ctx) {
         if (cc.unknown.length) stepNotes.push(`⚠ ${st.title}: 첨부 자료에 없는 근거 이름 — ${cc.unknown.join(', ')} (지어낸 근거일 수 있어요)`);
         if (cc.quotes.length) stepNotes.push(`⚠ ${st.title}: 근거로 단 자료에서 찾지 못한 따온 말 — ${cc.quotes.map(q => '"' + q.slice(0, 40) + '"').join(', ')}`);
         if (cc.bare) stepNotes.push(`✎ ${st.title}: 근거 [자료명]이 없는 문장 ${cc.bare}개`);
+        (cc.roleMismatch || []).forEach(r => stepNotes.push(`⚠ ${st.title}: ${r.speaker} 진술로 인용했지만 ${r.actual} 자료에 있는 말 — "${String(r.quote).slice(0, 40)}"`));
+        cc.unknown.forEach(u => bIssues.push({ kind: '없는 근거 이름', raw: u, step: st.title }));
+        cc.quotes.forEach(q => bIssues.push({ kind: '원문에 없는 따온 말', raw: String(q).slice(0, 80), step: st.title }));
+        (cc.roleMismatch || []).forEach(r => bIssues.push({ kind: '진술 주체 불일치', raw: `${r.speaker}→${r.actual}: ${String(r.quote).slice(0, 60)}`, step: st.title }));
       }
       if (task.post === 'qa' && (steps.length === 1 || st.qa)) {  // 설계 메모 단계는 문답 정리를 하지 않는다
         // AI가 쓴 문항만 v5 규칙(출처 질문·묘사·평가 질문·묶음 질문·문항 수)으로 점검해 알려 준다
@@ -4721,6 +4789,8 @@ async function runTask(c, task, bubble, userText, ctx) {
     if (vr && !vr.error && (vr.problems || []).length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + vr.problems.map(x => '· ' + x).join('\n'));
     else if (vr?.error) console.warn('skills verify-regs', vr.error);
   }
+  // 원문 대조(B) 불일치 목록: 찾지 못한 값(이름·날짜·금액·조항) + 근거 검사 문제. 하나라도 있으면 사람이 승인하기 전까지 내보내기를 막는다
+  check.b = check.missing.map(f => ({ kind: f.kind, raw: f.raw })).concat(bIssues);
   const msg = { role: 'assistant', content, meta, check, task: task.id };
   if (notes.length) msg.notes = notes;
   if (regsUsed.length) msg.regs = regsUsed.map(a => ({ reg: a.reg, date: a.date, no: a.no, title: a.title }));
@@ -5103,7 +5173,7 @@ async function addRefineFiles(fileList) {
     try {
       const r = await api('/api/refine/extract?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
       if (r.error) { showRfStatus(`「${f.name}」 실패: ${r.error}`, true); continue; }
-      rfDocs.push({ name: f.name, text: r.text || '', rawChars: r.rawChars || 0, cleanChars: r.cleanChars || 0, removedLines: r.removedLines || 0 });
+      rfDocs.push({ name: f.name, text: r.text || '', rawChars: r.rawChars || 0, cleanChars: r.cleanChars || 0, removedLines: r.removedLines || 0, removed: r.removed || [] });
       done++;
       rebuildRfPreview();
     } catch (err) {
@@ -5114,7 +5184,9 @@ async function addRefineFiles(fileList) {
     const totalRaw = rfDocs.reduce((s, d) => s + d.rawChars, 0);
     const totalClean = rfDocs.reduce((s, d) => s + d.cleanChars, 0);
     const totalRm = rfDocs.reduce((s, d) => s + d.removedLines, 0);
-    showRfStatus(`${rfDocs.length}건 원문 정제 완료 (${totalRaw.toLocaleString()}자 → ${totalClean.toLocaleString()}자, 반복 머리말·쪽번호 ${totalRm}줄 정리). 오탈자를 확인한 뒤 저장하거나 바로 첨부하세요.`);
+    // 무엇을 지웠는지 사용자가 확인할 수 있게 지운 줄 목록을 함께 보인다(쪽 경계의 반복 머리말·쪽번호만 지움)
+    const rmList = rfDocs.flatMap(d => d.removed || []).map(x => x.kind === '쪽번호' ? `쪽번호 ${x.count}줄` : `"${x.text}" ${x.count}줄`);
+    showRfStatus(`${rfDocs.length}건 원문 정제 완료 (${totalRaw.toLocaleString()}자 → ${totalClean.toLocaleString()}자, 반복 머리말·쪽번호 ${totalRm}줄 정리${rmList.length ? ': ' + rmList.slice(0, 8).join(', ') + (rmList.length > 8 ? ` 외 ${rmList.length - 8}종` : '') : ''}). 원문 파일은 바뀌지 않습니다. 오탈자를 확인한 뒤 저장하거나 바로 첨부하세요.`);
   }
 }
 $('openRefine').onclick = () => {
@@ -5158,10 +5230,14 @@ $('rfSaveTxt').onclick = async () => {
     showRfStatus('저장 완료! 이제 어떤 서식에서도 이 .txt 파일을 올려 깔끔하게 작업할 수 있어요.');
   } catch (err) { showRfStatus('저장 실패: ' + (err.message || err), true); }
 };
-$('rfAttachChat').onclick = () => {
+$('rfAttachChat').onclick = async () => {
   const content = $('rfPreview').value.trim();
   if (!content) return showRfStatus('먼저 사건기록 파일을 올려주세요.', true);
   const stem = ($('rfOutName').value.trim() || '사건기록_정제').replace(/\.txt$/i, '');
+  let pc = null;
+  try { pc = await api('/api/precheck', { method: 'POST', body: JSON.stringify({ text: content }) }); } catch {}
+  if (pc?.block?.length) return showRfStatus('[차단] ' + pc.block.join(' '), true);
+  if (!precheckGate(stem + '.txt', pc)) return;
   pending.push({ name: stem + '.txt', size: new Blob([content]).size, text: content, loading: false, role: 'other' });
   renderPending();
   rfdlg.close();
@@ -5806,7 +5882,24 @@ function guessCase(c, m) {
   };
 }
 
+// 원문 대조(B) 게이트: 불일치는 화면 경고로 끝내지 않는다. 사람이 원문을 보고 승인한 기록(누가·언제·무엇)을 남겨야 내보낼 수 있다.
+// 승인 뒤 결과물을 고치면(내용이 바뀌면) 승인은 무효가 된다.
+const bItems = m => m.check?.b || [];
+function contentHash(t) { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
+const bBlocked = m => bItems(m).length > 0 && !(m.bApproval && m.bApproval.hash === contentHash(m.content));
+function approveB(m) {
+  const items = bItems(m);
+  const list = items.slice(0, 15).map(x => `- ${x.kind}: ${x.raw}`).join('\n') + (items.length > 15 ? `\n… 외 ${items.length - 15}개` : '');
+  const who = prompt(`첨부 자료에서 확인되지 않은 값·근거가 ${items.length}개 있어요.\n\n${list}\n\n`
+    + '각 항목을 원문과 대조해 맞게 고쳤거나 문제없음을 확인했으면, 확인한 사람의 이름을 적고 [확인]을 누르세요.\n'
+    + '(승인 기록: 이름·시각·항목이 이 대화에 남습니다)', state.settings.investigator?.name || '');
+  if (who === null) return;
+  if (!who.trim()) return alert('확인한 사람의 이름을 적어야 승인할 수 있어요.');
+  m.bApproval = { by: who.trim().slice(0, 40), at: new Date().toISOString(), hash: contentHash(m.content), items: items.map(x => `${x.kind}: ${x.raw}`) };
+  save(); renderMsgs();
+}
 function openExport(m) {
+  if (bBlocked(m)) return approveB(m);
   exporting = m;
   const c = current(), tk = taskById(m.task), ci = caseHolder(c)?.caseInfo || {};
   const inv = state.settings.investigator || {}, last = ci.qa?.[tk.export] || {};
