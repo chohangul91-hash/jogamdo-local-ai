@@ -233,6 +233,8 @@ function renderBrand() {
   const appName = AGENCY.app_name || '조감도';
   const appSub = AGENCY.app_subtitle || '조사·감사 도우미 · 오프라인 로컬 AI';
   $('brandName').textContent = appName;
+  // 낙관(도장) 글자: 조감도(鳥瞰圖)면 '鳥', 기관이 이름을 바꾸면 그 이름의 첫 글자
+  if ($('brandSeal')) $('brandSeal').textContent = appName === '조감도' ? '鳥' : Array.from(appName)[0];
   if ($('brandSub')) $('brandSub').textContent = appSub;
   if (!document.title.startsWith('✅')) document.title = `${appName} · ${appSub}`;
 }
@@ -856,7 +858,7 @@ function renderMsgs() {
       card.appendChild(foot);
       empty.appendChild(card);
     } else {
-      // 3번 시안: 이그제큐티브 히어로 카드 + 웜 코랄 '기록 분석·자유 질의' 카드 + 5열 택타일 벤토
+      // 첫 화면: 큰 제목과 까치, '사건기록 질의' 카드, 선으로 이어진 5단계 업무, 보조 업무
       const heroBot = AGENCY.app_name || botName();
       const hero = document.createElement('div');
       hero.className = 'hero-banner';
@@ -895,18 +897,19 @@ function renderMsgs() {
       const pGrid = document.createElement('div');
       pGrid.className = 'pipe-grid';
       const PIPELINE = [
-        ['analysis', '01', '신고서 분석', '쟁점·타임라인·입증사항 정리'],
-        ['qa_reporter', '02', '신고인 문답조서', '사실 특정·추가 확인 질문'],
-        ['qa_respondent', '03', '피신고인 문답조서', '소명 확인·증거 제시 질문'],
-        ['report', '04', '조사결과보고서', '대조표·사실인정·결론·목록'],
-        ['reason', '05', '결정 이유서', '신고인·피신고인 통지용']
+        ['analysis', '신고서 분석', '쟁점·타임라인·입증사항 정리'],
+        ['qa_reporter', '신고인 문답조서', '사실 특정·추가 확인 질문'],
+        ['qa_respondent', '피신고인 문답조서', '소명 확인·증거 제시 질문'],
+        ['report', '조사결과보고서', '대조표·사실인정·결론·목록'],
+        ['reason', '결정 이유서', '신고인·피신고인 통지용']
       ];
-      PIPELINE.forEach(([tid, num, title, desc]) => {
+      PIPELINE.forEach(([tid, title, desc], idx) => {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'pipe-card';
         b.innerHTML =
-          `<div class="pipe-head-line"><em>${num} |</em>${title}</div>` +
-          `<div class="pipe-desc">${desc}</div>`;
+          `<span class="pipe-step">${idx + 1}단계</span>` +
+          `<span class="pipe-title">${title}</span>` +
+          `<span class="pipe-desc">${desc}</span>`;
         b.onclick = () => { $('task').value = tid; $('task').onchange(); };
         pGrid.appendChild(b);
       });
@@ -3913,8 +3916,9 @@ function applyTheme(theme) {
   $('themeBtn').title = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
   const topBtn = $('themeToggleTop');
   if (topBtn) {
-    topBtn.innerHTML = (dark ? ICO_SUN : ICO_MOON) + `<span>${dark ? '라이트' : '다크'}</span>`;
+    topBtn.innerHTML = dark ? ICO_SUN : ICO_MOON;
     topBtn.title = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
+    topBtn.setAttribute('aria-label', topBtn.title);
   }
 }
 function toggleTheme() {
