@@ -1,0 +1,4 @@
+{
+  "note": "오프라인 잠금(server/offline_guard.py) 우회 기준선. 여기 적힌 경로만 우회를 허용하고, 새 경로가 뚫리면 실패한다. 남은 두 경로는 파이썬 C 수준 소켓 직접 사용과 Node 가 아닌 하위 프로세스(curl)로, OS 방화벽(win/firewall.ps1)으로만 막는다. 하나를 막으면 여기서 지워 기준을 낮춘다.",
+  "allowed_bypass": ["_socket", "curl"]
+}

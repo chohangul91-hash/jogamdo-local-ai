@@ -1,12 +1,18 @@
-name: Preflight Check
+name: CI
 
+# 커밋·PR마다 상시 점검 전체를 돌린다(scripts/ci.sh). 맥 보조 바이너리(universal) 검사와 PDF 추출(pdftext)이
+# macOS 전용이라 macOS 러너에서 돈다. 병합 차단은 저장소 설정의 브랜치 보호 규칙에서 이 작업(ci)을 필수로 지정한다.
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  preflight:
-    runs-on: ubuntu-latest
+  ci:
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,9 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install zsh & MCP dependencies
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zsh
-          cd mcp && npm ci
-      - name: Run preflight checks
-        run: ./scripts/preflight.sh
+      - name: MCP 의존성(잠금 파일 그대로, 설치 스크립트 실행 안 함)
+        run: cd mcp && npm ci --ignore-scripts --no-audit --no-fund
+      - name: 상시 점검(scripts/ci.sh)
+        run: ./scripts/ci.sh

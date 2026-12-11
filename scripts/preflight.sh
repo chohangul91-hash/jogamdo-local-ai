@@ -49,7 +49,7 @@ echo "  OK: 모든 쉘·앱 런처 문법 정상"
 
 echo "=== [3/8] kordoc 버전 및 HWP→HWPX(to-hwpx) 변환 검증 ==="
 if [ ! -f "$ROOT/mcp/node_modules/kordoc/package.json" ]; then
-  echo "  [실패] mcp/node_modules/kordoc 이 설치되어 있지 않습니다. cd mcp && npm ci 를 실행하세요." >&2
+  echo "  [실패] mcp/node_modules/kordoc 이 설치되어 있지 않습니다. cd mcp && npm ci --ignore-scripts 를 실행하세요." >&2
   exit 1
 fi
 python3 -I -B - "$ROOT/mcp/node_modules/kordoc/package.json" "$ROOT/mcp/package.json" <<'PY'
@@ -62,6 +62,8 @@ if ver < (4, 25, 56):
     sys.exit(1)
 print(f"  OK: kordoc {installed} (package.json: {declared})")
 PY
+# 공급망: node_modules 가 잠금 파일과 같은지(버전·extraneous·공식 저장소·sha512)
+python3 -I -B "$ROOT/scripts/check_lockfile.py" "$ROOT/mcp" || exit 1
 KORDOC_OFFLINE=1 node "$ROOT/mcp/node_modules/kordoc/dist/cli.js" to-hwpx --help >/dev/null
 echo "  OK: kordoc to-hwpx 서브커맨드 동작 확인"
 # 윈도우 번들 기본 mcp.json 으로 kordoc MCP 서버를 실제로 띄워 도구 목록을 받는다(SDK 손상·도구 이름 변경 감지)
@@ -315,7 +317,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_hwpx.py" 2>&1 | tail
 node "$ROOT/scripts/test_verifier.mjs" >/dev/null || { echo "  [실패] 원문 대조 검증기 회귀 테스트(scripts/test_verifier.mjs)" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_pipeline.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 원문 보존 정제 게이트 시험(scripts/test_pipeline.py)" >&2; exit 1; }
 node "$ROOT/scripts/test_gates.mjs" >/dev/null || { echo "  [실패] 게이트형 파이프라인 시험(scripts/test_gates.mjs)" >&2; exit 1; }
-echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(억·항·호·이름·진술 주체) + 게이트 G0~G7 실패 경로 시험 통과"
+python3 -I -B "$ROOT/scripts/test_bundle.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 번들 산출물·잠금 파일 검사기 시험(scripts/test_bundle.py)" >&2; exit 1; }
+echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(억·항·호·이름·진술 주체) + 게이트 G0~G7 실패 경로 + 번들·잠금 파일 검사기 시험 통과"
 
 echo ""
 echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"

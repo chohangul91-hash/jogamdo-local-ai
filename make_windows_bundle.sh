@@ -235,3 +235,11 @@ if missing:
 os.replace(out + '.part', out)
 print('압축 파일:', out, round(os.path.getsize(out) / 1e9, 2), 'GB')
 PY
+
+echo "산출물 검사 (보고서: $OUT.zip.report.txt)"
+CHK_ARGS=(--model "$MODEL_NS:$MODEL_TAG")
+[ "$LITE" = "1" ] && CHK_ARGS+=(--lite)
+if ! python3 -I -B "$SRC/scripts/check_bundle.py" "$OUT.zip" "${CHK_ARGS[@]}"; then
+  echo "[차단] 번들 산출물 검사에 실패했습니다. 보고서를 확인하세요: $OUT.zip.report.txt (압축 파일은 그대로 남겨 둡니다)" >&2
+  exit 1
+fi

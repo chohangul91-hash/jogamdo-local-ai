@@ -1,6 +1,9 @@
 #!/bin/sh
+# 커밋·푸시 전에 상시 점검 전체(배포 전 점검 + 리뷰 결함 재현기 + 오프라인 잠금 우회 기준선)를 돌린다.
 set -e
 ROOT="$(git rev-parse --show-toplevel)"
-if [ -x "$ROOT/scripts/preflight.sh" ]; then
+if [ -x "$ROOT/scripts/ci.sh" ]; then
+  "$ROOT/scripts/ci.sh"
+elif [ -x "$ROOT/scripts/preflight.sh" ]; then
   "$ROOT/scripts/preflight.sh"
 fi

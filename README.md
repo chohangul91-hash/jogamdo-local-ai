@@ -54,6 +54,8 @@
 ./make_windows_bundle.sh --lite
 ```
 
+번들을 만들 때마다 zip 옆에 검사 보고서 `<zip>.report.txt`와 파일별 해시 목록 `<zip>.sha256`이 함께 생성됩니다.
+
 ## 프로젝트 구조
 
 ```text
@@ -80,6 +82,10 @@ jogamdo/
 ├── templates/                  # 9종 범용 HWPX 양식
 ├── scripts/
 │   ├── preflight.sh            # 8단계 배포 전 자동 점검 (문법·kordoc·스킬·오프라인 보안)
+│   ├── ci.sh                   # 상시 점검 진입점 (preflight + 리뷰 결함 재현기 + 오프라인 잠금 우회 기준선)
+│   ├── regress/                # 배포 전 리뷰 결함 재현기·잠금 우회 실측기와 기준선
+│   ├── check_bundle.py         # 윈도우 번들 zip 검사 보고서·해시 목록
+│   ├── check_lockfile.py       # node_modules ↔ package-lock.json 일치 검사(공급망)
 │   ├── generate_templates.py   # 9종 HWPX 양식 백지 생성 스크립트
 │   └── sync_skills.sh          # 스킬 릴리스를 vendor/로 복사(오프라인)
 ├── vendor/kr-investigator-skills/  # 동봉 조사·감사 스킬(고정 릴리스)
@@ -100,6 +106,13 @@ jogamdo/
 - `./scripts/preflight.sh`가 동봉본의 파일 체크섬을 대조하고 스킬 자체 회귀 테스트를 오프라인으로 실행합니다.
 - 대화 기록(`data/state.json`)은 저장 때마다 이전 판을 `.bak`·`.bak2`·`.bak3` 3세대로 남기고, 다른 창의 저장을 덮거나 대화가 한꺼번에 사라지는 저장은 거절합니다.
 - 깨져서 옮겨 둔 기록 사본(`state.corrupt-*.json`)은 30일이 지나거나 최근 3개 밖이면 서버를 켤 때 지웁니다. 프로젝트 편집 창의 `사건 종결 · 기록 완전 삭제`는 그 프로젝트의 대화를 백업·깨진 사본에서도 지우고, 조감도가 만든 hwpx 내보내기 파일과 개인정보 가리기 작업 폴더도 함께 지웁니다(되돌릴 수 없고, 연결 폴더의 다른 파일은 그대로 둡니다). SSD에서는 덮어쓰기 삭제가 믿을 수 없어 일반 삭제를 쓰니, 디스크 전체 암호화(FileVault·BitLocker)를 켜 두세요.
+
+## 상시 점검(CI)
+
+- `./scripts/ci.sh` 하나로 전체 점검을 돌립니다: 배포 전 점검(`preflight.sh`) → 배포 전 리뷰 결함 재현기(원문 훼손·데이터 소실·주입 4건, 원문 대조 반례 9건이 모두 0건이어야 통과) → 오프라인 잠금 우회 실측(`scripts/regress/guard_baseline.json`에 없는 새 우회 경로가 생기면 실패).
+- 저장소를 받은 뒤 `git config core.hooksPath .githooks`를 한 번 실행하면 커밋·푸시 때마다 `ci.sh`가 돌고, 실패하면 커밋·푸시가 멈춥니다.
+- GitHub에 올리면 `.github/workflows/preflight.yml`이 macOS 러너에서 `npm ci --ignore-scripts` 후 같은 `ci.sh`를 돌립니다. 병합 차단은 저장소 설정의 브랜치 보호 규칙에서 `ci` 작업을 필수로 지정해야 합니다.
+- 공급망: `mcp/node_modules`가 잠금 파일과 버전·출처(npm 공식 저장소)·sha512까지 같은지, 맥 보조 바이너리가 `scripts/binaries.sha256`과 같은지 preflight가 확인합니다. 윈도우 번들은 만들 때마다 `scripts/check_bundle.py`가 검사 보고서와 해시 목록을 zip 옆에 남깁니다(`./scripts/ci.sh --bundle <zip>`로 다시 검사).
 
 ## 기관 맞춤 설정
 
