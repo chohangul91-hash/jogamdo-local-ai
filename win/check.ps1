@@ -34,13 +34,17 @@ Step 'kordoc 버전·HWP 변환(to-hwpx)' {
     "kordoc $($pkg.version) (HWP→HWPX 자동 변환 지원)"
 }
 Step '윈도우 한국어 문자 인식(OCR)' {
+    $pdf = "$B\samples\가상_진술조서.pdf"   # 글꼴 없는 이미지 전용 가상 스캔본(scripts/make_sample_pdf.swift 로 생성)
+    if (-not (Test-Path -LiteralPath $pdf)) { throw "시험용 스캔 PDF 없음: $pdf" }
     Remove-Item -Recurse -Force "$B\logs\check_job" -ErrorAction SilentlyContinue
-    powershell -NoProfile -ExecutionPolicy Bypass -File "$B\server\winredact.ps1" scan "$B\samples\가상_진술조서.pdf" "$B\logs\check_job" 200 2>&1 | Out-Null
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$B\server\winredact.ps1" scan $pdf "$B\logs\check_job" 200 2>&1 | Out-Null
+    if (-not (Test-Path -LiteralPath "$B\logs\check_job\ocr.json")) { throw '문자 인식 결과(ocr.json)가 만들어지지 않음' }
     $j = Get-Content "$B\logs\check_job\ocr.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $n = ($j.pages[0].lines | Measure-Object).Count
     if ($n -lt 5) { throw "읽은 줄이 너무 적음($n)" }
     "줄 $n 개, 첫 줄: " + $j.pages[0].lines[0].text
 }
+Step '폐쇄망 잠금(윈도우 방화벽)' { (& "$B\firewall.ps1" status | Out-String).Trim() }
 $activeEngine = 'ollama'
 $cfgCtx = 32768
 $cfgThreads = 0

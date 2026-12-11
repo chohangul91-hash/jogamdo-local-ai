@@ -7,7 +7,8 @@
 
 - **완전 오프라인 & 다중 네트워크 차단**
   - Python 표준 라이브러리만 사용 (`pip install` 불필요), 프런트엔드는 순수 HTML/JS (빌드 단계 없음).
-  - `server/offline_guard.py`가 프로세스 시작 시 모든 외부 소켓·DNS·`urllib` 연결과 프록시 환경변수를 차단해 로컬 루프백(`127.0.0.1`) 외 통신을 원천 봉쇄합니다.
+  - `server/offline_guard.py`가 서버 시작 시 파이썬 프로세스의 외부 소켓(TCP·UDP)·DNS·`urllib` 연결과 프록시 환경변수를 차단하고, 서버가 띄우는 Node 하위 프로세스(kordoc·MCP·스킬)에도 같은 잠금(`server/node_offline_guard.cjs`)을 주입해 로컬 루프백(`127.0.0.1`) 외 통신을 막습니다.
+  - 코드 잠금이 닿지 않는 Ollama·PowerShell 같은 프로그램까지 막으려면 Windows에서 `폐쇄망 잠금 켜기.bat`(관리자 권한)으로 번들 안 프로그램의 외부 연결을 Windows 방화벽에서 차단합니다. 경량(Lite) 번들은 첫 실행 때 모델을 온라인에서 받으므로 모델을 받은 뒤 켭니다.
   - 모든 HTTP 응답에 `Content-Security-Policy`·`X-Frame-Options`·`Referrer-Policy` 헤더를 적용해 브라우저 단계의 외부 전송도 차단합니다.
 - **저사양 CPU PC 자동 최적화**
   - `gemma4:12b-it-qat` 기준 16GB RAM CPU 전용 PC에서 스왑·멈춤을 막도록 `OLLAMA_KV_CACHE_TYPE=q8_0`, 물리 코어 자동 감지, 여유 RAM 기반 컨텍스트 자동 조정(`32768` → `24576`)을 내장했습니다.
@@ -23,7 +24,7 @@
 
 ## 빠른 시작
 
-### macOS (Apple Silicon 권장)
+### macOS (13 Ventura 이상, Apple Silicon·Intel)
 1. Ollama를 설치하고 `ollama pull gemma4:12b-it-qat` (또는 26B 모델)을 내려받습니다.
 2. 터미널에서 실행합니다:
    ```bash
@@ -31,7 +32,7 @@
    ```
 3. 브라우저에서 자동으로 `127.0.0.1:11450`이 열립니다. 종료는 `./stop.sh`, 로그는 `logs/` 폴더에 기록됩니다.
 4. (선택) `./install_mac_dock.sh`로 `조감도.app` Dock 바로가기를 만들 수 있습니다.
-5. *Intel Mac 참고*: 동봉된 macOS 보조 바이너리(`server/imgocr`, `server/pdftext`, `server/pdfredact`)는 `arm64`(Apple Silicon) 빌드입니다. Intel Mac에서는 각 `.swift` 소스를 `swiftc -O server/pdftext.swift -o server/pdftext` 형태로 다시 컴파일해 사용하세요.
+5. 동봉된 macOS 보조 바이너리(`server/imgocr`, `server/pdftext`, `server/pdfredact`)는 Apple Silicon·Intel 겸용(universal, 최소 macOS 13)입니다. `.swift` 소스를 고친 뒤에는 `./scripts/build_mac_helpers.sh`로 다시 빌드하세요(기본 `swiftc` 대상으로 빌드하면 배포 전 점검이 막습니다). 내려받은 압축본의 격리 속성은 `launch.sh`가 실행 때 풀어 줍니다.
 
 ### Windows (16GB RAM · CPU 전용 PC 포함)
 1. 릴리즈 번들(`JoGamDo-Windows.zip` 또는 경량 `JoGamDo-Windows-Lite.zip`)을 내려받아 원하는 폴더(예: `C:\JoGamDo`)에 압축을 풉니다.

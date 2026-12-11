@@ -17,9 +17,22 @@ assert os.path.isfile(app.NODE), f'app.NODE 없음: {app.NODE}'
 assert os.path.isfile(app.KORDOC_CLI), f'app.KORDOC_CLI 없음: {app.KORDOC_CLI}'
 print(f'  OK: server/*.py 10개 모듈 임포트 정상 (node: {app.NODE})')
 PY
+# 맥 보조 바이너리: 인텔 맥·macOS 13~15 에서도 돌도록 universal·최소 macOS 13 인지 확인(./scripts/build_mac_helpers.sh)
+if command -v lipo >/dev/null && command -v vtool >/dev/null; then
+  for b in imgocr pdftext pdfredact; do
+    f="$ROOT/server/$b"
+    ARCHS=$(lipo -archs "$f" 2>/dev/null || true)
+    MINOS=$(vtool -show-build "$f" 2>/dev/null | awk '/minos/{print $2}' | sort -t. -k1,1n -k2,2n | tail -1)
+    if [[ " $ARCHS " != *" x86_64 "* || " $ARCHS " != *" arm64 "* || -z "$MINOS" || "${MINOS%%.*}" -gt 13 ]]; then
+      echo "  [실패] server/$b: 아키텍처 '$ARCHS', 최소 macOS '$MINOS' — ./scripts/build_mac_helpers.sh 로 다시 빌드하세요" >&2
+      exit 1
+    fi
+  done
+  echo "  OK: 맥 보조 바이너리 3개 universal(x86_64·arm64)·최소 macOS 13"
+fi
 
 echo "=== [2/8] 쉘 스크립트 문법 검증 ==="
-for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT/install_mac_dock.sh" "$ROOT/scripts/preflight.sh" "$ROOT/scripts/sync_skills.sh" "$ROOT/조감도.app/Contents/MacOS/launcher" "$ROOT/조감도 끄기.app/Contents/MacOS/stopper"; do
+for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT/install_mac_dock.sh" "$ROOT/scripts/preflight.sh" "$ROOT/scripts/sync_skills.sh" "$ROOT/scripts/build_mac_helpers.sh" "$ROOT/조감도.app/Contents/MacOS/launcher" "$ROOT/조감도 끄기.app/Contents/MacOS/stopper"; do
   if [ ! -f "$f" ]; then
     echo "  [실패] 파일 없음: $f" >&2
     exit 1
@@ -51,7 +64,8 @@ import json, os, re, shutil, sys, tempfile
 root = sys.argv[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(root, 'server'))
-import mcp
+import offline_guard, mcp
+offline_guard.install()  # 실제 서버처럼 Node 하위 프로세스에 오프라인 잠금(NODE_OPTIONS)을 건 채로 띄운다
 sh = open(os.path.join(root, 'make_windows_bundle.sh'), encoding='utf-8').read()
 conf = json.loads(re.search(r"cat > \"\$OUT/data/mcp\.json\" <<'JSON'\n(.*?)\nJSON\n", sh, re.S).group(1))
 tmp = tempfile.mkdtemp(prefix='jogamdo-mcp-')
@@ -79,7 +93,7 @@ try:
                 sys.stderr.write(open(os.path.join(tmp, n), encoding='utf-8', errors='replace').read()[-800:])
         sys.stderr.write('  [실패] 번들 MCP 도구 서버 기동 실패: %s — cd mcp && npm ci --ignore-scripts 필요\n' % '; '.join(bad))
         sys.exit(1)
-    print('  OK: 번들 MCP 설정으로 도구 서버 기동·도구 목록 확인(%s)' % ', '.join('%s %d개' % (c['name'], len(c['tools'])) for c in cat))
+    print('  OK: 번들 MCP 설정·오프라인 잠금 상태로 도구 서버 기동·도구 목록 확인(%s)' % ', '.join('%s %d개' % (c['name'], len(c['tools'])) for c in cat))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 PY
@@ -130,7 +144,7 @@ if grep -rn "LocalAudit" "$ROOT/server" "$ROOT/web" "$ROOT/win" "$ROOT/launch.sh
   echo "  [실패] 잔여 LocalAudit 문자열 발견" >&2
   exit 1
 fi
-for ps in "$ROOT/win/check.ps1" "$ROOT/win/start.ps1" "$ROOT/win/stop.ps1"; do
+for ps in "$ROOT/win/check.ps1" "$ROOT/win/start.ps1" "$ROOT/win/stop.ps1" "$ROOT/win/firewall.ps1"; do
   BOM=$(head -c 3 "$ps" | od -An -tx1 | tr -d ' \n')
   if [ "$BOM" != "efbbbf" ]; then
     echo "  [실패] UTF-8 BOM 누락: $ps" >&2
@@ -216,7 +230,7 @@ for folder in ('server', 'web', 'vendor'):
     if not base.exists():
         continue
     for p in sorted(base.rglob('*')):
-        if not p.is_file() or p.suffix not in {'.py', '.html', '.js', '.mjs', '.css', '.ps1', '.swift'}:
+        if not p.is_file() or p.suffix not in {'.py', '.html', '.js', '.mjs', '.cjs', '.css', '.ps1', '.swift'}:
             continue
         txt = p.read_text(encoding='utf-8', errors='ignore')
         for u in url_re.findall(txt):
@@ -249,6 +263,7 @@ for fn_name, call in (
     ('socket.getaddrinfo', lambda: socket.getaddrinfo('example.com', 443)),
     ('socket.create_connection', lambda: socket.create_connection(('8.8.8.8', 53), timeout=1)),
     ('socket.connect', lambda: socket.socket().connect(('8.8.8.8', 53))),
+    ('socket.sendto(UDP)', lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('8.8.8.8', 53))),
 ):
     blocked = False
     try:
@@ -276,10 +291,11 @@ assert captured.get('X-Frame-Options') == 'DENY', f'X-Frame-Options 누락: {cap
 assert captured.get('X-Content-Type-Options') == 'nosniff', f'X-Content-Type-Options 누락: {captured}'
 assert captured.get('Referrer-Policy') == 'no-referrer', f'Referrer-Policy 누락: {captured}'
 assert offline_guard.status().get('installed') is True
+assert offline_guard.status().get('nodeGuard') is True, 'Node 하위 프로세스용 오프라인 잠금(NODE_OPTIONS)이 주입되지 않았습니다'
 print('  OK: 외부 URL 0건 + npm 화이트리스트(kordoc) + 런타임 외부연결/DNS 차단 + CSP 헤더 검증 통과')
 PY
 PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/scripts/test_security.py" || { echo "  실패: 보안 경계 회귀 테스트"; exit 1; }
-echo "  OK: 보안 경계 회귀 테스트(폴더 허용·실행 파일 열기·도구 확인 기본값) 통과"
+echo "  OK: 보안 경계 회귀 테스트(폴더 허용·실행 파일 열기·도구 확인 기본값·UDP·Node 외부 연결 차단) 통과"
 
 echo ""
 echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"

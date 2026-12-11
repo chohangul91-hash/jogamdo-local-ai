@@ -53,6 +53,13 @@ if [ -z "$TEST_PLIST" ]; then
 
   # 외장 SSD(exFAT) 등에서는 일부 확장 속성이 없을 수 있으므로 실패해도 계속 진행한다
   xattr -cr "$START_APP" "$STOP_APP" 2>/dev/null || true
+  # 문자 인식·PDF 보조 바이너리도 격리 속성이 남아 있으면 실행 즉시 종료(-9)된다
+  for b in imgocr pdftext pdfredact; do
+    if [ -f "$BASE/server/$b" ]; then
+      chmod +x "$BASE/server/$b"
+      xattr -d com.apple.quarantine "$BASE/server/$b" 2>/dev/null || true
+    fi
+  done
 
   codesign --force --deep -s - "$START_APP"
   codesign --force --deep -s - "$STOP_APP"

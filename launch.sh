@@ -4,6 +4,13 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PAT
 # Ollama 서버와 조감도 웹서버를 (꺼져 있으면) 함께 켠다
 BASE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$BASE/logs"
+# 내려받은 압축본에서 꺼낸 보조 바이너리는 격리 속성 때문에 실행 즉시 종료(-9)되므로 먼저 풀어 둔다
+for b in imgocr pdftext pdfredact; do
+  if [ -f "$BASE/server/$b" ]; then
+    chmod +x "$BASE/server/$b"
+    xattr -d com.apple.quarantine "$BASE/server/$b" 2>/dev/null || true
+  fi
+done
 export LOCAL_AI_PORT="${LOCAL_AI_PORT:-11450}"
 export OLLAMA_CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-40960}"
 export LOCAL_AI_ENGINE="${LOCAL_AI_ENGINE:-ollama}"

@@ -6,6 +6,8 @@
   2. /api/reveal 의 open 이 .command·.app·.exe·.bat 같은 실행 대상을 실행하는 문제
   3. MCP 도구 서버 설정에 confirm 이 없으면 확인 없이 실행되는 문제, 허용 목록 밖 도구를 /api/mcp/call 로 직접 부르는 문제,
      윈도우 번들 기본 설정의 쓰기 도구·무확인
+  4. 오프라인 잠금이 connect 없는 UDP sendto 와 Node 하위 프로세스(kordoc·MCP)의 외부 연결·DNS 를 놓치는 문제
+     (대상은 문서용 예약 주소 192.0.2.1 이라 잠금이 풀려 있어도 실제로 나가는 곳은 없음)
 
 사용법: python3 -I scripts/test_security.py
 """
@@ -13,6 +15,8 @@ import json
 import os
 import re
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,8 +27,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'server'))
 sys.dont_write_bytecode = True
 
-import app  # noqa: E402
+import app  # noqa: E402  (임포트하면서 offline_guard.install() 이 실행된다)
 import mcp  # noqa: E402
+import offline_guard  # noqa: E402
+
+NODE = shutil.which('node')
 
 
 class FolderTrust(unittest.TestCase):
@@ -143,6 +150,70 @@ class ToolConfirm(unittest.TestCase):
         for name, s in conf['servers'].items():
             self.assertIs(s.get('confirm'), True, name + ': 실행 전 확인이 꺼져 있음')
             self.assertNotIn('generate_document', s.get('tools') or {}, name + ': 파일을 쓰는 도구가 기본으로 켜져 있음')
+
+
+class OfflineLock(unittest.TestCase):
+    def node(self, code, **kw):
+        return subprocess.run([NODE, '-e', code], capture_output=True, text=True, timeout=30, **kw)
+
+    def test_udp_sendto_blocked_loopback_allowed(self):
+        self.assertTrue(offline_guard.is_installed())
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            with self.assertRaises(offline_guard.OfflineGuardError):
+                s.sendto(b'x', ('192.0.2.1', 9))
+            with self.assertRaises(offline_guard.OfflineGuardError):
+                s.sendto(b'x', 0, ('192.0.2.1', 9))
+            s.sendto(b'x', ('127.0.0.1', 9))
+        finally:
+            s.close()
+
+    @unittest.skipUnless(NODE, 'node 없음')
+    def test_node_child_external_blocked(self):
+        self.assertTrue(offline_guard.status()['nodeGuard'])
+        cases = {
+            'net.connect(port, host)': "require('net').connect(9, '192.0.2.1')",
+            'net.connect(options)': "require('net').connect({port: 9, host: '192.0.2.1'})",
+            'tls.connect': "require('tls').connect({port: 443, host: '192.0.2.1'})",
+            'fetch': "fetch('ht'+'tp://192.0.2.1/', {signal: AbortSignal.timeout(5000)}).catch(e => { console.error(String(e.cause && e.cause.code)); process.exit(3) })",
+            'dns.lookup': "require('dns').lookup('example.com', () => {})",
+            'dns.promises.lookup': "require('dns').promises.lookup('example.com')",
+            'dgram.send': "require('dgram').createSocket('udp4').send('x', 9, '192.0.2.1')",
+        }
+        for name, code in cases.items():
+            with self.subTest(name):
+                r = self.node(code)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn('EOFFLINE', r.stderr)
+
+    @unittest.skipUnless(NODE, 'node 없음')
+    def test_node_child_loopback_allowed(self):
+        r = self.node("const net = require('net'); const s = net.createServer(c => c.end()).listen(0, '127.0.0.1', () => "
+                      "net.connect(s.address().port, '127.0.0.1', () => { console.log('ok'); process.exit(0) }))")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'ok'), r.stderr)
+
+    @unittest.skipUnless(NODE, 'node 없음')
+    def test_node_guard_path_with_spaces(self):
+        tmp = tempfile.mkdtemp(prefix='jogamdo 공백 ')
+        saved = (offline_guard._NODE_GUARD, os.environ.get('NODE_OPTIONS'))
+        try:
+            dst = os.path.join(tmp, '조감도 폴더', 'node_offline_guard.cjs')
+            os.makedirs(os.path.dirname(dst))
+            shutil.copyfile(saved[0], dst)
+            offline_guard._NODE_GUARD = dst
+            os.environ['NODE_OPTIONS'] = '--max-old-space-size=512'
+            offline_guard._inject_node_guard()
+            offline_guard._inject_node_guard()  # 두 번 불러도 한 번만 붙는다
+            self.assertEqual(os.environ['NODE_OPTIONS'].count('--require'), 1)
+            r = self.node("require('net').connect(9, '192.0.2.1')")
+            self.assertIn('EOFFLINE', r.stderr)
+        finally:
+            offline_guard._NODE_GUARD = saved[0]
+            if saved[1] is None:
+                os.environ.pop('NODE_OPTIONS', None)
+            else:
+                os.environ['NODE_OPTIONS'] = saved[1]
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':

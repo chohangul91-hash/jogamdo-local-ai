@@ -1,5 +1,8 @@
-# 오프라인 보안 잠금: 파이썬 서버 프로세스의 모든 외부 네트워크·DNS 연결을 원천 차단한다.
+# 오프라인 보안 잠금: 서버 파이썬 프로세스의 외부 연결 경로(socket connect·sendto·DNS·urllib)를 막고,
+# 서버가 띄우는 Node 하위 프로세스(kordoc·MCP·스킬)에는 NODE_OPTIONS 로 같은 잠금(node_offline_guard.cjs)을 주입한다.
 # 허용 대상은 로컬 루프백(127.0.0.1, localhost, ::1)뿐이다.
+# 한계: C 수준 _socket.socket 을 직접 쓰는 코드와 Node 가 아닌 하위 프로세스(ollama·PowerShell·llama-server)는
+# 막지 못한다. 윈도우에서는 win/firewall.ps1(폐쇄망 잠금 켜기.bat)로 휴대용 프로그램 전체의 외부 연결을 막는다.
 import ipaddress
 import os
 import socket
@@ -7,6 +10,7 @@ import urllib.request
 from urllib.parse import urlparse
 
 _INSTALLED = False
+_NODE_GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'node_offline_guard.cjs')
 _ORIG_CONNECT = None
 _ORIG_CONNECT_EX = None
 _ORIG_CREATE_CONNECTION = None
@@ -65,6 +69,7 @@ def install():
     _ORIG_CREATE_CONNECTION = socket.create_connection
     _ORIG_GETADDRINFO = socket.getaddrinfo
     _ORIG_URLOPEN = urllib.request.urlopen
+    orig_sendto, orig_sendmsg = socket.socket.sendto, socket.socket.sendmsg
 
     def _guarded_connect(self, address):
         if self.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple) and address:
@@ -75,6 +80,17 @@ def install():
         if self.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple) and address:
             _assert_loopback(address[0], 'socket.connect_ex')
         return _ORIG_CONNECT_EX(self, address)
+
+    def _guarded_sendto(self, data, *args):
+        # sendto(data, address) / sendto(data, flags, address): connect 없이 보내는 UDP
+        if self.family in (socket.AF_INET, socket.AF_INET6) and args and isinstance(args[-1], tuple) and args[-1]:
+            _assert_loopback(args[-1][0], 'socket.sendto')
+        return orig_sendto(self, data, *args)
+
+    def _guarded_sendmsg(self, buffers, *args):
+        if self.family in (socket.AF_INET, socket.AF_INET6) and len(args) >= 3 and isinstance(args[2], tuple) and args[2]:
+            _assert_loopback(args[2][0], 'socket.sendmsg')
+        return orig_sendmsg(self, buffers, *args)
 
     def _guarded_create_connection(address, *args, **kwargs):
         if isinstance(address, tuple) and address:
@@ -95,10 +111,24 @@ def install():
 
     socket.socket.connect = _guarded_connect
     socket.socket.connect_ex = _guarded_connect_ex
+    socket.socket.sendto = _guarded_sendto
+    socket.socket.sendmsg = _guarded_sendmsg
     socket.create_connection = _guarded_create_connection
     socket.getaddrinfo = _guarded_getaddrinfo
     urllib.request.urlopen = _guarded_urlopen
+    _inject_node_guard()
     _INSTALLED = True
+
+
+def _inject_node_guard():
+    """이 프로세스가 띄우는 node 가 시작할 때 node_offline_guard.cjs 를 먼저 읽게 한다(환경변수는 하위 프로세스에 상속됨)."""
+    if not os.path.isfile(_NODE_GUARD):
+        return
+    # NODE_OPTIONS 의 따옴표 안에서 역슬래시는 이스케이프로 읽히므로 윈도우 경로도 / 로 바꿔 넘긴다
+    req = '--require "%s"' % _NODE_GUARD.replace('\\', '/').replace('"', '\\"')
+    opts = os.environ.get('NODE_OPTIONS', '')
+    if req not in opts:
+        os.environ['NODE_OPTIONS'] = (opts + ' ' + req).strip()
 
 
 def is_installed():
@@ -106,4 +136,5 @@ def is_installed():
 
 
 def status():
-    return {'installed': _INSTALLED, 'loopbackOnly': True}
+    return {'installed': _INSTALLED, 'loopbackOnly': True,
+            'nodeGuard': _INSTALLED and _NODE_GUARD.replace('\\', '/') in os.environ.get('NODE_OPTIONS', '')}

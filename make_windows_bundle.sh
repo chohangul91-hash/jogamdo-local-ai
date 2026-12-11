@@ -44,13 +44,56 @@ if [ ! -f "$OUT/node/node.exe" ] && [ -f "$DL/node-v26.13.0-win-x64.zip" ]; then
   T=$(mktemp -d); unzip -q "$DL/node-v26.13.0-win-x64.zip" -d "$T"
   rm -rf "$OUT/node"; mv "$T"/node-v26.13.0-win-x64 "$OUT/node"; rm -rf "$T"
 fi
-if [ -d "$SRC/mcp/node_modules/kordoc" ]; then
-  mkdir -p "$OUT/mcp"
-  rsync -a --delete "$SRC/mcp/node_modules/" "$OUT/mcp/node_modules/"
-  [ -f "$SRC/mcp/package.json" ] && cp "$SRC/mcp/package.json" "$OUT/mcp/"
-  [ -f "$SRC/mcp/package-lock.json" ] && cp "$SRC/mcp/package-lock.json" "$OUT/mcp/"
-elif [ ! -d "$OUT/mcp/node_modules/kordoc" ] && [ -d "$DL/mcp/node_modules" ]; then
-  mkdir -p "$OUT/mcp"; cp -R "$DL/mcp/node_modules" "$OUT/mcp/"
+echo "2b/6 Node 모듈(윈도우 x64 전용 네이티브)"
+# 맥의 mcp/node_modules 를 복사하면 맥용 sharp·onnxruntime 이 들어가고 윈도우용은 빠진다.
+# 잠금 파일 그대로 윈도우 x64 대상으로 새로 설치하고(빌드 PC의 npm 캐시·인터넷 사용), 안 되면 win_dl 에 미리 받아 둔 윈도우용을 쓴다.
+mkdir -p "$OUT/mcp"
+cp "$SRC/mcp/package.json" "$SRC/mcp/package-lock.json" "$OUT/mcp/"
+if ! (cd "$OUT/mcp" && npm ci --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund --loglevel=error); then
+  rm -rf "$OUT/mcp/node_modules"
+  if [ -d "$DL/mcp/node_modules/kordoc" ]; then
+    echo "  [안내] npm 설치 실패 → $DL/mcp/node_modules 사용"
+    cp -R "$DL/mcp/node_modules" "$OUT/mcp/"
+  else
+    echo "[차단] 윈도우용 Node 모듈을 만들지 못했습니다. 인터넷 연결 후 다시 실행하거나, 윈도우 PC에서 'npm ci --ignore-scripts' 한 mcp/node_modules 를 $DL/mcp/ 에 넣으세요." >&2
+    exit 1
+  fi
+fi
+# onnxruntime-node 는 모든 운영체제용을 함께 싣고 온다(약 290MB). 윈도우 x64 것만 남긴다.
+ORT="$OUT/mcp/node_modules/onnxruntime-node/bin/napi-v6"
+[ -d "$ORT" ] && rm -rf "$ORT/darwin" "$ORT/linux" "$ORT/win32/arm64"
+python3 -I - "$OUT/mcp/node_modules" <<'PY'
+import glob, os, sys
+root = sys.argv[1]
+magic = {b'\xcf\xfa\xed\xfe': 'macOS', b'\xce\xfa\xed\xfe': 'macOS', b'\xca\xfe\xba\xbe': 'macOS', b'\x7fELF': 'Linux'}
+bad = []
+for d, _, files in os.walk(root):
+    for f in files:
+        p = os.path.join(d, f)
+        if os.path.islink(p):
+            continue
+        with open(p, 'rb') as fh:
+            kind = magic.get(fh.read(4))
+        if kind:
+            bad.append('%s(%s)' % (os.path.relpath(p, root), kind))
+if bad:
+    sys.stderr.write('[차단] 윈도우 번들 node_modules 에 다른 운영체제용 실행 파일이 있습니다: %s\n' % ', '.join(bad[:5]))
+    sys.exit(1)
+if not glob.glob(os.path.join(root, '@img', 'sharp-win32-x64', 'lib', 'sharp-win32-x64*.node')):
+    sys.stderr.write('[차단] 윈도우용 sharp(@img/sharp-win32-x64)가 없습니다.\n')
+    sys.exit(1)
+print('  윈도우 x64 네이티브만 포함(sharp-win32-x64 확인, 맥·리눅스용 없음)')
+PY
+
+# 필수 실행 파일 게이트: win_dl 이 비어 있어도 앞 단계는 조용히 넘어가므로, 빠진 채 출하되지 않게 여기서 막는다
+MISSING=""
+for f in python/python.exe node/node.exe ollama/ollama.exe; do
+  [ -f "$OUT/$f" ] || MISSING="$MISSING $f"
+done
+if [ -n "$MISSING" ]; then
+  echo "[차단] 번들에 필수 실행 파일이 없습니다:$MISSING" >&2
+  echo "  $DL 에 ollama-windows-amd64.zip · python-3.12.10-embed-amd64.zip · node-v26.13.0-win-x64.zip 을 넣고 다시 실행하세요." >&2
+  exit 1
 fi
 
 # kordoc 버전·HWP 변환(to-hwpx) 빌드 게이트 — 구버전/누락 번들 출하 차단
@@ -77,7 +120,7 @@ fi
 
 echo "3/6 코드·화면·양식·기관 설정"
 mkdir -p "$OUT/server" "$OUT/web" "$OUT/templates" "$OUT/config"
-for f in agency.py app.py offline_guard.py mcp.py hwpx.py regs.py redact.py dismiss.py templates_mgr.py skills.py; do cp "$SRC/server/$f" "$OUT/server/"; done
+for f in agency.py app.py offline_guard.py node_offline_guard.cjs mcp.py hwpx.py regs.py redact.py dismiss.py templates_mgr.py skills.py; do cp "$SRC/server/$f" "$OUT/server/"; done
 rsync -a --delete "$SRC/web/" "$OUT/web/"
 rsync -a --delete "$SRC/templates/" "$OUT/templates/"
 rsync -a --delete "$SRC/config/" "$OUT/config/"
@@ -100,7 +143,7 @@ bom() {
   fi
 }
 bom "$SRC/server/winredact.ps1" "$OUT/server/winredact.ps1"
-for f in start.ps1 stop.ps1 check.ps1; do bom "$SRC/win/$f" "$OUT/$f"; done
+for f in start.ps1 stop.ps1 check.ps1 firewall.ps1; do bom "$SRC/win/$f" "$OUT/$f"; done
 cp "$SRC/win/"*.bat "$OUT/"
 bom "$SRC/win/README.txt" "$OUT/사용 안내.txt"
 
@@ -125,25 +168,37 @@ if [ "$LITE" = "1" ]; then
 else
   echo "5/6 모델 $MODEL_NS:$MODEL_TAG"
   MAN="$SRC/models/manifests/registry.ollama.ai/library/$MODEL_NS/$MODEL_TAG"
-  if [ -f "$MAN" ]; then
-    mkdir -p "$OUT/models/manifests/registry.ollama.ai/library/$MODEL_NS" "$OUT/models/blobs"
-    cp "$MAN" "$OUT/models/manifests/registry.ollama.ai/library/$MODEL_NS/$MODEL_TAG"
-    python3 -c "
-import json,sys; m=json.load(open(sys.argv[1]))
-for l in [m['config']]+m['layers']: print(l['digest'].replace(':','-'))" "$MAN" | while read b; do
-      if [ ! -f "$OUT/models/blobs/$b" ] || [ $(stat -f%z "$OUT/models/blobs/$b") -ne $(stat -f%z "$SRC/models/blobs/$b") ]; then
-        caffeinate -i cp "$SRC/models/blobs/$b" "$OUT/models/blobs/$b"
-      fi
-    done
-  else
-    echo "  [안내] 로컬 모델 매니페스트($MAN)가 없어 모델을 건너뜁니다."
+  if [ ! -f "$MAN" ]; then
+    echo "[차단] 오프라인 풀 번들인데 모델 매니페스트가 없습니다: $MAN" >&2
+    echo "  OLLAMA_MODELS=\"$SRC/models\" ollama pull $MODEL_NS:$MODEL_TAG 후 다시 실행하거나, 모델 없이 만들려면 --lite 를 쓰세요." >&2
+    exit 1
   fi
+  mkdir -p "$OUT/models/manifests/registry.ollama.ai/library/$MODEL_NS" "$OUT/models/blobs"
+  cp "$MAN" "$OUT/models/manifests/registry.ollama.ai/library/$MODEL_NS/$MODEL_TAG"
+  # 매니페스트에 적힌 크기와 원본·번들 blob 크기를 대조한다(덜 받은 모델·복사 중단 감지)
+  python3 -I - "$MAN" "$SRC/models/blobs" "$OUT/models/blobs" <<'PY'
+import json, os, shutil, sys
+man, src, out = sys.argv[1:4]
+m = json.load(open(man, encoding='utf-8'))
+for l in [m['config']] + m['layers']:
+    b = l['digest'].replace(':', '-')
+    s, o = os.path.join(src, b), os.path.join(out, b)
+    if not os.path.isfile(s) or os.path.getsize(s) != l['size']:
+        sys.stderr.write('[차단] 모델 파일이 없거나 크기가 매니페스트와 다릅니다: %s\n' % s)
+        sys.exit(1)
+    if not os.path.isfile(o) or os.path.getsize(o) != l['size']:
+        shutil.copyfile(s, o)
+    if os.path.getsize(o) != l['size']:
+        sys.stderr.write('[차단] 모델 파일 복사가 끝나지 않았습니다: %s\n' % o)
+        sys.exit(1)
+print('  모델 파일 %d개 크기 확인' % (len(m['layers']) + 1))
+PY
 fi
 
 echo "6/6 압축 파일 만들기(윈도우 한글 파일명 UTF-8 호환)"
-caffeinate -i python3 -I - "$OUT" "$OUT.zip" <<'PY'
+caffeinate -i python3 -I - "$OUT" "$OUT.zip" "$LITE" "$MODEL_NS/$MODEL_TAG" <<'PY'
 import os, sys, zipfile, unicodedata
-src, out = sys.argv[1], sys.argv[2]
+src, out, lite, model = sys.argv[1], sys.argv[2], sys.argv[3] == '1', sys.argv[4]
 with zipfile.ZipFile(out + '.part', 'w', allowZip64=True) as z:
     for root, dirs, files in os.walk(src):
         rel = os.path.relpath(root, src)
@@ -163,8 +218,15 @@ with zipfile.ZipFile(out + '.part', 'w', allowZip64=True) as z:
         z.write(conf, 'JoGamDo/data/mcp.json')
     names = set(z.namelist())
 need = ['JoGamDo/data/mcp.json', 'JoGamDo/mcp/node_modules/kordoc/dist/cli.js',
-        'JoGamDo/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js']
+        'JoGamDo/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js',
+        'JoGamDo/python/python.exe', 'JoGamDo/node/node.exe', 'JoGamDo/ollama/ollama.exe',
+        'JoGamDo/server/node_offline_guard.cjs', 'JoGamDo/firewall.ps1', 'JoGamDo/samples/가상_진술조서.pdf']
+if not lite:
+    need.append('JoGamDo/models/manifests/registry.ollama.ai/library/' + model)
 missing = [n for n in need if n not in names]
+sharp = 'JoGamDo/mcp/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64'
+if not any(n.startswith(sharp) and n.endswith('.node') for n in names):
+    missing.append(sharp + '*.node')
 if missing:
     os.remove(out + '.part')
     sys.stderr.write('[차단] 압축 파일에 필수 파일이 없습니다: %s\n' % ', '.join(missing))
