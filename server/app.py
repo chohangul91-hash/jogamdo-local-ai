@@ -1191,7 +1191,8 @@ def restart_ollama():
                 '--spec-type', 'ngram-mod', '--spec-ngram-size-n', '12',
                 '--draft-min', '4', '--draft-max', '16',
             ]
-            log_path = os.path.join(BASE, 'logs', 'llama.log') if WIN else os.path.join(BASE, 'llama.log')
+            os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
+            log_path = os.path.join(BASE, 'logs', 'llama.log')
             flags = 0x08000000 if WIN else 0
             with open(log_path, 'ab') as log:
                 subprocess.Popen(cmd, env=dict(os.environ), stdout=log, stderr=log, stdin=subprocess.DEVNULL,
@@ -1222,7 +1223,8 @@ def restart_ollama():
         env.setdefault('OLLAMA_MODELS', models_dir)
     for k, v in OLLAMA_ENV.items():
         env.setdefault(k, v)  # 켜기 스크립트가 정한 값이 있으면 그대로 쓴다
-    log_path = os.path.join(BASE, 'logs', 'ollama.log') if WIN else os.path.join(BASE, 'ollama.log')
+    os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
+    log_path = os.path.join(BASE, 'logs', 'ollama.log')
     flags = 0x08000000 if WIN else 0  # 윈도우: 검은 창을 띄우지 않는다
     with open(log_path, 'ab') as log:
         subprocess.Popen([exe, 'serve'], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=flags,

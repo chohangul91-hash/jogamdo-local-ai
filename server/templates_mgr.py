@@ -11,8 +11,6 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-import zipfile
-from xml.sax.saxutils import escape
 
 import hwpx
 

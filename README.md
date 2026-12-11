@@ -5,31 +5,33 @@
 
 ## 핵심 특징
 
-- **완전 오프라인 & 제로 의존성**
+- **완전 오프라인 & 다중 네트워크 차단**
   - Python 표준 라이브러리만 사용 (`pip install` 불필요), 프런트엔드는 순수 HTML/JS (빌드 단계 없음).
-  - 모든 대화·파일·추론이 사용자 PC 내부(`127.0.0.1`)에서만 처리됩니다.
+  - `server/offline_guard.py`가 프로세스 시작 시 모든 외부 소켓·DNS·`urllib` 연결과 프록시 환경변수를 차단해 로컬 루프백(`127.0.0.1`) 외 통신을 원천 봉쇄합니다.
+  - 모든 HTTP 응답에 `Content-Security-Policy`·`X-Frame-Options`·`Referrer-Policy` 헤더를 적용해 브라우저 단계의 외부 전송도 차단합니다.
 - **저사양 CPU PC 자동 최적화**
   - `gemma4:12b-it-qat` 기준 16GB RAM CPU 전용 PC에서 스왑·멈춤을 막도록 `OLLAMA_KV_CACHE_TYPE=q8_0`, 물리 코어 자동 감지, 여유 RAM 기반 컨텍스트 자동 조정(`32768` → `24576`)을 내장했습니다.
   - 선택형 `llama-server` N-gram 추측 디코딩 가속(`LOCAL_AI_ENGINE=llamacpp`)을 지원합니다.
-- **조사·감사 실무 파이프라인 & HWPX 자동 작성**
+- **조사·감사 실무 파이프라인 & 기관 양식 HWPX 자동 작성**
   - ① 신고서 분석 → ② 신고인 문답조서 → ③ 피신고인 문답조서(서면조사 포함) → ④ 조사결과보고서(쟁점별 대조표·체크포인트·조사기록목록·각주 자동 삽입) → ⑤ 결정 이유서(신고인/피신고인용) → 사전조사 결과보고서(각하·취하 종결) → 사건기록 표지·목록 일괄 생성.
-  - 모든 9종 HWPX 양식(`templates/*.hwpx`)은 오픈소스 배포를 위해 백지에서 새로 생성된 범용 서식이며, `scripts/generate_templates.py`로 언제든 재생성할 수 있습니다.
-- **환각·오류 방지 자동 검증**
-  - 문장 색인(`[S001]`) 기반 근거 추적, 인물·역할 혼동 검사, 미확인 수치·날짜 경고, 근거 없는 법령 인용 감지를 UI에서 바로 확인합니다.
-- **오프라인 규정 보관함 (BM25) & PDF 개인정보 가리기**
+  - **기관 양식 보관함**: 웹 화면에서 소속 기관의 `.hwpx`·`.hwp` 빈 서식을 올리면 표·본문 삽입 위치를 자동 인식해 원본 서식 그대로 채워 출력합니다. 기본 9종 범용 양식(`templates/*.hwpx`)은 `scripts/generate_templates.py`로 재생성할 수 있습니다.
+- **환각·오류 방지 자동 검증 (조사·감사 가드레일)**
+  - 동봉 스킬(`vendor/kr-investigator-skills`)과 연동해 문장 색인(`[S001]`) 근거 추적, 문답조서 문항 점검(`/api/skills/lint-qa`), 인용 조문 실존 검증(`/api/skills/verify-regs`), 인물·역할 혼동 및 미확인 수치 경고를 UI에서 바로 확인합니다.
+- **오프라인 규정 보관함 (BM25) · PDF 개인정보 가리기 · 사건기록 텍스트 정제(추가기능)**
   - 기관 내부 규정 파일(`.txt`, `.hwpx`, `.pdf` 등)을 등록하면 관련 조문만 오프라인 BM25 검색으로 자동 첨부합니다.
-  - Windows 내장 OCR·얼굴 인식(또는 macOS Vision)을 활용한 PDF 개인정보 마스킹을 지원합니다.
+  - Windows 내장 OCR·얼굴 인식(또는 macOS Vision)을 활용한 PDF 개인정보 마스킹과, 스캔 PDF·HWP·이미지를 AI 요약 없이 원문 그대로 깔끔한 `.txt`로 정리하는 **사건기록 텍스트 정제(추가기능)**를 제공합니다.
 
 ## 빠른 시작
 
-### macOS
+### macOS (Apple Silicon 권장)
 1. Ollama를 설치하고 `ollama pull gemma4:12b-it-qat` (또는 26B 모델)을 내려받습니다.
 2. 터미널에서 실행합니다:
    ```bash
    ./launch.sh
    ```
-3. 브라우저에서 자동으로 `127.0.0.1:11450`이 열립니다. 종료는 `./stop.sh`.
+3. 브라우저에서 자동으로 `127.0.0.1:11450`이 열립니다. 종료는 `./stop.sh`, 로그는 `logs/` 폴더에 기록됩니다.
 4. (선택) `./install_mac_dock.sh`로 `조감도.app` Dock 바로가기를 만들 수 있습니다.
+5. *Intel Mac 참고*: 동봉된 macOS 보조 바이너리(`server/imgocr`, `server/pdftext`, `server/pdfredact`)는 `arm64`(Apple Silicon) 빌드입니다. Intel Mac에서는 각 `.swift` 소스를 `swiftc -O server/pdftext.swift -o server/pdftext` 형태로 다시 컴파일해 사용하세요.
 
 ### Windows (16GB RAM · CPU 전용 PC 포함)
 1. 릴리즈 번들(`JoGamDo-Windows.zip` 또는 경량 `JoGamDo-Windows-Lite.zip`)을 내려받아 원하는 폴더(예: `C:\JoGamDo`)에 압축을 풉니다.
@@ -55,21 +57,26 @@
 jogamdo/
 ├── config/agency.json          # 기관명·앱명·기본 봇 이름/말투 설정
 ├── server/
+│   ├── offline_guard.py        # 프로세스 전역 외부 네트워크·DNS 차단 잠금
 │   ├── agency.py               # 기관 설정 로더
-│   ├── app.py                  # 로컬 HTTP 서버 (기본 11435, macOS launch.sh는 11450)
+│   ├── app.py                  # 로컬 HTTP 서버 + CSP 헤더 (기본 11435, macOS launch.sh는 11450)
 │   ├── hwpx.py                 # 9종 HWPX 양식 채우기·각주·합본 엔진
+│   ├── templates_mgr.py        # 기관 맞춤 양식 보관함 (HWP→HWPX 변환·자동 구조 인식)
+│   ├── skills.py               # 동봉 조사·감사 스킬 점검 브리지 (lint-qa·verify-regs·index)
 │   ├── regs.py                 # 오프라인 규정 BM25 검색기
 │   ├── dismiss.py              # 사건철 표지·조사기록목록 파서
 │   ├── redact.py / winredact.ps1  # PDF 개인정보 마스킹
-│   └── mcp.py                  # 로컬 MCP 도구 브리지 (kordoc 등)
+│   └── mcp.py                  # 로컬 stdio MCP 브리지 (kordoc)
 ├── web/
 │   ├── index.html              # 단일 페이지 워크스페이스 UI
 │   ├── tasks.js                # 조사·감사 9종 업무 프롬프트·파이프라인
 │   ├── checks.js               # 환각·근거·역할 혼동 자동 검증기
-│   └── assets/logo.svg         # 기본 앱 아이콘
+│   └── assets/                 # 앱 아이콘(`logo.svg`)·마스코트(`mascot.png`)
 ├── templates/                  # 9종 범용 HWPX 양식
-├── scripts/generate_templates.py  # 9종 HWPX 양식 백지 생성 스크립트
-├── scripts/sync_skills.sh      # 스킬 릴리스를 vendor/로 복사(오프라인)
+├── scripts/
+│   ├── preflight.sh            # 8단계 배포 전 자동 점검 (문법·kordoc·스킬·오프라인 보안)
+│   ├── generate_templates.py   # 9종 HWPX 양식 백지 생성 스크립트
+│   └── sync_skills.sh          # 스킬 릴리스를 vendor/로 복사(오프라인)
 ├── vendor/kr-investigator-skills/  # 동봉 조사·감사 스킬(고정 릴리스)
 ├── samples/                    # 가상사건 2종(직장내괴롭힘·회계부정) + 가상규정
 ├── win/                        # Windows 실행·종료·점검 스크립트 및 안내문
