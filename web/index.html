@@ -2970,9 +2970,9 @@ function renderMsgs() {
       hero.className = 'hero-banner';
       hero.innerHTML =
         `<div class="hero-banner-copy">` +
-          `<div class="hero-kicker">${p ? esc(p.name) : '100% 오프라인 · 이 PC 안에서만 동작'}</div>` +
-          `<h1 class="hero-title">${charOn() ? '오늘은 무슨 조사를 도와드릴까요?' : '로컬 AI 조사 보조 워크스페이스'}</h1>` +
-          `<p class="hero-sub">사건 기록을 올려 두고 자유롭게 질문하거나, 신고서 분석부터 문답조서·결과보고서·이유문 초안까지 기관 서식(.hwpx)으로 바로 작성합니다.</p>` +
+          `<div class="hero-kicker">${p ? esc(p.name) : '오프라인 로컬 전용'}</div>` +
+          `<h1 class="hero-title">${charOn() ? '어떤 사건을 정리할까요?' : '조사·감사 작업 시작'}</h1>` +
+          `<p class="hero-sub">기록을 올려 바로 질문하거나, 단계별 서식 초안을 HWPX로 작성합니다.</p>` +
         `</div>` +
         (charOn() ? `<div class="hero-mio-box"><img src="assets/mascot.png" onerror="this.onerror=null;this.src='assets/logo.svg'" alt="조감도"></div>` : '');
       empty.appendChild(hero);
@@ -2983,15 +2983,15 @@ function renderMsgs() {
       fqa.innerHTML =
         `<div class="fqa-top">` +
           `<div>` +
-            `<div class="fqa-title">기록 분석 · 자유 질의</div>` +
-            `<div class="fqa-desc">사건 기록(PDF·HWP·문답조서·기관 회신)을 올려 두고 궁금한 내용을 출처([파일명])와 원문 인용으로 바로 확인하세요.</div>` +
+            `<div class="fqa-title">사건기록 질의</div>` +
+            `<div class="fqa-desc">PDF·HWP·문답조서를 올려 두고 출처와 원문 기준으로 바로 확인합니다.</div>` +
           `</div>` +
-          `<span class="fqa-badge">사건 기록 질의 시작 →</span>` +
+          `<span class="fqa-badge">질의 시작 →</span>` +
         `</div>` +
         `<div class="fqa-chips">` +
-          `<button type="button" class="fqa-chip" data-q="첨부한 기록 전체의 핵심 사실과 날짜별 타임라인을 정리해줘">사건 타임라인 구성</button>` +
-          `<button type="button" class="fqa-chip" data-q="신고인 진술과 피신고인·기관 회신 내용이 서로 다른 부분만 뽑아줘">핵심 모순점 추출</button>` +
-          `<button type="button" class="fqa-chip" data-q="기관 회신에서 기록으로 확인된 사항과 보관·확인되지 않은 사항을 나눠 정리해줘">기관 회신 대조 정리</button>` +
+          `<button type="button" class="fqa-chip" data-q="첨부한 기록 전체의 핵심 사실과 날짜별 타임라인을 정리해줘">타임라인 정리</button>` +
+          `<button type="button" class="fqa-chip" data-q="신고인 진술과 피신고인·기관 회신 내용이 서로 다른 부분만 뽑아줘">진술 모순 찾기</button>` +
+          `<button type="button" class="fqa-chip" data-q="기관 회신에서 기록으로 확인된 사항과 보관·확인되지 않은 사항을 나눠 정리해줘">기관 회신 대조</button>` +
         `</div>`;
       fqa.onclick = e => {
         const chip = e.target.closest('.fqa-chip');
@@ -3000,29 +3000,21 @@ function renderMsgs() {
       };
       empty.appendChild(fqa);
 
-      const PIPE_ICOS = {
-        analysis: '<svg class="ico" viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>',
-        qa_reporter: '<svg class="ico" viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-        qa_respondent: '<svg class="ico" viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
-        report: '<svg class="ico" viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>',
-        reason: '<svg class="ico" viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>'
-      };
       const pGrid = document.createElement('div');
       pGrid.className = 'pipe-grid';
       const PIPELINE = [
-        ['analysis', '01', '신고서 분석', '핵심 쟁점·타임라인·입증 정리', '분석 초안'],
-        ['qa_reporter', '02', '신고인 문답조서', '사실 특정·추가 확인 질문지', '문답조서'],
-        ['qa_respondent', '03', '피신고인 문답조서', '반박·증거 제시 질문지', '문답조서'],
-        ['report', '04', '조사결과보고서', '대조표·확인된 사실·결론·목록', '보고서·목록'],
-        ['reason', '05', '결정 이유문', '신고인·피신고인 통지 이유문', '결정 이유서']
+        ['analysis', '01', '신고서 분석', '쟁점·타임라인·입증사항 정리'],
+        ['qa_reporter', '02', '신고인 문답조서', '사실 특정·추가 확인 질문'],
+        ['qa_respondent', '03', '피신고인 문답조서', '소명 확인·증거 제시 질문'],
+        ['report', '04', '조사결과보고서', '대조표·사실인정·결론·목록'],
+        ['reason', '05', '결정 이유서', '신고인·피신고인 통지용']
       ];
-      PIPELINE.forEach(([tid, num, title, desc, tag]) => {
+      PIPELINE.forEach(([tid, num, title, desc]) => {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'pipe-card';
         b.innerHTML =
           `<div class="pipe-head-line"><em>${num} |</em>${title}</div>` +
-          `<div class="pipe-desc">${desc}</div>` +
-          `<span class="pipe-tag">${tag}</span>`;
+          `<div class="pipe-desc">${desc}</div>`;
         b.onclick = () => { $('task').value = tid; $('task').onchange(); };
         pGrid.appendChild(b);
       });
@@ -3031,11 +3023,11 @@ function renderMsgs() {
       const aStrip = document.createElement('div');
       aStrip.className = 'aux-strip';
       const AUX = [
-        { title: '사전조사 보고서', meta: '사전조사', ico: ICO_DOC, fn: () => { $('task').value = 'precheck'; $('task').onchange(); } },
-        { title: '서면 문답조서', meta: '서면조사', ico: ICO_DOC, fn: () => { $('task').value = 'qa_written'; $('task').onchange(); } },
-        { title: '사건철 표지·목록', meta: '표지·목록', ico: ICO_BOOK, fn: () => $('openDismiss').click() },
-        { title: 'PDF 개인정보 가리기', meta: '', ico: ICO_SHIELD, fn: () => $('openRedact').click() },
-        { title: '사건기록 텍스트 정제', meta: '추가기능', ico: ICO_DOC, fn: () => $('openRefine').click() }
+        { title: '사전조사 보고서', meta: '', fn: () => { $('task').value = 'precheck'; $('task').onchange(); } },
+        { title: '서면 문답조서', meta: '', fn: () => { $('task').value = 'qa_written'; $('task').onchange(); } },
+        { title: '사건철 표지·목록', meta: '', fn: () => $('openDismiss').click() },
+        { title: 'PDF 개인정보 가리기', meta: '', fn: () => $('openRedact').click() },
+        { title: '사건기록 정제', meta: '추가기능', fn: () => $('openRefine').click() }
       ];
       AUX.forEach(item => {
         const b = document.createElement('button');
