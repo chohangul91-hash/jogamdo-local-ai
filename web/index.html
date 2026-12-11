@@ -1262,7 +1262,7 @@
   aside .side-nav { border-top: 1px solid rgba(223, 186, 102, .22); padding-top: 8px; }
   aside .nav-row { color: rgba(244, 237, 224, .88); }
   aside .nav-row:hover { background: rgba(223, 186, 102, .13); color: #FFF9EC; }
-  aside .nav-meta { background: rgba(223, 186, 102, .16); color: #F2D28B; border: 1px solid rgba(223, 186, 102, .32); }
+  aside .nav-row .nav-meta { margin-left: auto; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(247, 223, 156, .22); color: #FFF5D6; border: 1px solid rgba(247, 223, 156, .48); }
   aside .side-foot { border-top: 1px solid rgba(223, 186, 102, .22); color: rgba(236, 224, 200, .78); }
   aside #status { color: #8DE0C4; }
   .brand-logo {
@@ -1703,16 +1703,11 @@
   <div id="chats"></div>
 
   <div class="side-nav">
-    <button type="button" id="openDismiss" class="nav-row" title="사건기록 표지 일괄 생성 · AI 조사기록목록 자동 정리">
-      <span>사건철 정리</span>
-      <span class="nav-meta">표지·목록</span>
-    </button>
     <button type="button" id="openRedact" class="nav-row" title="PDF 사건기록의 개인정보를 찾아 검게 가린 사본을 만들어요">
       <span>PDF 개인정보 가리기</span>
     </button>
-    <button type="button" id="openRefine" class="nav-row" title="스캔 PDF·HWP·이미지를 원문 그대로 깔끔한 .txt 사건기록으로 1차 정제해요 (선택)">
+    <button type="button" id="openRefine" class="nav-row" title="스캔 PDF·HWP·이미지를 원문 그대로 깔끔한 .txt 사건기록으로 1차 정제해요">
       <span>사건기록 정제</span>
-      <span class="nav-meta">추가기능</span>
     </button>
     <button type="button" id="openRegs" class="nav-row" title="근거 규정·법령 관리">
       <span>규정 보관함</span>
@@ -3025,9 +3020,8 @@ function renderMsgs() {
       const AUX = [
         { title: '사전조사 보고서', meta: '', fn: () => { $('task').value = 'precheck'; $('task').onchange(); } },
         { title: '서면 문답조서', meta: '', fn: () => { $('task').value = 'qa_written'; $('task').onchange(); } },
-        { title: '사건철 표지·목록', meta: '', fn: () => $('openDismiss').click() },
         { title: 'PDF 개인정보 가리기', meta: '', fn: () => $('openRedact').click() },
-        { title: '사건기록 정제', meta: '추가기능', fn: () => $('openRefine').click() }
+        { title: '사건기록 정제', meta: '', fn: () => $('openRefine').click() }
       ];
       AUX.forEach(item => {
         const b = document.createElement('button');
@@ -5173,7 +5167,7 @@ $('dmTabCover').onclick = () => dmSwitchTab('cover');
 $('dmTabRec').onclick = () => dmSwitchTab('rec');
 $('dmClose').onclick = () => dmdlg.close();
 
-$('openDismiss').onclick = () => {
+if ($('openDismiss')) $('openDismiss').onclick = () => {
   const inv = state.settings.investigator || {};
   if (!$('dmDefDept').value && inv.team) $('dmDefDept').value = inv.team;
   if (!$('dmDefMgr').value && inv.name) $('dmDefMgr').value = inv.name;
