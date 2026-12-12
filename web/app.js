@@ -3634,7 +3634,7 @@ function rdLayer() {
     d.className = 'rd-area' + (top(a) < .02 ? ' flip' : '');
     d.dataset.id = a.id;
     d.style.cssText = rdPct(a.box);
-    d.innerHTML = `<button type="button" class="rd-mask" aria-label="${esc(a.kind)} 가리기"></button><span class="rd-tag"><b></b>`
+    d.innerHTML = `<button type="button" class="rd-mask" aria-label="${esc(a.kind)} 가리기"${own ? ' title="화살표: 옮기기 · Shift+화살표: 크기 · Delete: 지우기 · Esc: 나가기"' : ''}></button><span class="rd-tag"><b></b>`
       + (own ? '<button type="button" class="rd-del" title="지우기 (Delete)" aria-label="직접 그린 상자 지우기">✕</button>' : '') + '</span>';
     const mask = d.querySelector('.rd-mask');
     const show = () => {
@@ -3654,8 +3654,20 @@ function rdLayer() {
       e.stopPropagation();
       if (e.target.closest('.rd-del')) return del(e.detail === 0);
       a.on = !a.on; show(); rdJump();
+      if (e.detail) document.activeElement?.blur();  // 마우스로 누른 뒤의 ←·→는 상자 옮기기가 아니라 쪽 넘기기다
     };
-    d.onkeydown = e => { if (own && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); del(true); } };
+    d.onkeydown = e => {
+      if (!own || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(true); return; }
+      if (e.key === 'Escape') { e.preventDefault(); $('rdAddBox').focus(); return; }  // 창이 닫혀 넣은 상자를 잃지 않게 상자에서만 빠져나온다
+      const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (!dir) return;
+      e.preventDefault(); e.stopPropagation();  // 쪽 넘기기로 이어지지 않게
+      rdNudge(a, dir[0] * (e.repeat ? 12 : 3), dir[1] * (e.repeat ? 12 : 3), e.shiftKey);
+      d.style.cssText = rdPct(a.box);
+      d.classList.toggle('flip', top(a) < .02);
+      d.scrollIntoView({ block: 'nearest' });
+    };
     L.appendChild(d);
   });
   // 쓰던 상자가 남아 있으면 그대로, 다른 쪽으로 넘어갔으면 쪽 단추로 초점을 둔다(안 보이는 상자를 모르고 끄지 않게)
@@ -3664,6 +3676,32 @@ function rdLayer() {
     (same ? same.querySelector('.rd-mask') : $('rdNext')).focus({ preventScroll: true });
   }
 }
+// 직접 넣은 상자를 화면 기준 dx·dy 픽셀만큼 옮긴다. size 면 왼쪽 위를 그대로 두고 크기를 바꾼다. 쪽 밖으로 나가거나 안 보일 만큼 작아지지 않는다
+function rdNudge(a, dx, dy, size) {
+  const r = $('rdPvLayer').getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const lim = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  let [x, y, w, h] = a.box, t = 1 - y - h;  // 저장 좌표는 아래에서 위로, 화면은 위에서 아래로 잰다
+  if (size) { w = lim(w + dx / r.width, .01, 1 - x); h = lim(h + dy / r.height, .008, 1 - t); }
+  else { x = lim(x + dx / r.width, 0, 1 - w); t = lim(t + dy / r.height, 0, 1 - h); }
+  a.box = [x, 1 - t - h, w, h];
+}
+// 지금 화면에 보이는 쪽 가운데에 상자를 하나 넣고 초점을 둔다(키보드로 그리기)
+$('rdAddBox').onclick = () => {
+  const r = $('rdPvLayer').getBoundingClientRect();
+  if (!rd?.pages || !r.height) return;
+  const lo = Math.max(r.top, $('redactForm').querySelector('h2').getBoundingClientRect().bottom);
+  const hi = Math.min(r.bottom, $('redactForm').querySelector('.dlg-actions').getBoundingClientRect().top);
+  const w = .2, h = .03, x = .4;
+  let t = hi - lo > 40 ? ((lo + hi) / 2 - r.top) / r.height - h / 2 : .1;
+  t = Math.min(1 - h, Math.max(0, t));
+  const taken = () => rd.areas.some(a => a.page === rd.page && Math.abs(a.box[0] - x) < .02 && Math.abs(1 - a.box[1] - a.box[3] - t) < .02);
+  for (let i = 0; i < 30 && taken(); i++) t = t + h + .01 > 1 - h ? 0 : t + h + .01;  // 먼저 넣은 상자와 겹치지 않게 아래로
+  const id = 'm' + Date.now();
+  rd.areas.push({ id, page: rd.page, box: [x, 1 - t - h, w, h], kind: '직접 그림', on: true });
+  rdLayer(); rdJump();
+  $('rdPvLayer').querySelector(`[data-id="${id}"] .rd-mask`).focus();
+};
 function rdJump() {  // 자동으로 찾은 영역이 있는 쪽으로 바로 가기
   const box = $('rdJump');
   box.innerHTML = '';
