@@ -1452,9 +1452,14 @@ class Handler(SimpleHTTPRequestHandler):
                 base = os.path.join(folder, '로컬AI_출력') if folder else os.path.join(hwpx.OUTPUTS, '개인정보_가림')
                 stem = hwpx.safe_name(os.path.splitext(job['name'])[0])
                 out = os.path.join(base, '%s_가림_%s.pdf' % (stem, time.strftime('%m%d_%H%M%S')))
-                items = [t for t in (req.get('items') or []) if isinstance(t, str) and t.strip()]
-                areas = [a for a in (req.get('areas') or []) if isinstance(a, dict) and isinstance(a.get('box'), list) and len(a['box']) == 4]
+                items, areas = redact.clean_choice(req.get('items'), req.get('areas'))
                 return self._json(redact.apply(req['id'], items, out, areas))
+            if url.path == '/api/redact/draft':  # 고르는 중인 항목·상자를 남긴다(PDF는 만들지 않는다)
+                try:
+                    redact.draft(req.get('id', ''), req.get('items'), req.get('areas'))
+                except (ValueError, OSError) as e:
+                    return self._json({'error': str(e)})
+                return self._json({'ok': True})
             if url.path == '/api/redact/preview':
                 return self._json({'boxes': redact.page_boxes(redact.load_ocr(req['id']), int(req.get('page', 1)), req.get('items') or [])})
             if url.path == '/api/redact/finish':

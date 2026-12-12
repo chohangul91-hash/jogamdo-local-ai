@@ -10,6 +10,8 @@ import time
 import urllib.request
 import uuid
 
+from regs import _replace_retry
+
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIN = os.name == 'nt'
 TOOL = os.path.join(BASE, 'server', 'pdfredact')  # macOS
@@ -439,11 +441,35 @@ def _scan(jid):
         j.update(status='error', error=str(e))
 
 
+_META_LOCK = threading.Lock()
+
+
 def _save_meta(jid):
     j = jobs[jid]
-    keep = {k: j.get(k) for k in ('status', 'name', 'items', 'pages', 'checked', 'files', 'areas')}
-    with open(os.path.join(_job_dir(jid), 'meta.json'), 'w', encoding='utf-8') as f:
-        json.dump(keep, f, ensure_ascii=False)
+    keep = {k: j.get(k) for k in ('status', 'name', 'items', 'pages', 'checked', 'files', 'areas', 'draft')}
+    path = os.path.join(_job_dir(jid), 'meta.json')
+    with _META_LOCK:  # 고를 때마다 저장하므로, 쓰다 꺼져도 목록이 깨지지 않게 임시 파일에 쓴 뒤 바꿔 넣는다
+        with open(path + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump(keep, f, ensure_ascii=False)
+        _replace_retry(path + '.tmp', path)
+
+
+def clean_choice(items, areas):
+    """화면이 보낸 고른 항목·상자에서 모양이 맞는 것만 남긴다."""
+    return ([t for t in (items or []) if isinstance(t, str) and t.strip()],
+            [a for a in (areas or []) if isinstance(a, dict) and isinstance(a.get('box'), list) and len(a['box']) == 4])
+
+
+def draft(jid, items, areas):
+    """아직 PDF로 저장하지 않은 선택(체크한 항목·상자)을 작업 폴더에 남긴다. 창을 닫아도 '최근 작업'에서 그대로 이어진다."""
+    if not isinstance(items, list) or not isinstance(areas, list):
+        raise ValueError('고른 항목·상자 목록이 없습니다')
+    j = status(jid)
+    if j.get('status') != 'ready':
+        raise ValueError(j.get('error') or '아직 준비되지 않았습니다')
+    j['checked'], j['areas'] = clean_choice(items, areas)
+    j['draft'] = True
+    _save_meta(jid)
 
 
 def status(jid):
@@ -469,7 +495,7 @@ def history():
                     m = json.load(f)
             except (OSError, ValueError):
                 continue
-            out.append({'id': d, 'name': m.get('name'), 'files': [f for f in m.get('files') or [] if os.path.isfile(f)],
+            out.append({'id': d, 'name': m.get('name'), 'draft': bool(m.get('draft')), 'files': [f for f in m.get('files') or [] if os.path.isfile(f)],
                         'time': os.path.getmtime(os.path.join(JOBS, d))})
     return sorted(out, key=lambda x: -x['time'])
 
@@ -534,6 +560,7 @@ def apply(jid, items, out_path, areas=None):
     if areas is not None:
         j['areas'] = areas
     j['files'] = (j.get('files') or []) + [out_path]
+    j['draft'] = False
     _save_meta(jid)
     return {'file': out_path, 'boxes': sum(per_item.values()) + sum(1 for a in (areas or []) if a.get('on')), 'missing': [it for it in items if not per_item.get(it)]}
 

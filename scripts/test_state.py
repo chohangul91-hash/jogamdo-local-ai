@@ -6,6 +6,7 @@
   2. 백업이 1세대뿐인 문제(.bak·.bak2·.bak3)
   3. 큰 기록을 보내는 중 뒤따른 작은 저장이 먼저 끝나 낡은 기록이 새 기록을 덮는 문제, 다른 창의 저장을 덮는 문제(rev 409)
   4. 200MB 를 넘는 기록을 "형식 오류"로 안내하는 문제(413 과 전용 문구)
+  5. 가리기 창을 닫으면 저장하지 않은 선택과 상자가 사라지는 문제(작업 폴더에 남기기)
 
 사용법: python3 -I scripts/test_state.py
 """
@@ -16,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from http.server import ThreadingHTTPServer
 
@@ -216,6 +218,54 @@ class Retention(StateBase):
         self.assertEqual(os.listdir(redact.JOBS), ['link'])
         self.assertTrue(os.path.isdir(keep))
         self.assertEqual(app.purge_case(['gone'], [])['redact'], 0)
+
+    def redact_job(self):
+        jid = 'c' * 32
+        d = os.path.join(redact.JOBS, jid)
+        os.makedirs(d)
+        areas = [{'id': 'a0', 'page': 1, 'box': [.1, .1, .2, .1], 'kind': '도장', 'on': True}]
+        for name, data in (('meta.json', {'status': 'ready', 'name': '예시.pdf', 'pages': 1, 'areas': areas,
+                                          'items': [{'text': '김가명', 'kind': '이름', 'count': 1, 'pages': [1]}]}),
+                           ('ocr.json', {'dpi': 200, 'pages': [{'img': 'p0001.jpg', 'lines': []}]})):
+            with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
+                json.dump(data, f)
+        redact.jobs.pop(jid, None)
+        self.addCleanup(redact.jobs.pop, jid, None)
+        return jid, d, areas
+
+    def test_redact_draft_survives_restart(self):
+        jid, d, areas = self.redact_job()
+        self.assertFalse(redact.history()[0]['draft'])
+        mine = dict(areas[0], id='m1', kind='직접 그림')
+        redact.draft(jid, ['김가명', '', 3], [dict(areas[0], on=False), mine, {'box': [1]}, 'x'])
+        redact.jobs.pop(jid)  # 서버를 껐다 켠 것처럼 파일에서 다시 읽는다
+        j = redact.status(jid)
+        self.assertEqual(j['checked'], ['김가명'])
+        self.assertEqual([(a['id'], a['on']) for a in j['areas']], [('a0', False), ('m1', True)])
+        self.assertEqual((redact.history()[0]['draft'], redact.history()[0]['files']), (True, []))
+        self.assertEqual(sorted(os.listdir(d)), ['meta.json', 'ocr.json'])  # 임시 파일이 남지 않는다
+        for bad in ((None, areas), (['김가명'], None)):  # 목록이 빠진 요청이 남겨 둔 선택을 지우면 안 된다
+            self.assertRaises(ValueError, redact.draft, jid, *bad)
+        self.assertEqual(len(redact.status(jid)['areas']), 2)
+
+    def test_redact_apply_clears_draft(self):
+        jid, d, areas = self.redact_job()
+        redact.draft(jid, [], areas)
+        saved = redact.subprocess.run, redact.write_pdf
+        redact.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stderr='')
+        redact.write_pdf = lambda *a: None
+        try:
+            redact.apply(jid, [], os.path.join(self.tmp, 'outputs', '가림.pdf'), areas)
+        finally:
+            redact.subprocess.run, redact.write_pdf = saved
+        self.assertFalse(redact.history()[0]['draft'])
+
+    def test_redact_draft_does_not_revive_deleted_job(self):
+        jid, d, areas = self.redact_job()
+        redact.draft(jid, [], areas)
+        redact.finish(jid)
+        self.assertRaises(ValueError, redact.draft, jid, [], areas)
+        self.assertFalse(os.path.exists(d))
 
 
 class HttpRules(StateBase):

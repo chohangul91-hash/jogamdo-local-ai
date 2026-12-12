@@ -3504,7 +3504,7 @@ function rdReset() {
   if (rd?.timer) clearTimeout(rd.timer);
   rd = null;
   $('rdDrop').hidden = false; $('rdProgress').hidden = true; $('rdReview').hidden = true;
-  $('rdResult').hidden = true; $('rdApply').hidden = true; $('rdResult').innerHTML = '';
+  $('rdResult').hidden = true; $('rdApply').hidden = true; $('rdKept').hidden = true; $('rdResult').innerHTML = '';
   rdHistory();
 }
 // 최근 24시간 작업: 저장한 PDF 다시 열기, 목록 다시 열어 고치기
@@ -3519,7 +3519,7 @@ async function rdHistory() {
     row.className = 'rd-job';
     const t = new Date(j.time * 1000).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     row.innerHTML = '<span></span>';
-    row.children[0].textContent = `📄 ${j.name} · ${t}` + (j.files.length ? ` · 저장 ${j.files.length}회` : ' · 아직 저장 안 함');
+    row.children[0].textContent = `📄 ${j.name} · ${t}` + (j.files.length ? ` · 저장 ${j.files.length}회${j.draft ? ' · 이후 바꾼 내용 있음' : ''}` : ` · 아직 저장 안 함${j.draft ? ' · 고르던 내용 있음' : ''}`);
     const btn = (label, fn, cls, name) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (cls) b.className = cls; if (name) { b.title = name; b.setAttribute('aria-label', name); } b.onclick = fn; row.appendChild(b); };
     const last = j.files[j.files.length - 1];
     if (last) {
@@ -3547,7 +3547,42 @@ $('openRedact').onclick = () => {
   $('rdFolderWrap').hidden = !folder; $('rdToFolder').checked = false;
   rddlg.showModal();
 };
-$('rdClose').onclick = () => { rdReset(); rddlg.close(); };  // 작업 자료는 24시간 보관(최근 작업에서 다시 열 수 있게)
+// 고른 내용(체크한 항목·상자)은 바꿀 때마다 서버 작업 폴더에 남긴다. 창을 닫거나 새로 고쳐도 24시간 동안 '최근 작업'에서 이어진다.
+// 한 번에 하나씩 차례로 보낸다(늦게 도착한 옛 선택이 새 선택을 덮지 않게).
+let rdKeepTimer = null, rdKeepQueue = Promise.resolve(true);
+function rdTouch() {
+  if (!rd?.pages) return;
+  rd.dirty = true;
+  clearTimeout(rdKeepTimer);
+  const job = rd;
+  rdKeepTimer = setTimeout(() => rdKeep(job), 300);
+}
+function rdKeep(job = rd) {  // 남길 것이 없거나 남겼으면 true
+  clearTimeout(rdKeepTimer);
+  return rdKeepQueue = rdKeepQueue.then(async () => {
+    if (!job?.dirty) return true;
+    job.dirty = false;
+    let error = '';
+    try {
+      error = (await api('/api/redact/draft', { method: 'POST', signal: AbortSignal.timeout(10000), body: JSON.stringify({ id: job.id, items: job.items.filter(i => i.on).map(i => i.text), areas: job.areas }) })).error;
+    } catch (e) { error = e.name === 'TimeoutError' ? '서버가 답하지 않아요' : e instanceof TypeError ? '서버에 연결할 수 없어요' : e.message; }
+    if (error) job.dirty = true;
+    if (job === rd) rdKept(error);
+    return !error;
+  });
+}
+function rdKept(error) {
+  $('rdKept').textContent = error ? `고른 내용을 남기지 못했어요: ${error}` : "고른 내용은 24시간 동안 '최근 작업'에 남아요";
+  $('rdKept').classList.toggle('err', Boolean(error));
+}
+async function rdLeave() {
+  const ok = await Promise.race([rdKeep(), new Promise(r => setTimeout(r, 3000, false))]);
+  if (!ok && !confirm('고른 내용을 남기지 못했어요. 지금 닫으면 저장하지 않은 선택과 상자가 사라져요. 그래도 닫을까요?')) return;
+  rdReset(); rddlg.close();
+}
+$('rdClose').onclick = rdLeave;
+rddlg.addEventListener('cancel', e => { if (e.target === rddlg) { e.preventDefault(); rdLeave(); } });  // Esc. 파일 고르기를 취소할 때도 cancel 이 올라오므로 구분한다
+rddlg.addEventListener('close', () => { if (rd) { rdKeep(); rdReset(); } });
 $('rdPick').onclick = () => $('rdFile').click();
 $('rdFile').onchange = e => { if (e.target.files[0]) rdStart(e.target.files[0]); e.target.value = ''; };
 wireDrop($('rdDrop'), files => {
@@ -3584,7 +3619,7 @@ async function rdPoll() {
   rd.items = j.items.map(it => ({ ...it, on: checked ? checked.includes(it.text) : true }));
   (checked || []).filter(t => !rd.items.some(i => i.text === t)).forEach(t => rd.items.push({ text: t, kind: '직접 추가', count: 0, pages: [], on: true }));
   if (j.files?.length) { $('rdResult').hidden = false; $('rdResult').innerHTML = ''; $('rdResult').appendChild(savedBox(j.files.slice(-1))); $('rdResult').querySelector('.head').textContent = '지난번에 저장한 파일'; }
-  $('rdProgress').hidden = true; $('rdReview').hidden = false; $('rdApply').hidden = false;
+  $('rdProgress').hidden = true; $('rdReview').hidden = false; $('rdApply').hidden = false; $('rdKept').hidden = false; rdKept('');
   $('rdDraw').checked = false; $('rdPv').classList.remove('draw');
   rdRender(); rdJump(); rdPreview();
 }
@@ -3647,13 +3682,13 @@ function rdLayer() {
       const rows = [...L.querySelectorAll('[data-id]')], i = rows.indexOf(d), near = rows[i + 1] || rows[i - 1];
       if (byKey) (near ? near.querySelector('.rd-mask') : $('rdDraw')).focus(); else document.activeElement?.blur();
       rd.areas = rd.areas.filter(x => x !== a);
-      rdLayer(); rdJump();
+      rdLayer(); rdJump(); rdTouch();
     };
     d.onmousedown = e => e.stopPropagation();  // 상자 위에서는 새로 그리기를 시작하지 않는다
     d.onclick = e => {
       e.stopPropagation();
       if (e.target.closest('.rd-del')) return del(e.detail === 0);
-      a.on = !a.on; show(); rdJump();
+      a.on = !a.on; show(); rdJump(); rdTouch();
       if (e.detail) document.activeElement?.blur();  // 마우스로 누른 뒤의 ←·→는 상자 옮기기가 아니라 쪽 넘기기다
     };
     d.onkeydown = e => {
@@ -3663,7 +3698,7 @@ function rdLayer() {
       const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
       if (!dir) return;
       e.preventDefault(); e.stopPropagation();  // 쪽 넘기기로 이어지지 않게
-      rdNudge(a, dir[0] * (e.repeat ? 12 : 3), dir[1] * (e.repeat ? 12 : 3), e.shiftKey);
+      rdNudge(a, dir[0] * (e.repeat ? 12 : 3), dir[1] * (e.repeat ? 12 : 3), e.shiftKey); rdTouch();
       d.style.cssText = rdPct(a.box);
       d.classList.toggle('flip', top(a) < .02);
       d.scrollIntoView({ block: 'nearest' });
@@ -3699,7 +3734,7 @@ $('rdAddBox').onclick = () => {
   for (let i = 0; i < 30 && taken(); i++) t = t + h + .01 > 1 - h ? 0 : t + h + .01;  // 먼저 넣은 상자와 겹치지 않게 아래로
   const id = 'm' + Date.now();
   rd.areas.push({ id, page: rd.page, box: [x, 1 - t - h, w, h], kind: '직접 그림', on: true });
-  rdLayer(); rdJump();
+  rdLayer(); rdJump(); rdTouch();
   $('rdPvLayer').querySelector(`[data-id="${id}"] .rd-mask`).focus();
 };
 function rdJump() {  // 자동으로 찾은 영역이 있는 쪽으로 바로 가기
@@ -3745,7 +3780,7 @@ $('rdDraw').onchange = e => $('rdPv').classList.toggle('draw', e.target.checked)
     start = null; ghost?.remove();
     if (w < 0.005 || h < 0.003) return;  // 클릭만 한 경우
     rd.areas.push({ id: 'm' + Date.now(), page: rd.page, box: [x, 1 - top - h, w, h], kind: '직접 그림', on: true });
-    rdLayer(); rdJump();
+    rdLayer(); rdJump(); rdTouch();
   });
 })();
 
@@ -3769,7 +3804,7 @@ function rdRender() {
       row.innerHTML = '<input type="checkbox"><span></span><small></small>';
       row.children[0].checked = it.on;
       // 체크 토글 시 전체 목록·쪽 이미지를 다시 불러오지 않고 해당 줄과 가림 상자만 갱신한다
-      row.children[0].onchange = e => { it.on = e.target.checked; row.classList.toggle('off', !it.on); rdUpdateSummary(); rdPreview(true); };
+      row.children[0].onchange = e => { it.on = e.target.checked; row.classList.toggle('off', !it.on); rdUpdateSummary(); rdPreview(true); rdTouch(); };
       row.children[1].textContent = it.text;
       row.children[2].textContent = it.count ? `${it.count}곳 · ${it.pages.length > 4 ? it.pages.slice(0, 4).join(', ') + '… ' : it.pages.join(', ')}쪽` : '저장할 때 찾아요';
       g.appendChild(row);
@@ -3782,7 +3817,7 @@ $('rdAdd').onclick = () => {
   if (!t || !rd) return;
   const hit = rd.items.find(i => i.text === t);
   if (hit) hit.on = true; else rd.items.push({ text: t, kind: '직접 추가', count: 0, pages: [], on: true });
-  $('rdAddText').value = ''; rdRender(); rdPreview(true);
+  $('rdAddText').value = ''; rdRender(); rdPreview(true); rdTouch();
 };
 $('rdAddText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('rdAdd').click(); } });
 $('rdApply').onclick = async () => {
@@ -3791,6 +3826,7 @@ $('rdApply').onclick = async () => {
   const btn = $('rdApply');
   btn.disabled = true; btn.textContent = '가리는 중…';
   try {
+    await rdKeep();  // 늦게 도착한 '고르던 내용'이 저장 뒤 상태를 덮지 않게 먼저 끝낸다
     const p = project(current()?.projectId);
     const r = await api('/api/redact/apply', { method: 'POST', body: JSON.stringify({ id: rd.id, items, areas: rd.areas, folder: $('rdToFolder').checked ? p?.folder : null }) });
     if (r.error) throw new Error(r.error);
