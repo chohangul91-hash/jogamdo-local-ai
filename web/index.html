@@ -191,7 +191,7 @@
     border-radius: 10px; box-shadow: none;
   }
   button.primary:hover:not(:disabled) { background: var(--cta-hover); }
-  button:not(.primary, .icon, .pipe-card, .aux-card, .nav-row, .badge, .brand-home, .fqa-chip, .fqa-badge, .chat-open, .proj-open, .rf-chip-x, .precheck-guide-head):hover:not(:disabled) {
+  button:not(.primary, .icon, .pipe-card, .aux-card, .nav-row, .badge, .brand-home, .fqa-chip, .fqa-badge, .chat-open, .proj-open, .rf-chip-x, .precheck-guide-head, .rd-mask, .rd-del):hover:not(:disabled) {
     border-color: var(--line-strong); background: var(--bg-elevated);
   }
   button.danger { color: var(--danger); }
@@ -1270,17 +1270,22 @@
   .rd-pv .layer { position: absolute; inset: 0; }
   .rd-pv.draw .layer { cursor: crosshair; }
   .rd-pv .t { position: absolute; background: rgba(0,0,0,.74); pointer-events: none; }
-  .rd-pv .a { position: absolute; border: 2px solid #d4183d; cursor: pointer; }
-  .rd-pv .a.on { background: rgba(0,0,0,.74); }
-  .rd-pv .a:not(.on) { border-style: dashed; background: rgba(212,24,61,.08); }
-  .rd-pv .a b {
-    position: absolute; top: -20px; left: -2px; background: #d4183d; color: #fff; font-size: 11px;
-    padding: 1px 5px; border-radius: 4px; white-space: nowrap; font-weight: 600;
+  .rd-area { position: absolute; }
+  .rd-area:focus-within { z-index: 1; }
+  .rd-mask {
+    position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border-radius: 0;
+    border: 2px dashed #d4183d; background: rgba(212,24,61,.08);
   }
-  .rd-pv .a i {
-    position: absolute; top: -20px; right: -2px; background: #333; color: #fff; font-size: 11px;
-    padding: 1px 5px; border-radius: 4px; font-style: normal;
-  }
+  .rd-area.on > .rd-mask { border-style: solid; background: rgba(0,0,0,.74); }
+  .rd-area > .rd-mask:active { transform: none; }
+  /* 쪽 이미지는 다크 모드에서도 흰 종이라 초점 색을 고정하고 흰 띠를 두른다 */
+  .rd-mask:focus-visible, .rd-del:focus-visible { outline: 3px solid #2e4e8f; outline-offset: 2px; box-shadow: 0 0 0 7px #fff; }
+  .rd-tag { position: absolute; top: -18px; left: 0; display: flex; gap: 2px; white-space: nowrap; cursor: pointer; }
+  .rd-area.flip > .rd-tag { top: auto; bottom: -18px; }
+  .rd-tag b, .rd-del { font-size: 11px; padding: 1px 5px; border-radius: 4px; color: #fff; }
+  .rd-tag b { background: #d4183d; font-weight: 600; }
+  .rd-del { border: 0; background: #333; }
+  .rd-del:hover { background: #000; }
   .rd-pv .ghost { position: absolute; border: 2px dashed #d4183d; background: rgba(0,0,0,.3); pointer-events: none; }
   #rdJump button { font-size: 12px; padding: 3.5px 9px; }
   #rdHistory h4 { font-size: 12.5px; margin: 0 0 4px; color: var(--muted); }
@@ -1776,12 +1781,12 @@
         <button type="button" id="rdAdd">추가</button>
       </div>
       <h3 class="rd-pv-title">쪽 미리보기 · 도장·서명·얼굴</h3>
-      <div class="rd-note">검게 칠해진 곳이 가려질 부분이에요. 빨간 테두리는 자동으로 찾은 도장·서명·얼굴이에요. 누르면 가림을 켜고 끌 수 있어요. 빠진 곳은 "직접 그려 가리기"를 켜고 마우스로 끌어 네모를 그리세요.</div>
+      <div class="rd-note">검게 칠해진 곳이 가려질 부분이에요. 빨간 테두리는 자동으로 찾은 도장·서명·얼굴이에요. 누르면 가림을 켜고 끌 수 있어요. 빠진 곳은 "직접 그려 가리기"를 켜고 마우스로 끌어 네모를 그리세요. 키보드로는 Tab으로 상자를 옮겨 다니며 Space로 켜고 끄고, 직접 그린 상자는 Delete로 지워요.</div>
       <div class="rd-pv-bar">
-        <button type="button" id="rdPrev" title="이전 쪽 (←)">◀</button>
-        <input type="number" id="rdPageInput" class="rd-page-jump" min="1" value="1" title="쪽 번호를 입력하고 Enter">
+        <button type="button" id="rdPrev" title="이전 쪽 (←)" aria-label="이전 쪽">◀</button>
+        <input type="number" id="rdPageInput" class="rd-page-jump" min="1" value="1" title="쪽 번호를 입력하고 Enter" aria-label="쪽 번호">
         <span id="rdPageNo"></span>
-        <button type="button" id="rdNext" title="다음 쪽 (→)">▶</button>
+        <button type="button" id="rdNext" title="다음 쪽 (→)" aria-label="다음 쪽">▶</button>
         <label class="rd-draw-toggle"><input type="checkbox" id="rdDraw"> 직접 그려 가리기</label>
         <span class="spacer"></span><span id="rdJump"></span>
       </div>

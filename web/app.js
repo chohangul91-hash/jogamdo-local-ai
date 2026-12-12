@@ -3520,7 +3520,7 @@ async function rdHistory() {
     const t = new Date(j.time * 1000).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     row.innerHTML = '<span></span>';
     row.children[0].textContent = `📄 ${j.name} · ${t}` + (j.files.length ? ` · 저장 ${j.files.length}회` : ' · 아직 저장 안 함');
-    const btn = (label, fn, cls) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (cls) b.className = cls; b.onclick = fn; row.appendChild(b); };
+    const btn = (label, fn, cls, name) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (cls) b.className = cls; if (name) { b.title = name; b.setAttribute('aria-label', name); } b.onclick = fn; row.appendChild(b); };
     const last = j.files[j.files.length - 1];
     if (last) {
       btn('PDF 열기', () => api('/api/reveal', { method: 'POST', body: JSON.stringify({ path: last, open: true }) }).then(r => r.error && alert(r.error)));
@@ -3531,7 +3531,7 @@ async function rdHistory() {
       if (!confirm(`"${j.name}" 작업 자료(쪽 이미지·인식 글자)를 지울까요? 저장한 PDF는 그대로 남아요.`)) return;
       await api('/api/redact/finish', { method: 'POST', body: JSON.stringify({ id: j.id }) });
       rdHistory();
-    }, 'icon');
+    }, 'icon', '작업 자료 지우기');
     box.appendChild(row);
   });
 }
@@ -3620,23 +3620,49 @@ async function rdPreview(boxesOnly = false) {
   } catch (e) { $('rdPageNo').textContent = `${n}쪽 미리보기를 불러오지 못했어요`; }
 }
 const rdPct = b => `left:${b[0] * 100}%;top:${(1 - b[1] - b[3]) * 100}%;width:${b[2] * 100}%;height:${b[3] * 100}%`;
+// 상자마다 단추(.rd-mask)를 두어 키보드로도 켜고 끈다. 이름표와 지우기 단추는 상자 위에 붙고, 쪽 맨 위 상자는 잘리지 않게 아래에 붙는다
 function rdLayer() {
-  const L = $('rdPvLayer');
+  const L = $('rdPvLayer'), act = document.activeElement;
+  const was = L.contains(act) ? act.closest('[data-id]')?.dataset.id : null;
   L.innerHTML = '';
   (rd.textBoxes || []).forEach(b => { const d = document.createElement('div'); d.className = 't'; d.style.cssText = rdPct(b); L.appendChild(d); });
-  rd.areas.filter(a => a.page === rd.page).forEach(a => {
+  const top = a => 1 - a.box[1] - a.box[3];
+  // Tab 순서가 쪽을 읽는 순서(위에서 아래, 왼쪽에서 오른쪽)가 되게 놓는다
+  rd.areas.filter(a => a.page === rd.page).sort((p, q) => top(p) - top(q) || p.box[0] - q.box[0]).forEach(a => {
+    const own = a.kind === '직접 그림';
     const d = document.createElement('div');
-    d.className = 'a' + (a.on ? ' on' : '');
+    d.className = 'rd-area' + (top(a) < .02 ? ' flip' : '');
+    d.dataset.id = a.id;
     d.style.cssText = rdPct(a.box);
-    d.innerHTML = `<b>${esc(a.kind)}${a.on ? '' : ' (안 가림)'}</b>` + (a.kind === '직접 그림' ? '<i title="지우기">✕</i>' : '');
-    d.onmousedown = e => e.stopPropagation();
-    d.onclick = e => {
-      e.stopPropagation();
-      if (e.target.tagName === 'I') rd.areas = rd.areas.filter(x => x !== a); else a.on = !a.on;
+    d.innerHTML = `<button type="button" class="rd-mask" aria-label="${esc(a.kind)} 가리기"></button><span class="rd-tag"><b></b>`
+      + (own ? '<button type="button" class="rd-del" title="지우기 (Delete)" aria-label="직접 그린 상자 지우기">✕</button>' : '') + '</span>';
+    const mask = d.querySelector('.rd-mask');
+    const show = () => {
+      d.classList.toggle('on', Boolean(a.on));
+      mask.setAttribute('aria-pressed', String(Boolean(a.on)));
+      d.querySelector('b').textContent = a.kind + (a.on ? '' : ' (안 가림)');
+    };
+    show();
+    const del = byKey => {  // 키보드로 지우면 이웃 상자로 초점을 옮긴다. 마우스로 지울 때는 화면이 움직이지 않게 초점을 놓는다
+      const rows = [...L.querySelectorAll('[data-id]')], i = rows.indexOf(d), near = rows[i + 1] || rows[i - 1];
+      if (byKey) (near ? near.querySelector('.rd-mask') : $('rdDraw')).focus(); else document.activeElement?.blur();
+      rd.areas = rd.areas.filter(x => x !== a);
       rdLayer(); rdJump();
     };
+    d.onmousedown = e => e.stopPropagation();  // 상자 위에서는 새로 그리기를 시작하지 않는다
+    d.onclick = e => {
+      e.stopPropagation();
+      if (e.target.closest('.rd-del')) return del(e.detail === 0);
+      a.on = !a.on; show(); rdJump();
+    };
+    d.onkeydown = e => { if (own && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); del(true); } };
     L.appendChild(d);
   });
+  // 쓰던 상자가 남아 있으면 그대로, 다른 쪽으로 넘어갔으면 쪽 단추로 초점을 둔다(안 보이는 상자를 모르고 끄지 않게)
+  if (was != null) {
+    const same = [...L.querySelectorAll('[data-id]')].find(d => d.dataset.id === was);
+    (same ? same.querySelector('.rd-mask') : $('rdNext')).focus({ preventScroll: true });
+  }
 }
 function rdJump() {  // 자동으로 찾은 영역이 있는 쪽으로 바로 가기
   const box = $('rdJump');
