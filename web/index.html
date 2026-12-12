@@ -169,6 +169,15 @@
     width: 15px; height: 15px; flex: none; vertical-align: -2px; stroke: currentColor; fill: none;
     stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
   }
+  /* 아이콘 크기(숫자 = px, 125 = 12.5px) */
+  svg.ico.ico-12 { width: 12px; height: 12px; }
+  svg.ico.ico-125 { width: 12.5px; height: 12.5px; }
+  svg.ico.ico-13 { width: 13px; height: 13px; }
+  svg.ico.ico-135 { width: 13.5px; height: 13.5px; }
+  svg.ico.ico-14 { width: 14px; height: 14px; }
+  svg.ico.ico-145 { width: 14.5px; height: 14.5px; }
+  svg.ico.ico-17 { width: 17px; height: 17px; }
+  svg.ico.ico-bold { stroke-width: 2.4; }
   button {
     font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
     background: var(--panel); color: var(--text); padding: 6px 11px; display: inline-flex;
@@ -182,7 +191,7 @@
     border-radius: 10px; box-shadow: none;
   }
   button.primary:hover:not(:disabled) { background: var(--cta-hover); }
-  button:not(.primary, .icon, .pipe-card, .aux-card, .nav-row, .badge, .brand-home, .fqa-chip):hover:not(:disabled) {
+  button:not(.primary, .icon, .pipe-card, .aux-card, .nav-row, .badge, .brand-home, .fqa-chip, .fqa-badge, .chat-open, .proj-open, .rf-chip-x):hover:not(:disabled) {
     border-color: var(--line-strong); background: var(--bg-elevated);
   }
   button.danger { color: var(--danger); }
@@ -280,17 +289,28 @@
   }
   .chat-tag {
     font-weight: 600; flex: none; line-height: 1.35; background: var(--chip);
-    color: var(--muted); font-size: 11px; padding: 1px 6px; border-radius: 5px;
+    color: var(--muted); font-size: 11px; padding: 1px 6px; border-radius: 5px; font-style: normal;
   }
   .chat-item.active .chat-tag:not([data-kind="chat"]) { background: var(--tint); color: var(--accent); }
   .chat-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  /* 행을 여는 단추: 행 안에서 꼬리표·제목을 감싸고, 겉모습은 행이 맡는다 */
+  .chat-open, .proj-open {
+    flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: 6px;
+    padding: 0; border: 0; border-radius: 0; background: none; color: inherit; cursor: inherit;
+    letter-spacing: inherit; text-align: inherit;
+  }
+  .chat-item .chat-open:active, .proj-item .proj-open:active { transform: none; }
+  .chat-open:focus-visible, .proj-open:focus-visible { outline: none; }
+  .chat-item:has(> .chat-open:focus-visible), .proj-item:has(> .proj-open:focus-visible) {
+    outline: 2px solid var(--focus); outline-offset: -2px;
+  }
   .chat-live-dot {
     width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
     animation: pulseErr 1.2s infinite;
   }
   .chat-item input { flex: 1; min-width: 0; padding: 2px 6px; font-size: 13px; }
   .chat-item .icon { visibility: hidden; font-size: 11.5px; padding: 1px 4px; opacity: .65; }
-  .chat-item:hover .icon, .chat-item.active .icon { visibility: visible; }
+  .chat-item:hover .icon, .chat-item.active .icon, .chat-item:focus-within .icon { visibility: visible; }
   .chat-item .icon:hover { opacity: 1; }
   .none { color: var(--muted-2); font-size: 12.5px; padding: 14px 8px; text-align: center; }
   .side-nav {
@@ -369,7 +389,7 @@
     white-space: nowrap;
   }
   .proj-item .proj-edit { visibility: hidden; padding: 2px 4px; opacity: .7; }
-  .proj-item:hover .proj-edit, .proj-item.active .proj-edit { visibility: visible; }
+  .proj-item:hover .proj-edit, .proj-item.active .proj-edit, .proj-item:focus-within .proj-edit { visibility: visible; }
   .proj-item .proj-edit:hover { opacity: 1; }
 
   /* ---------- 상단바: 업무 탭, 서식 업무 메뉴, 상태 배지 ---------- */
@@ -623,7 +643,7 @@
   .fqa-desc { font-size: 13.5px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
   .fqa-badge {
     flex: none; font-size: 13px; font-weight: 650; color: var(--accent-text); background: var(--cta);
-    padding: 7px 14px; border-radius: 999px;
+    padding: 7px 14px; border-radius: 999px; border: 0; letter-spacing: inherit;
   }
   .featured-qa-card:hover .fqa-badge { background: var(--cta-hover); }
   .fqa-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -772,11 +792,13 @@
     padding-bottom: 6px; border-bottom: 1px solid var(--line-soft);
   }
   .step-title:first-child, .task-progress + .step-title { margin-top: 2px; }
+  /* 맨 아래로: 1366px 폭에서도 결과 카드 가장자리를 덮지 않게 작은 원형 단추로 둔다 */
   #scrollBtn {
-    position: absolute; right: 26px; bottom: 126px; z-index: 5; border-radius: 999px; padding: 6px 13px;
-    font-size: 12px; font-weight: 600; box-shadow: var(--shadow); background: var(--panel);
-    border: 1px solid var(--line-strong); color: var(--text);
+    position: absolute; right: 26px; bottom: 126px; z-index: 5; width: 34px; height: 34px; padding: 0;
+    border-radius: 50%; box-shadow: var(--shadow); background: var(--panel);
+    border: 1px solid var(--line-strong); color: var(--text-2);
   }
+  #scrollBtn:hover:not(:disabled) { color: var(--text); background: var(--bg-elevated); }
   .rd-page-jump { width: 54px; text-align: center; padding: 3px 4px; font-size: 12px; border-radius: 7px; }
   .meta { font-size: 11.5px; color: var(--muted-2); margin: 0 2px; font-variant-numeric: tabular-nums; }
   .meta.elapsed { display: inline-flex; align-items: center; gap: 5px; width: fit-content; }
@@ -930,6 +952,8 @@
     cursor: pointer; user-select: none;
   }
   .precheck-guide-head:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .pc-caret { font-size: 11px; color: var(--muted); }
+  .pc-label { font-weight: 600; color: var(--muted); }
   .precheck-guide-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 12.5px; }
   .precheck-guide-sum { font-weight: 400; font-size: 11.8px; color: var(--accent); }
   .precheck-guide-body {
@@ -1098,6 +1122,35 @@
   .check small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; margin-top: 1px; }
   .check .err { color: var(--danger); }
   .folder-row { display: flex; gap: 8px; align-items: center; }
+  .folder-row > .grow { flex: 1; }
+  .field.flush { margin: 0; }
+  .rd-drop > .drop-pick { margin-left: 6px; }
+  #tplForm { max-width: 660px; }
+  #tplList { gap: 8px; max-height: 360px; overflow-y: auto; }
+  .tpl-row {
+    display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--panel); flex-wrap: wrap;
+  }
+  .tpl-info { flex: 1; min-width: 180px; }
+  .tpl-name { font-weight: 700; font-size: 13px; }
+  .tpl-state { font-size: 11px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+  .tpl-state.custom { font-weight: 600; color: var(--accent); }
+  .tpl-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .tpl-edit-box {
+    margin-top: 8px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 10px;
+    background: var(--bg-elevated); display: flex; flex-direction: column; gap: 8px;
+  }
+  .tpl-edit-title { font-weight: 700; font-size: 13px; }
+  .tpl-edit-info { font-size: 12px; color: var(--text-2); }
+  .folder-row.tpl-edit-actions { justify-content: flex-end; gap: 6px; }
+  #refineForm { max-width: 740px; }
+  .rf-sub { font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 4px; }
+  #rfFileList { flex-wrap: wrap; gap: 6px; }
+  .folder-row.rf-replace-row { gap: 6px; }
+  #rfFolderWrap { margin: 0; white-space: nowrap; }
+  .badge.rf-chip { border: 1px solid var(--line); background: var(--panel); gap: 6px; }
+  .rf-chip small { color: var(--muted); }
+  button.rf-chip-x { border: none; background: none; padding: 0 2px; cursor: pointer; color: var(--muted); }
   .folder-path {
     flex: 1; font-size: 12.8px; color: var(--text); background: var(--bg);
     border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; overflow: hidden;
@@ -1137,6 +1190,13 @@
     border-bottom: 1px solid var(--line); white-space: nowrap; text-align: left; z-index: 1;
     font-weight: 650;
   }
+  .dm-tbl th.dm-col-no { width: 44px; }
+  .dm-tbl th.dm-col-author { width: 145px; }
+  .dm-tbl th.dm-col-date { width: 120px; }
+  .dm-tbl th.dm-col-pages { width: 68px; }
+  .dm-tbl th.dm-col-shown { width: 92px; }
+  .dm-tbl th.dm-col-order { width: 86px; }
+  .dm-tbl td.dm-no { text-align: center; font-weight: 700; }
   .dm-tbl td { padding: 5px 6px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
   .dm-tbl input[type=text], .dm-tbl textarea, .dm-tbl select {
     font-size: 12px; padding: 4.5px 7px; border-radius: 6px; width: 100%; min-width: 70px;
@@ -1146,13 +1206,20 @@
     border: 1px solid var(--line-strong); background: var(--panel); color: var(--text);
     line-height: 1.35; resize: vertical; display: block;
   }
+  .dm-tbl input.dm-num, .dm-tbl select.dm-rtype { width: 58px; }
+  .dm-tbl select.dm-rtype { min-width: 58px; }
   .dm-tbl input.dm-sm, .dm-tbl textarea.dm-sm { min-width: 68px; }
   .dm-tbl input.dm-md, .dm-tbl textarea.dm-md { min-width: 130px; }
   .dm-tbl input.dm-lg { min-width: 190px; }
   .dm-cat { display: flex; gap: 6px; align-items: center; white-space: nowrap; font-size: 11.5px; }
   .dm-cat label { display: inline-flex; align-items: center; gap: 2px; cursor: pointer; }
+  .dm-pane { display: flex; flex-direction: column; gap: 10px; }
+  .dm-bar input.dm-field-md { width: 110px; }
+  .dm-bar input.dm-field-sm { width: 100px; }
+  .dm-ai-toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
   .dm-drops { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .dm-drops .rd-drop { padding: 16px; font-size: 13px; }
+  .dm-drops .rd-drop button { margin-top: 8px; }
   .dm-drops .rd-drop b { display: block; color: var(--text); margin-bottom: 4px; }
   .dm-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
   .dm-bar input[type=text], .dm-bar select { font-size: 13px; padding: 5px 8px; }
@@ -1183,6 +1250,9 @@
   .rd-note b { color: var(--text); }
   #redactDlg { width: min(980px, calc(100vw - 32px)); }
   .rd-pv-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; font-size: 13px; }
+  #rdReview .rd-add-row { margin-top: 8px; }
+  #rdReview h3.rd-pv-title { margin-top: 12px; }
+  .rd-draw-toggle { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   .rd-pv-bar button { font-size: 12px; padding: 4.5px 9px; }
   #rfPreview { font-size: 13px; line-height: 1.6; }
   .rd-pv {
@@ -1219,6 +1289,7 @@
     border-radius: 9px; color: var(--text); font-size: 13px; background: var(--bg);
   }
   .reg-row + .reg-row { margin-top: 5px; }
+  .reg-row .reg-name { flex: 1; }
   .reg-row small { color: var(--muted); }
   .reg-art {
     border: 1px solid var(--line); border-radius: 9px; padding: 11px 13px; margin-top: 6px;
@@ -1332,7 +1403,7 @@
   <div class="side-actions">
     <button type="button" id="newChat" title="새 대화 (Alt+N)">
       <span class="btn-left">
-        <svg class="ico" viewBox="0 0 24 24" style="width:14px;height:14px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <svg class="ico ico-14" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         새 사건 · 대화
       </span>
       <kbd class="kbd">Alt N</kbd>
@@ -1350,7 +1421,7 @@
       <button type="button" id="clearProject" class="proj-clear" hidden title="일반 대화 목록으로 돌아가기">전체</button>
       <span class="spacer"></span>
       <button type="button" id="addProject" class="icon" title="새 프로젝트 추가" aria-label="새 프로젝트 추가">
-        <svg class="ico" viewBox="0 0 24 24" style="width:14px;height:14px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <svg class="ico ico-14" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
       </button>
     </div>
     <div id="projectList" class="proj-list"></div>
@@ -1380,9 +1451,9 @@
   <div class="side-foot">
     <div id="status">서버 확인 중…</div>
     <div class="foot-btns">
-      <button type="button" id="themeBtn" class="icon" title="다크·라이트 모드 전환" aria-label="다크·라이트 모드 전환"><svg class="ico" viewBox="0 0 24 24" style="width:14.5px;height:14.5px"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+      <button type="button" id="themeBtn" class="icon" title="다크·라이트 모드 전환" aria-label="다크·라이트 모드 전환"><svg class="ico ico-145" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
       <button type="button" id="openSettings" class="icon" title="캐릭터·도구 설정" aria-label="설정">
-        <svg class="ico" viewBox="0 0 24 24" style="width:14.5px;height:14.5px"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <svg class="ico ico-145" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
       </button>
     </div>
   </div>
@@ -1400,7 +1471,7 @@
         <div class="mode-switcher" id="modeSwitcher">
           <button type="button" id="modeBtn" aria-haspopup="true" aria-expanded="false" title="조사 서식 업무 선택">
             <span id="modeBtnLabel">조사 서식 작성</span>
-            <svg class="ico mode-chev" viewBox="0 0 24 24" style="width:13px;height:13px"><polyline points="6 9 12 15 18 9"/></svg>
+            <svg class="ico mode-chev ico-13" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div id="modeMenu" role="menu"></div>
         </div>
@@ -1410,26 +1481,26 @@
     </div>
     <span class="badge" id="projectBadge" hidden></span>
     <span class="spacer"></span>
-    <button type="button" id="guideBtnTop" title="사건 자료 첨부 요령 및 실무 가이드"><svg class="ico" viewBox="0 0 24 24" style="width:13.5px;height:13.5px"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>사용 가이드</span></button>
+    <button type="button" id="guideBtnTop" title="사건 자료 첨부 요령 및 실무 가이드"><svg class="ico ico-135" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>사용 가이드</span></button>
     <button type="button" id="themeToggleTop" title="라이트·다크 모드 전환"></button>
-    <button type="button" class="badge" id="toolBadge" title="도구 켜고 끄기"><svg class="ico" viewBox="0 0 24 24" style="width:12.5px;height:12.5px"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg><span>도구</span></button>
+    <button type="button" class="badge" id="toolBadge" title="도구 켜고 끄기"><svg class="ico ico-125" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg><span>도구</span></button>
     <button type="button" class="badge local-pill" id="engineBadge" title="이 PC 안에서만 동작하는 로컬 AI 상태 (누르면 새로고침)"><span class="local-dot"></span><span>로컬 전용</span></button>
     <span class="badge" id="meter" title="컨텍스트 사용량(추정)"></span>
-    <button type="button" class="badge shutdown-btn" id="shutdownBtn" title="로컬 AI 웹 서버와 Ollama 엔진까지 완전히 종료합니다"><svg class="ico" viewBox="0 0 24 24" style="width:12.5px;height:12.5px"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg><span>종료</span></button>
+    <button type="button" class="badge shutdown-btn" id="shutdownBtn" title="로컬 AI 웹 서버와 Ollama 엔진까지 완전히 종료합니다"><svg class="ico ico-125" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg><span>종료</span></button>
   </header>
 
   <div id="log"><div class="wrap" id="msgs"></div></div>
-  <button type="button" id="scrollBtn" hidden>↓ 아래로</button>
+  <button type="button" id="scrollBtn" title="맨 아래로" aria-label="맨 아래로" hidden><svg class="ico ico-14" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg></button>
 
   <form id="form">
     <div id="precheckGuide" class="precheck-guide" hidden>
       <div class="precheck-guide-head" id="pcToggle" role="button" tabindex="0" aria-expanded="false">
         <span class="precheck-guide-title">🧭 사전조사 결론 방향 설정 (선택) <span class="precheck-guide-sum" id="pcSummary">자동 판별(기본)</span></span>
-        <span id="pcCaret" style="font-size:11px;color:var(--muted)">펼치기 ▾</span>
+        <span id="pcCaret" class="pc-caret">펼치기 ▾</span>
       </div>
       <div class="precheck-guide-body" id="pcBody" hidden>
         <div class="precheck-guide-row">
-          <label for="pcCloseType" style="font-weight:600;color:var(--muted)">종결 구분</label>
+          <label for="pcCloseType" class="pc-label">종결 구분</label>
           <select id="pcCloseType">
             <option value="auto">자동 판별(기본)</option>
             <option value="dismiss">각하</option>
@@ -1455,7 +1526,7 @@
     <div id="pending" class="pending-tray"></div>
     <div class="composer">
       <button type="button" id="attach" title="사건 자료 첨부 (PDF·HWP/HWPX·워드·엑셀·이미지)">
-        <svg class="ico" viewBox="0 0 24 24" style="width:17px;height:17px"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+        <svg class="ico ico-17" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
       </button>
       <input type="file" id="fileInput" multiple hidden>
       <textarea id="input" rows="1" placeholder="질문하거나 사건 자료를 첨부하세요…"></textarea>
@@ -1488,7 +1559,7 @@
       </div>
     </div>
     <div class="field">
-      <div class="folder-row"><span style="flex:1" id="fileSummary">참고할 파일</span>
+      <div class="folder-row"><span class="grow" id="fileSummary">참고할 파일</span>
         <button type="button" class="icon" id="selectNone">모두 해제</button></div>
       <div id="fileList"><div class="none">폴더를 선택하면 파일 목록이 나와요</div></div>
     </div>
@@ -1520,7 +1591,7 @@
     </div>
     <h3>조문 찾아보기</h3>
     <div class="folder-row">
-      <input type="text" id="rgQuery" style="flex:1" placeholder="예: 조사규정 제14조 / 각하 / 신고기한">
+      <input type="text" id="rgQuery" class="grow" placeholder="예: 조사규정 제14조 / 각하 / 신고기한">
       <button type="button" id="rgSearch">찾기</button>
     </div>
     <div id="rgResults"></div>
@@ -1529,21 +1600,21 @@
 </dialog>
 
 <dialog id="tplDlg">
-  <form method="dialog" class="dlg" id="tplForm" style="max-width:660px">
+  <form method="dialog" class="dlg" id="tplForm">
     <h2 id="tplDlgTitle">내 기관 양식 보관함 (HWP · HWPX)</h2>
     <div id="tplDlgNote" class="rd-note">우리 기관의 빈 <b>.hwp 또는 .hwpx</b> 서식을 한 번만 올려두면 (구형 .hwp는 kordoc으로 자동 변환), AI가 최초 1회 표 칸(사건번호·사건명·작성일)과 본문 삽입 위치·목차를 인식해 저장합니다. 이후 해당 문서 출력 시 원본 로고·결재란·글꼴을 그대로 유지한 채 자동 채워집니다.</div>
-    <div id="tplList" class="field" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto"></div>
+    <div id="tplList" class="field"></div>
     <input type="file" id="tplFile" hidden accept=".hwpx,.hwp">
-    <div id="tplEditBox" hidden style="margin-top:8px;padding:12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--bg-elevated);display:flex;flex-direction:column;gap:8px">
-      <div style="font-weight:700;font-size:13px" id="tplEditTitle">인식된 양식 구조 조정</div>
-      <div id="tplMetaInfo" style="font-size:12px;color:var(--text-2)"></div>
-      <label class="field" style="margin:0">본문 삽입 위치 (선택한 문단 바로 아래에 삽입)
+    <div id="tplEditBox" class="tpl-edit-box" hidden>
+      <div class="tpl-edit-title" id="tplEditTitle">인식된 양식 구조 조정</div>
+      <div id="tplMetaInfo" class="tpl-edit-info"></div>
+      <label class="field flush">본문 삽입 위치 (선택한 문단 바로 아래에 삽입)
         <select id="tplBodyPara"></select>
       </label>
-      <label class="field" style="margin:0">AI 초안 작성용 목차 힌트 (자동 추출 · 수정 가능)
+      <label class="field flush">AI 초안 작성용 목차 힌트 (자동 추출 · 수정 가능)
         <input type="text" id="tplPromptHint" placeholder="예: 등록된 기관 양식의 목차 순서(Ⅰ. 사건개요 → Ⅱ. 조사내용)에 맞춰 작성할 것.">
       </label>
-      <div class="folder-row" style="justify-content:flex-end;gap:6px">
+      <div class="folder-row tpl-edit-actions">
         <button type="button" id="tplEditCancel">접기</button>
         <button type="button" class="primary" id="tplEditSave">인식 설정 저장</button>
       </div>
@@ -1554,26 +1625,26 @@
 </dialog>
 
 <dialog id="refineDlg">
-  <form method="dialog" class="dlg" id="refineForm" style="max-width:740px">
-    <h2>사건기록 텍스트 정제 <span style="font-size:12px;font-weight:600;color:var(--muted);margin-left:4px">추가 기능 · 선택</span></h2>
+  <form method="dialog" class="dlg" id="refineForm">
+    <h2>사건기록 텍스트 정제 <span class="rf-sub">추가 기능 · 선택</span></h2>
     <div class="rd-note">스캔 PDF·HWP·이미지를 <b>AI 요약 없이 원문 그대로</b> 깔끔한 <code>.txt</code>로 뽑아줍니다. 반복 머리말·쪽번호 노이즈만 자동 정리되며, 아래에서 인명·날짜 오탈자를 직접 고쳐 저장하거나 현재 대화에 바로 첨부할 수 있어요.</div>
     <div class="rd-drop" id="rfDrop">정제할 사건기록 파일(PDF·HWP·HWPX·DOCX·이미지)을 끌어다 놓거나
-      <button type="button" id="rfPick" style="margin-left:6px">파일 선택 (여러 개 가능)</button>
+      <button type="button" id="rfPick" class="drop-pick">파일 선택 (여러 개 가능)</button>
       <input type="file" id="rfFiles" multiple hidden accept=".pdf,.hwp,.hwpx,.docx,.xlsx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.heic">
     </div>
-    <div id="rfFileList" class="field" style="display:flex;flex-wrap:wrap;gap:6px;margin:0"></div>
+    <div id="rfFileList" class="field flush"></div>
     <div id="rfStatus" class="rd-note" hidden></div>
-    <div class="folder-row" style="gap:6px">
-      <input type="text" id="rfFind" placeholder="오탈자 일괄 찾기 (예: 홍길둥)" style="flex:1">
-      <input type="text" id="rfRepl" placeholder="바꿀 글자 (예: 홍길동)" style="flex:1">
+    <div class="folder-row rf-replace-row">
+      <input type="text" id="rfFind" placeholder="오탈자 일괄 찾기 (예: 홍길둥)" class="grow">
+      <input type="text" id="rfRepl" placeholder="바꿀 글자 (예: 홍길동)" class="grow">
       <button type="button" id="rfReplaceAll">모두 바꾸기</button>
     </div>
-    <label class="field" style="margin:0">정제된 원문 텍스트 (직접 수정 가능)
+    <label class="field flush">정제된 원문 텍스트 (직접 수정 가능)
       <textarea id="rfPreview" rows="12" placeholder="파일을 올리면 원문 보존 정제 결과가 여기에 표시됩니다."></textarea>
     </label>
-    <div class="folder-row" style="gap:8px;align-items:center">
-      <input type="text" id="rfOutName" placeholder="저장 파일명 (예: 260001_사건기록_정제)" style="flex:1">
-      <label class="check" id="rfFolderWrap" style="margin:0;white-space:nowrap"><input type="checkbox" id="rfToFolder"> <span>프로젝트 폴더에 저장</span></label>
+    <div class="folder-row">
+      <input type="text" id="rfOutName" placeholder="저장 파일명 (예: 260001_사건기록_정제)" class="grow">
+      <label class="check" id="rfFolderWrap"><input type="checkbox" id="rfToFolder"> <span>프로젝트 폴더에 저장</span></label>
     </div>
     <div id="rfSaved" hidden></div>
     <div class="dlg-actions">
@@ -1594,16 +1665,16 @@
       <button type="button" class="dm-tab" id="dmTabRec">조사기록목록 (AI 자동 작성)</button>
     </div>
 
-    <div id="dmPaneCover" style="display:flex;flex-direction:column;gap:10px">
+    <div id="dmPaneCover" class="dm-pane">
       <div class="rd-note">사전조사 결과보고서(PDF·HWP·HWPX)를 한 번에 <b>최대 50개</b>까지 올리면 사건번호·사건명·당사자·조사결과·신고일·종결일·담당자를 바로 뽑아 <b>사건별 표지(.hwpx)</b>를 각각 저장해요. (조치요청 칸은 비워 둡니다)</div>
       <div class="rd-drop" id="dmCoverDrop">사전조사 결과보고서 PDF 여러 개를 끌어다 놓거나
-        <button type="button" id="dmCoverPick" style="margin-left:6px">파일 선택 (최대 50개)</button>
+        <button type="button" id="dmCoverPick" class="drop-pick">파일 선택 (최대 50개)</button>
         <input type="file" id="dmCoverFiles" multiple hidden accept=".pdf,.hwp,.hwpx,.docx,.txt">
       </div>
       <div id="dmCoverStatus" class="rd-note" hidden></div>
       <div class="dm-bar">
-        <label>담당부서 <input type="text" id="dmDefDept" placeholder="예: 조사1팀" style="width:110px"></label>
-        <label>기본 담당자 <input type="text" id="dmDefMgr" placeholder="보고서에 없을 때" style="width:110px"></label>
+        <label>담당부서 <input type="text" id="dmDefDept" placeholder="예: 조사1팀" class="dm-field-md"></label>
+        <label>기본 담당자 <input type="text" id="dmDefMgr" placeholder="보고서에 없을 때" class="dm-field-md"></label>
         <button type="button" id="dmApplyDef">표에 일괄 반영</button>
         <span class="spacer"></span>
         <button type="button" class="icon" id="dmCoverClear">목록 비우기</button>
@@ -1624,33 +1695,33 @@
       <div id="dmCoverResult" hidden></div>
     </div>
 
-    <div id="dmPaneRec" hidden style="display:flex;flex-direction:column;gap:10px">
+    <div id="dmPaneRec" class="dm-pane" hidden>
       <div class="rd-note">사건기록을 넣으면 로컬 AI가 문서를 읽고 <b>조사기록목록(.hwpx)</b>의 기록명·작성자(제출자)·작성일(제출일)·쪽수를 자동으로 정리해 줍니다.</div>
       <div class="dm-drops">
         <div class="rd-drop" id="dmRecFilesDrop">
           <b>방식 1 (추천 · 가장 정확): 개별 파일 여러 개</b>
           신고서·제출자료·문답조서·보고서를 한꺼번에 올리기<br>
-          <button type="button" id="dmRecFilesPick" style="margin-top:8px">개별 파일 선택</button>
+          <button type="button" id="dmRecFilesPick">개별 파일 선택</button>
           <input type="file" id="dmRecFiles" multiple hidden accept=".pdf,.hwp,.hwpx,.docx,.txt,.png,.jpg,.jpeg">
         </div>
         <div class="rd-drop" id="dmRecPdfDrop">
           <b>방식 2: 하나로 합친 사건기록 PDF 1개</b>
           AI가 각 쪽을 읽어 문서 경계·기록명·작성자를 자동 분류<br>
-          <button type="button" id="dmRecPdfPick" style="margin-top:8px">합철 PDF 선택</button>
+          <button type="button" id="dmRecPdfPick">합철 PDF 선택</button>
           <input type="file" id="dmRecPdf" hidden accept=".pdf,application/pdf">
         </div>
       </div>
       <div id="dmRecStatus" class="rd-note" hidden></div>
       <div class="dm-bar">
-        <label>사건번호 <input type="text" id="dmRecCaseNo" placeholder="예: 26091701" style="width:110px"></label>
-        <label>담당자 <input type="text" id="dmRecInv" placeholder="예: 김조사" style="width:100px"></label>
+        <label>사건번호 <input type="text" id="dmRecCaseNo" placeholder="예: 26091701" class="dm-field-md"></label>
+        <label>담당자 <input type="text" id="dmRecInv" placeholder="예: 김조사" class="dm-field-sm"></label>
         <label>쪽수 표기
           <select id="dmRecPageMode">
             <option value="start">시작 쪽 (1, 4, 7)</option>
             <option value="range">범위 (1~3, 4~6)</option>
           </select>
         </label>
-        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="dmRecUseAI" checked> AI 자동 분석</label>
+        <label class="dm-ai-toggle"><input type="checkbox" id="dmRecUseAI" checked> AI 자동 분석</label>
         <span class="spacer"></span>
         <button type="button" id="dmRecRunAI" hidden>AI로 다시 분석</button>
         <button type="button" id="dmRecAddRow">+ 항목 추가</button>
@@ -1660,7 +1731,7 @@
         <table class="dm-tbl">
           <thead>
             <tr>
-              <th style="width:44px">번호</th><th>기록명</th><th style="width:145px">작성자(제출자)</th><th style="width:120px">작성일(제출일)</th><th style="width:68px">장수</th><th style="width:92px">표기 쪽수</th><th style="width:86px">순서</th>
+              <th class="dm-col-no">번호</th><th>기록명</th><th class="dm-col-author">작성자(제출자)</th><th class="dm-col-date">작성일(제출일)</th><th class="dm-col-pages">장수</th><th class="dm-col-shown">표기 쪽수</th><th class="dm-col-order">순서</th>
             </tr>
           </thead>
           <tbody id="dmRecBody"></tbody>
@@ -1684,7 +1755,7 @@
     <h2>사건기록 개인정보 가리기 (PDF)</h2>
     <div class="rd-note">PDF 사건기록에서 개인정보를 찾아 <b>검게 가린 새 PDF</b>를 만들어요. 원본은 그대로 두고, 모든 처리는 이 컴퓨터 안에서만 해요. 가린 부분은 글자째 지워져 복사·검색으로도 나오지 않아요.</div>
     <div id="rdHistory" hidden></div>
-    <div class="rd-drop" id="rdDrop">PDF를 여기로 끌어다 놓거나 <button type="button" id="rdPick" style="margin-left:6px">PDF 선택</button>
+    <div class="rd-drop" id="rdDrop">PDF를 여기로 끌어다 놓거나 <button type="button" id="rdPick" class="drop-pick">PDF 선택</button>
       <input type="file" id="rdFile" hidden accept=".pdf,application/pdf"></div>
     <div id="rdProgress" hidden>
       <div class="field" id="rdStepText">읽는 중…</div>
@@ -1693,18 +1764,18 @@
     <div id="rdReview" hidden>
       <div class="rd-note" id="rdSummary"></div>
       <div id="rdList"></div>
-      <div class="folder-row" style="margin-top:8px">
-        <input type="text" id="rdAddText" style="flex:1" placeholder="빠진 이름·번호를 문서에 적힌 그대로 입력 (예: 홍길동, 010-1234-5678)">
+      <div class="folder-row rd-add-row">
+        <input type="text" id="rdAddText" class="grow" placeholder="빠진 이름·번호를 문서에 적힌 그대로 입력 (예: 홍길동, 010-1234-5678)">
         <button type="button" id="rdAdd">추가</button>
       </div>
-      <h3 style="margin-top:12px">쪽 미리보기 · 도장·서명·얼굴</h3>
+      <h3 class="rd-pv-title">쪽 미리보기 · 도장·서명·얼굴</h3>
       <div class="rd-note">검게 칠해진 곳이 가려질 부분이에요. 빨간 테두리는 자동으로 찾은 도장·서명·얼굴이에요. 누르면 가림을 켜고 끌 수 있어요. 빠진 곳은 "직접 그려 가리기"를 켜고 마우스로 끌어 네모를 그리세요.</div>
       <div class="rd-pv-bar">
         <button type="button" id="rdPrev" title="이전 쪽 (←)">◀</button>
         <input type="number" id="rdPageInput" class="rd-page-jump" min="1" value="1" title="쪽 번호를 입력하고 Enter">
         <span id="rdPageNo"></span>
         <button type="button" id="rdNext" title="다음 쪽 (→)">▶</button>
-        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="rdDraw"> 직접 그려 가리기</label>
+        <label class="rd-draw-toggle"><input type="checkbox" id="rdDraw"> 직접 그려 가리기</label>
         <span class="spacer"></span><span id="rdJump"></span>
       </div>
       <div class="rd-pv" id="rdPv"><img id="rdPvImg" alt=""><div class="layer" id="rdPvLayer"></div></div>

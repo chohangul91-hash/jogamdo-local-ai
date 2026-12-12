@@ -251,19 +251,24 @@ function renderProjects() {
   if ($('clearProject')) $('clearProject').hidden = !projectSel;
   const list = $('projectList');
   if (!list) return;
+  const refocus = listFocus(list);
   list.innerHTML = '';
   state.projects.forEach(p => {
     const folderName = (p.folder || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+    const on = p.id === projectSel;
     const row = document.createElement('div');
-    row.className = 'proj-item' + (p.id === projectSel ? ' active' : '');
+    row.className = 'proj-item' + (on ? ' active' : '');
+    row.dataset.id = p.id;
     row.title = p.folder ? `${p.name} (${p.folder})` : p.name;
     row.innerHTML =
-      `<div class="proj-item-text">` +
-        `<span class="proj-item-name">${esc(p.name)}</span>` +
-        (folderName ? `<span class="proj-item-folder">${esc(folderName)}</span>` : '') +
-      `</div>` +
-      `<button type="button" class="icon proj-edit" title="프로젝트 설정" aria-label="프로젝트 설정">` +
-        `<svg class="ico" viewBox="0 0 24 24" style="width:13px;height:13px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>` +
+      `<button type="button" class="proj-open" aria-pressed="${on}">` +
+        `<span class="proj-item-text">` +
+          `<span class="proj-item-name">${esc(p.name)}</span>` +
+          (folderName ? `<span class="proj-item-folder">${esc(folderName)}</span>` : '') +
+        `</span>` +
+      `</button>` +
+      `<button type="button" class="icon proj-edit" title="프로젝트 설정" aria-label="${esc(p.name)} 프로젝트 설정">` +
+        `<svg class="ico ico-13" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>` +
       `</button>`;
     row.onclick = () => {
       projectSel = (projectSel === p.id) ? '' : p.id;
@@ -272,6 +277,31 @@ function renderProjects() {
     };
     row.querySelector('.proj-edit').onclick = e => { e.stopPropagation(); openProjectDlg(p); };
     list.appendChild(row);
+  });
+  refocus('.proj-open', projectSel);
+}
+
+// 사이드바 목록(대화·프로젝트)은 누를 때마다 다시 그린다. 키보드로 쓰던 중이면 다시 그린 뒤에도
+// 같은 행(없으면 선택된 행, 그것도 없으면 첫 행)의 단추로 초점을 돌려준다.
+function listFocus(box) {
+  const a = document.activeElement;
+  if (!a || !box.contains(a)) return () => {};
+  const was = a.closest('[data-id]')?.dataset.id;
+  return (sel, activeId) => {
+    const rows = [...box.querySelectorAll('[data-id]')];
+    const row = rows.find(r => r.dataset.id === was) || rows.find(r => r.dataset.id === String(activeId)) || rows[0];
+    row?.querySelector(sel)?.focus();
+  };
+}
+// 위·아래 화살표로 목록의 행 사이를 옮겨 다닌다
+for (const [id, sel] of [['chats', '.chat-open'], ['projectList', '.proj-open']]) {
+  $(id)?.addEventListener('keydown', e => {
+    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.isComposing) return;
+    const items = [...$(id).querySelectorAll(sel)];
+    const i = items.findIndex(b => b.closest('[data-id]')?.contains(document.activeElement));
+    if (i < 0 || e.target.tagName === 'INPUT') return;
+    e.preventDefault();
+    items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
   });
 }
 
@@ -509,14 +539,14 @@ function activeTools() {
     type: 'function', function: { name, description: t.schema.description, parameters: t.schema.inputSchema }
   }));
 }
-const ICO_WRENCH = '<svg class="ico" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>';
-const ICO_SHIELD = '<svg class="ico" viewBox="0 0 24 24" style="width:13.5px;height:13.5px"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>';
-const ICO_BOOK = '<svg class="ico" viewBox="0 0 24 24" style="width:13.5px;height:13.5px"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>';
-const ICO_SUN = '<svg class="ico" viewBox="0 0 24 24" style="width:14.5px;height:14.5px"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.05" y2="7.05"/><line x1="16.95" y1="16.95" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.05" y2="16.95"/><line x1="16.95" y1="7.05" x2="19.07" y2="4.93"/></svg>';
-const ICO_MOON = '<svg class="ico" viewBox="0 0 24 24" style="width:14.5px;height:14.5px"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-const ICO_CHECK = '<svg class="ico" viewBox="0 0 24 24" style="width:12px;height:12px;stroke-width:2.4"><polyline points="20 6 9 17 4 12"/></svg>';
-const ICO_DOC = '<svg class="ico" viewBox="0 0 24 24" style="width:17px;height:17px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>';
-const ICO_CLIP = '<svg class="ico" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+const ICO_WRENCH = '<svg class="ico ico-13" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>';
+const ICO_SHIELD = '<svg class="ico ico-135" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>';
+const ICO_BOOK = '<svg class="ico ico-135" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>';
+const ICO_SUN = '<svg class="ico ico-145" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.05" y2="7.05"/><line x1="16.95" y1="16.95" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.05" y2="16.95"/><line x1="16.95" y1="7.05" x2="19.07" y2="4.93"/></svg>';
+const ICO_MOON = '<svg class="ico ico-145" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+const ICO_CHECK = '<svg class="ico ico-12 ico-bold" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+const ICO_DOC = '<svg class="ico ico-17" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>';
+const ICO_CLIP = '<svg class="ico ico-14" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
 
 function updateToolBadge() {
   if (!catalog) return;
@@ -532,6 +562,7 @@ $('chatSearch').addEventListener('input', e => { chatQuery = e.target.value.trim
 function renderList() {
   state.chats = state.chats.filter(c => c.messages.length || c.id === currentId);  // 눌러만 본 빈 대화는 다른 대화로 옮기면 사라진다
   const box = $('chats');
+  const refocus = listFocus(box);
   box.innerHTML = '';
   const list = chatsInView().filter(c => {
     if (!chatQuery) return true;
@@ -551,19 +582,23 @@ function renderList() {
   };
   list.forEach(c => {
     const el = document.createElement('div');
-    el.className = 'chat-item' + (c.id === currentId ? ' active' : '');
+    const on = c.id === currentId;
+    el.className = 'chat-item' + (on ? ' active' : '');
+    el.dataset.id = c.id;
     const [tagLabel, tagKind] = chatTagOf(c.task);
     const isLive = live?.chatId === c.id;
-    el.innerHTML = (isLive ? '<i class="chat-live-dot" title="작성 중"></i>' : '') +
-      `<em class="chat-tag" data-kind="${tagKind}" style="font-style:normal">${tagLabel}</em>` +
-      '<span class="chat-title"></span>' +
-      '<button type="button" class="icon" title="이름 바꾸기">✎</button>' +
-      '<button type="button" class="icon" title="삭제">✕</button>';
+    el.innerHTML = `<button type="button" class="chat-open"${on ? ' aria-current="true"' : ''}>` +
+        (isLive ? '<i class="chat-live-dot" title="작성 중"></i>' : '') +
+        `<em class="chat-tag" data-kind="${tagKind}">${tagLabel}</em>` +
+        '<span class="chat-title"></span>' +
+      '</button>' +
+      '<button type="button" class="icon" title="이름 바꾸기" aria-label="이름 바꾸기">✎</button>' +
+      '<button type="button" class="icon" title="삭제" aria-label="삭제">✕</button>';
     const title = el.querySelector('.chat-title');
     const [renameBtn, delBtn] = el.querySelectorAll('button.icon');
     title.textContent = c.title;
     title.title = c.title;
-    title.ondblclick = e => { e.stopPropagation(); rename(el, c); };
+    el.querySelector('.chat-open').ondblclick = e => { e.stopPropagation(); rename(el, c); };
     el.onclick = () => { if (currentId !== c.id) { currentId = c.id; renderList(); renderMsgs(); } };
     renameBtn.onclick = e => { e.stopPropagation(); rename(el, c); };
     delBtn.onclick = e => {
@@ -575,6 +610,7 @@ function renderList() {
     };
     box.appendChild(el);
   });
+  refocus('.chat-open', currentId);
 }
 
 function rename(el, c) {
@@ -684,6 +720,10 @@ function syncPrecheckGuideVisibility() {
   box.hidden = cur !== 'precheck';
   if (cur === 'precheck') updatePrecheckGuideUI();
 }
+// role="button"인 요소(사전조사 방향 설정 머리줄 등)도 Enter·Space로 누를 수 있게
+document.addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && !e.isComposing && e.target.matches?.('[role="button"]')) { e.preventDefault(); e.target.click(); }
+});
 if ($('pcToggle')) $('pcToggle').onclick = () => {
   const body = $('pcBody'), caret = $('pcCaret');
   if (!body) return;
@@ -875,15 +915,14 @@ function renderMsgs() {
       empty.appendChild(hero);
 
       const fqa = document.createElement('div');
-      fqa.className = 'featured-qa-card';
-      fqa.setAttribute('role', 'button'); fqa.tabIndex = 0;
+      fqa.className = 'featured-qa-card';  // 카드 어디를 눌러도 시작되고, 키보드로는 안의 단추들로 간다
       fqa.innerHTML =
         `<div class="fqa-top">` +
           `<div>` +
             `<div class="fqa-title">사건기록 질의</div>` +
             `<div class="fqa-desc">PDF·HWP·문답조서를 올려 두고 출처와 원문 기준으로 바로 확인합니다.</div>` +
           `</div>` +
-          `<span class="fqa-badge">질의 시작 →</span>` +
+          `<button type="button" class="fqa-badge">질의 시작 →</button>` +
         `</div>` +
         `<div class="fqa-chips">` +
           `<button type="button" class="fqa-chip" data-q="첨부한 기록 전체의 핵심 사실과 날짜별 타임라인을 정리해줘">타임라인 정리</button>` +
@@ -2870,7 +2909,7 @@ async function renderRegs() {
   r.regs.forEach(g => {
     const row = document.createElement('div');
     row.className = 'reg-row';
-    row.innerHTML = `<span style="flex:1"><b>${esc(g.name)}</b> <small>${g.date ? esc(g.date) + ' 시행 · ' : ''}조문 ${g.count}개 · ${esc(g.file || '')} · ${esc(g.added)} 등록</small></span>`;
+    row.innerHTML = `<span class="reg-name"><b>${esc(g.name)}</b> <small>${g.date ? esc(g.date) + ' 시행 · ' : ''}조문 ${g.count}개 · ${esc(g.file || '')} · ${esc(g.added)} 등록</small></span>`;
     const del = document.createElement('button');
     del.type = 'button'; del.className = 'icon'; del.textContent = '삭제';
     del.onclick = async () => { if (confirm(`「${g.name}」을(를) 삭제할까요?`)) { await api('/api/regs/delete', { method: 'POST', body: JSON.stringify({ id: g.id }) }); renderRegs(); } };
@@ -2924,12 +2963,12 @@ async function renderTemplates() {
   box.innerHTML = '';
   templates.forEach(t => {
     const row = document.createElement('div');
-    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);flex-wrap:wrap';
+    row.className = 'tpl-row';
     const info = document.createElement('div');
-    info.style.cssText = 'flex:1;min-width:180px';
-    info.innerHTML = `<div style="font-weight:700;font-size:13px">${esc(t.label)} ` +
-      (t.custom ? `<span style="font-size:11px;font-weight:600;color:var(--accent);margin-left:4px">● 기관 양식 적용 중</span>` : `<span style="font-size:11px;font-weight:500;color:var(--muted);margin-left:4px">기본 양식</span>`) +
-      `</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">` +
+    info.className = 'tpl-info';
+    info.innerHTML = `<div class="tpl-name">${esc(t.label)} ` +
+      (t.custom ? `<span class="tpl-state custom">● 기관 양식 적용 중</span>` : `<span class="tpl-state">기본 양식</span>`) +
+      `</div><div class="tpl-meta">` +
       (t.custom ? `${esc(t.filename)} · ${esc(t.updated_at)} · 본문 위치: ${esc(t.body_anchor_text || '문서 끝')}` : '기본 제공 서식으로 출력됩니다.') + `</div>`;
     row.appendChild(info);
 
@@ -3009,9 +3048,8 @@ function rebuildRfPreview() {
   list.innerHTML = '';
   rfDocs.forEach((d, idx) => {
     const chip = document.createElement('span');
-    chip.className = 'badge';
-    chip.style.cssText = 'border:1px solid var(--line);background:var(--panel);gap:6px';
-    chip.innerHTML = `<span>${idx + 1}. ${esc(d.name)}</span><small style="color:var(--muted)">${d.cleanChars.toLocaleString()}자${d.removedLines ? ` · 노이즈 ${d.removedLines}줄 정리` : ''}</small><button type="button" style="border:none;background:none;padding:0 2px;cursor:pointer;color:var(--muted)" title="제외">×</button>`;
+    chip.className = 'badge rf-chip';
+    chip.innerHTML = `<span>${idx + 1}. ${esc(d.name)}</span><small>${d.cleanChars.toLocaleString()}자${d.removedLines ? ` · 노이즈 ${d.removedLines}줄 정리` : ''}</small><button type="button" class="rf-chip-x" title="제외" aria-label="${esc(d.name)} 제외">×</button>`;
     chip.querySelector('button').onclick = () => { rfDocs.splice(idx, 1); rebuildRfPreview(); };
     list.appendChild(chip);
   });
@@ -3202,7 +3240,7 @@ function dmRenderCovers() {
       `<td><input type="checkbox" class="dm-on" ${it.on ? 'checked' : ''}></td>` +
       `<td><input type="text" class="dm-sm" data-k="caseNo" value="${esc(it.caseNo || '')}" title="${esc(it.file || '')}"></td>` +
       `<td><div class="dm-cat">` +
-        `<select data-k="receiptType" style="width:58px;min-width:58px"><option value="신고"${it.receiptType !== '직권' ? ' selected' : ''}>신고</option><option value="직권"${it.receiptType === '직권' ? ' selected' : ''}>직권</option></select>` +
+        `<select data-k="receiptType" class="dm-rtype"><option value="신고"${it.receiptType !== '직권' ? ' selected' : ''}>신고</option><option value="직권"${it.receiptType === '직권' ? ' selected' : ''}>직권</option></select>` +
         `<label><input type="checkbox" data-cat="비리"${cats.has('비리') ? ' checked' : ''}>비리</label>` +
         `<label><input type="checkbox" data-cat="인권"${cats.has('인권') ? ' checked' : ''}>인권</label>` +
       `</div></td>` +
@@ -3318,11 +3356,11 @@ function dmRenderRecs() {
     const pgText = dmCalcPageText(idx);
     const authRows = Math.min(3, Math.max(1, ((it.author || '').match(/\n/g) || []).length + 1));
     tr.innerHTML =
-      `<td style="text-align:center;font-weight:700">${idx + 1}</td>` +
+      `<td class="dm-no">${idx + 1}</td>` +
       `<td><input type="text" data-k="title" value="${esc(it.title || '')}" placeholder="기록명"></td>` +
       `<td><textarea class="dm-sm" rows="${authRows}" data-k="author" placeholder="예: 신고인 김가명">${esc(it.author || '')}</textarea></td>` +
       `<td><input type="text" data-k="date" value="${esc(it.date || '')}" placeholder="YYYY. M. D."></td>` +
-      `<td><input type="number" min="1" data-k="pages" value="${Math.max(1, parseInt(it.pages, 10) || 1)}" style="width:58px"></td>` +
+      `<td><input type="number" min="1" data-k="pages" class="dm-num" value="${Math.max(1, parseInt(it.pages, 10) || 1)}"></td>` +
       `<td><input type="text" data-k="manualPage" value="${esc(pgText)}" placeholder="자동"></td>` +
       `<td><div class="dm-row-ops">` +
         `<button type="button" class="icon dm-up" title="위로" ${idx === 0 ? 'disabled' : ''}>▲</button>` +
