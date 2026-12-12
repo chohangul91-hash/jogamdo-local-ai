@@ -788,7 +788,6 @@ function renderMsgs() {
       precheck: '사전조사 결과보고서 서식',
       reason: '결정 이유서 서식'
     };
-    const ICO_UPRIGHT = '<svg class="ico pipe-arrow" viewBox="0 0 24 24" style="width:13px;height:13px"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="8 7 17 7 17 16"/></svg>';
     if (tk) {
       // 특정 업무 선택 빈 화면: 에디토리얼 문서 시트
       const card = document.createElement('div');
