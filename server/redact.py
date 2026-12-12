@@ -101,7 +101,7 @@ def _llm(text):
         return {k: [str(x).strip() for x in d.get(k, []) if isinstance(x, str) and str(x).strip()]
                 for k in ('people', 'addresses', 'birthdates', 'others')}
     except Exception:
-        return {}
+        return None  # AI가 꺼졌거나 답이 깨짐: 이 묶음은 규칙으로만 찾은 것이라 화면에 알려야 한다
 
 
 def valid_name(n, strong=False):
@@ -196,8 +196,8 @@ def page_boxes(ocr, page, items):
     return out
 
 
-def detect(ocr, progress=lambda done, total: None):
-    """문자 인식 결과에서 개인정보 후보 {글자열: 종류}"""
+def detect(ocr, progress=lambda done, total: None, missed=None):
+    """문자 인식 결과에서 개인정보 후보 {글자열: 종류}. missed 목록을 주면 AI가 답하지 않은 묶음 번호를 담는다."""
     lines = [l['text'] for pg in ocr['pages'] for l in pg['lines']]
     found = {}
 
@@ -232,6 +232,10 @@ def detect(ocr, progress=lambda done, total: None):
     for k, c in enumerate(parts):
         progress(k, len(parts))
         got = _llm(c)
+        if got is None:
+            got = {}
+            if missed is not None:
+                missed.append(k)
         sq = re.sub(r'\s', '', c)
         for key, kind in (('people', '이름'), ('addresses', '주소'), ('birthdates', '생년월일'), ('others', '기타')):
             for v in got.get(key, []):
@@ -411,8 +415,9 @@ def _scan(jid):
                 j['done'], j['total'] = int(m.group(1)), int(m.group(2))
             else:
                 err.append(line.strip())
-        if p.wait() != 0:
-            raise RuntimeError(' '.join(err) or 'PDF를 읽지 못했습니다')
+        code = p.wait()
+        if code != 0:
+            raise RuntimeError(' '.join(err) or 'PDF를 읽지 못했습니다(종료 코드 %X)' % (code & 0xFFFFFFFF))
         ocr = load_ocr(jid)
         if not ''.join(l['text'] for pg in ocr['pages'] for l in pg['lines']).strip():
             raise RuntimeError('PDF에서 글자를 찾지 못했습니다')
@@ -420,7 +425,8 @@ def _scan(jid):
 
         def progress(done, total):
             j['done'], j['total'] = done, total
-        found = detect(ocr, progress)
+        missed = []
+        found = detect(ocr, progress, missed)
         # 실제로 문서에 나오는 것만, 몇 곳·몇 쪽인지 함께
         items = []
         for text, kind in found.items():
@@ -435,7 +441,8 @@ def _scan(jid):
                 items.append({'text': text, 'kind': kind, 'count': cnt, 'pages': sorted(pages)})
         order = ['이름', '주민등록번호', '생년월일', '전화번호', '이메일', '주소', '계좌번호', '기타']
         items.sort(key=lambda x: (order.index(x['kind']) if x['kind'] in order else 99, x['text']))
-        j.update(status='ready', items=items, pages=len(ocr['pages']), areas=visual_areas(ocr))
+        j.update(status='ready', items=items, pages=len(ocr['pages']), areas=visual_areas(ocr),
+                 ai={'missed': len(missed), 'total': j['total']})
         _save_meta(jid)
     except Exception as e:
         j.update(status='error', error=str(e))
@@ -446,12 +453,18 @@ _META_LOCK = threading.Lock()
 
 def _save_meta(jid):
     j = jobs[jid]
-    keep = {k: j.get(k) for k in ('status', 'name', 'items', 'pages', 'checked', 'files', 'areas', 'draft')}
+    keep = {k: j.get(k) for k in ('status', 'name', 'items', 'pages', 'checked', 'files', 'areas', 'draft', 'ai')}
     path = os.path.join(_job_dir(jid), 'meta.json')
     with _META_LOCK:  # 고를 때마다 저장하므로, 쓰다 꺼져도 목록이 깨지지 않게 임시 파일에 쓴 뒤 바꿔 넣는다
         with open(path + '.tmp', 'w', encoding='utf-8') as f:
             json.dump(keep, f, ensure_ascii=False)
         _replace_retry(path + '.tmp', path)
+
+
+def _read_meta(jid):
+    with _META_LOCK:  # 윈도우는 바꿔 넣는 순간에 열면 거절하므로 저장과 겹치지 않게 읽는다
+        with open(os.path.join(_job_dir(jid), 'meta.json'), encoding='utf-8-sig') as f:
+            return json.load(f)
 
 
 def clean_choice(items, areas):
@@ -476,8 +489,7 @@ def status(jid):
     j = jobs.get(jid)
     if not j:  # 서버가 다시 켜졌으면 작업 폴더에서 불러온다
         try:
-            with open(os.path.join(_job_dir(jid), 'meta.json'), encoding='utf-8-sig') as f:
-                j = jobs[jid] = json.load(f)
+            j = jobs[jid] = _read_meta(jid)
         except (OSError, ValueError):
             return {'status': 'error', 'error': '작업 자료가 없습니다(24시간이 지나 지워졌을 수 있어요). PDF를 다시 올려 주세요.'}
     return j
@@ -491,8 +503,7 @@ def history():
             if not _JID_RE.match(d):
                 continue
             try:
-                with open(os.path.join(JOBS, d, 'meta.json'), encoding='utf-8-sig') as f:
-                    m = json.load(f)
+                m = _read_meta(d)
             except (OSError, ValueError):
                 continue
             out.append({'id': d, 'name': m.get('name'), 'draft': bool(m.get('draft')), 'files': [f for f in m.get('files') or [] if os.path.isfile(f)],

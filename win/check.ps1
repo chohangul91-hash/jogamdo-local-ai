@@ -43,10 +43,12 @@ Step '윈도우 한국어 문자 인식(OCR)' {
     if (-not (Test-Path -LiteralPath $pdf)) { throw "시험용 스캔 PDF 없음: $pdf" }
     Remove-Item -Recurse -Force "$B\logs\check_job" -ErrorAction SilentlyContinue
     powershell -NoProfile -ExecutionPolicy Bypass -File "$B\server\winredact.ps1" scan $pdf "$B\logs\check_job" 200 2>&1 | Out-Null
+    $code = $LASTEXITCODE
     if (-not (Test-Path -LiteralPath "$B\logs\check_job\ocr.json")) { throw '문자 인식 결과(ocr.json)가 만들어지지 않음' }
     $j = Get-Content "$B\logs\check_job\ocr.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $n = ($j.pages[0].lines | Measure-Object).Count
     if ($n -lt 5) { throw "읽은 줄이 너무 적음($n)" }
+    if ($code -ne 0) { throw ("글자는 읽었지만 프로그램이 비정상 종료함(코드 {0:X}) - 이 상태면 PDF 개인정보 가리기가 되지 않음" -f $code) }
     "줄 $n 개, 첫 줄: " + $j.pages[0].lines[0].text
 }
 Step '폐쇄망 잠금(윈도우 방화벽)' { (& "$B\firewall.ps1" status | Out-String).Trim() }

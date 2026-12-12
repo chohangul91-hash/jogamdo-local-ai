@@ -3512,6 +3512,7 @@ async function rdHistory() {
   const box = $('rdHistory');
   let jobs = [];
   try { jobs = (await api('/api/redact/history')).jobs; } catch {}
+  if ($('rdDrop').hidden) return;  // 기다리는 사이 작업을 열었으면 목록을 다시 띄우지 않는다
   box.hidden = !jobs.length;
   box.innerHTML = '<h4>최근 작업 (24시간 동안 보관 후 자동 삭제)</h4>';
   jobs.forEach(j => {
@@ -3527,11 +3528,11 @@ async function rdHistory() {
       btn('폴더', () => api('/api/reveal', { method: 'POST', body: JSON.stringify({ path: last }) }).then(r => r.error && alert(r.error)));
     }
     btn('목록 다시 열기', () => rdOpen(j.id, j.name));
-    btn('🗑', async () => {
+    btn('지우기', async () => {
       if (!confirm(`"${j.name}" 작업 자료(쪽 이미지·인식 글자)를 지울까요? 저장한 PDF는 그대로 남아요.`)) return;
       await api('/api/redact/finish', { method: 'POST', body: JSON.stringify({ id: j.id }) });
       rdHistory();
-    }, 'icon', '작업 자료 지우기');
+    }, '', '작업 자료 지우기');
     box.appendChild(row);
   });
 }
@@ -3575,14 +3576,21 @@ function rdKept(error) {
   $('rdKept').textContent = error ? `고른 내용을 남기지 못했어요: ${error}` : "고른 내용은 24시간 동안 '최근 작업'에 남아요";
   $('rdKept').classList.toggle('err', Boolean(error));
 }
+let rdLeaving = false;  // 기다리는 동안 Esc 를 여러 번 눌러도 한 번만 묻는다
 async function rdLeave() {
-  const ok = await Promise.race([rdKeep(), new Promise(r => setTimeout(r, 3000, false))]);
-  if (!ok && !confirm('고른 내용을 남기지 못했어요. 지금 닫으면 저장하지 않은 선택과 상자가 사라져요. 그래도 닫을까요?')) return;
-  rdReset(); rddlg.close();
+  if (rdLeaving) return;
+  rdLeaving = true;
+  try {
+    const ok = await Promise.race([rdKeep(), new Promise(r => setTimeout(r, 3000, false))]);
+    if (!ok && !confirm('고른 내용을 남기지 못했어요. 지금 닫으면 저장하지 않은 선택과 상자가 사라져요. 그래도 닫을까요?')) return;
+    rdReset(); rddlg.close();
+  } finally { rdLeaving = false; }
 }
 $('rdClose').onclick = rdLeave;
-rddlg.addEventListener('cancel', e => { if (e.target === rddlg) { e.preventDefault(); rdLeave(); } });  // Esc. 파일 고르기를 취소할 때도 cancel 이 올라오므로 구분한다
-rddlg.addEventListener('close', () => { if (rd) { rdKeep(); rdReset(); } });
+// Esc 는 키에서 바로 받는다. 크롬·Edge 는 조작 없이 이어진 Esc 의 cancel 은 막지 못하게 해서, 묻기도 전에 창이 닫힐 수 있다.
+rddlg.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); rdLeave(); } });
+rddlg.addEventListener('cancel', e => { if (e.target === rddlg) { e.preventDefault(); rdLeave(); } });  // 파일 고르기를 취소할 때도 cancel 이 올라오므로 구분한다
+rddlg.addEventListener('close', () => { if (rd && !rddlg.open) { rdKeep(); rdReset(); } });  // 닫자마자 다시 연 창은 비우지 않는다
 $('rdPick').onclick = () => $('rdFile').click();
 $('rdFile').onchange = e => { if (e.target.files[0]) rdStart(e.target.files[0]); e.target.value = ''; };
 wireDrop($('rdDrop'), files => {
@@ -3613,6 +3621,9 @@ async function rdPoll() {
   }
   if (j.status === 'error') { alert(j.error); rdReset(); return; }
   rd.pages = j.pages;
+  const ai = j.ai || {};  // AI 가 꺼져 있거나 답이 깨진 묶음이 있으면 빠진 이름이 있을 수 있다고 알린다
+  $('rdAiMiss').hidden = !ai.missed;
+  $('rdAiMiss').textContent = (ai.missed < ai.total ? `기록 ${ai.total}묶음 중 ${ai.missed}묶음은 ` : '') + '로컬 AI가 답하지 않아 정해진 규칙으로만 찾았어요. 이름·주소가 빠졌을 수 있어요. AI 엔진을 켜고 PDF를 다시 올리거나, 빠진 것을 아래에 직접 추가하세요.';
   rd.areas = (j.areas || []).map(a => ({ ...a }));
   rd.page = rd.areas.find(a => a.kind !== '서명')?.page || 1;
   const checked = j.checked;  // 다시 연 작업이면 지난번 선택을 그대로

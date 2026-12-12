@@ -120,6 +120,13 @@ if missing:
     sys.stderr.write(f"  [실패] make_windows_bundle.sh에 누락된 서버 파일: {', '.join(missing)}\n")
     sys.exit(1)
 print("  OK: server/*.py 전체가 make_windows_bundle.sh에 포함됨")
+# 윈도우 문자 인식 뒤 PowerShell 이 종료하다 죽으면 PDF 가리기가 통째로 실패한다(2026-12 가상 PC 실측). 맥 CI 는 실행해 볼 수 없어 글자로 지킨다.
+ps = open(os.path.join(root, 'server', 'winredact.ps1'), encoding='utf-8-sig').read()
+chk = open(os.path.join(root, 'win', 'check.ps1'), encoding='utf-8-sig').read()
+if not ps.rstrip().endswith('[Environment]::Exit(0)') or '$code -ne 0' not in chk:
+    sys.stderr.write('  [실패] winredact.ps1 마지막의 [Environment]::Exit(0) 또는 check.ps1 의 종료 코드 확인이 없습니다\n')
+    sys.exit(1)
+print('  OK: winredact.ps1 정상 종료 처리와 설치 점검의 종료 코드 확인')
 PY
 
 echo "=== [5/8] 양식 보관함 등록·출력 왕복 스모크 테스트 ==="

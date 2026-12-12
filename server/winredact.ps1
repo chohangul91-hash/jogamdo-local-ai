@@ -240,6 +240,25 @@ function Get-Ocr {
     throw '윈도우 한국어 문자 인식(OCR)을 쓸 수 없습니다. 설정 > 시간 및 언어 > 언어에서 한국어 언어 팩(광학 문자 인식 포함)을 확인하세요.'
 }
 
+# 쪽을 $Dpi 로 그린다. 윈도우는 화면 배율(125%·200%)만큼 더 크게 그려 주므로, 실제로 나온 크기를 재어 맞춘다.
+# 맞추지 않으면 저장한 PDF 의 쪽이 A4 보다 커지고(200% 면 A2), 처리할 화소도 배율의 제곱으로 늘어난다.
+$script:RenderScale = 1.0
+function Render-Page($page) {
+    $w = $page.Size.Width * $Dpi / 96; $h = $page.Size.Height * $Dpi / 96   # Size 는 96dpi 기준
+    for ($try = 0; ; $try++) {
+        $opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+        $opt.DestinationWidth = [uint32][Math]::Max(1, $w / $script:RenderScale)
+        $opt.DestinationHeight = [uint32][Math]::Max(1, $h / $script:RenderScale)
+        $st = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+        AwaitAction ($page.RenderToStreamAsync($st, $opt))
+        $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($st)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $got = $dec.PixelWidth / $opt.DestinationWidth
+        if ($try -ge 1 -or [Math]::Abs($got - $script:RenderScale) -lt 0.02) { return $st }
+        $script:RenderScale = $got
+        $st.Dispose()
+    }
+}
+
 # 텍스트 추출 전용 경량 OCR(JPEG 저장·얼굴·도장 탐색 생략)
 function Ocr-Only-Page($stream, [string]$name, $ocr) {
     $sb = $null; $osb = $null; $tmp = $null
@@ -354,11 +373,7 @@ if ($Mode -eq 'scan') {
             $page = $doc.GetPage([uint32]$i)
             $st = $null
             try {
-                $opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-                $opt.DestinationWidth = [uint32]($page.Size.Width * $Dpi / 96)   # Size 는 96dpi 기준
-                $opt.DestinationHeight = [uint32]($page.Size.Height * $Dpi / 96)
-                $st = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-                AwaitAction ($page.RenderToStreamAsync($st, $opt))
+                $st = Render-Page $page
                 Process-Page $st ('p{0:D4}.jpg' -f ($i + 1)) $ocr $faceDet
             } finally {
                 if ($st) { $st.Dispose() }
@@ -385,11 +400,7 @@ if ($Mode -eq 'scan') {
             $page = $doc.GetPage([uint32]$i)
             $st = $null
             try {
-                $opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-                $opt.DestinationWidth = [uint32]($page.Size.Width * $Dpi / 96)
-                $opt.DestinationHeight = [uint32]($page.Size.Height * $Dpi / 96)
-                $st = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-                AwaitAction ($page.RenderToStreamAsync($st, $opt))
+                $st = Render-Page $page
                 Ocr-Only-Page $st ('p{0:D4}.jpg' -f ($i + 1)) $ocr
             } finally {
                 if ($st) { $st.Dispose() }
@@ -411,3 +422,7 @@ if ($Mode -eq 'scan') {
     [Console]::Error.WriteLine('사용: winredact.ps1 scan 원본 작업폴더 [dpi] | winredact.ps1 ocr 원본 출력.json [dpi] [maxPages] | winredact.ps1 burn 지시.json')
     exit 1
 }
+
+# 윈도우 문자 인식(WinRT)을 쓴 PowerShell 은 일을 다 마친 뒤 정리하다가 죽어 종료 코드가 0xC0000005 가 되는 PC가 있다(윈도우 11 ARM 에서 매번).
+# 결과 파일은 이미 다 썼으므로 PowerShell 의 정리 과정을 거치지 않고 바로 끝낸다. 중간 오류는 위에서 멈춰 여기까지 오지 않는다.
+[Environment]::Exit(0)

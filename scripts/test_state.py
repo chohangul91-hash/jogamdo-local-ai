@@ -7,6 +7,7 @@
   3. 큰 기록을 보내는 중 뒤따른 작은 저장이 먼저 끝나 낡은 기록이 새 기록을 덮는 문제, 다른 창의 저장을 덮는 문제(rev 409)
   4. 200MB 를 넘는 기록을 "형식 오류"로 안내하는 문제(413 과 전용 문구)
   5. 가리기 창을 닫으면 저장하지 않은 선택과 상자가 사라지는 문제(작업 폴더에 남기기)
+  6. AI 가 답하지 않아 규칙으로만 찾았는데도 알리지 않는 문제
 
 사용법: python3 -I scripts/test_state.py
 """
@@ -259,6 +260,18 @@ class Retention(StateBase):
         finally:
             redact.subprocess.run, redact.write_pdf = saved
         self.assertFalse(redact.history()[0]['draft'])
+
+    def test_redact_reports_chunks_without_ai(self):
+        ocr = {'pages': [{'lines': [{'text': '신고인 김가명 010-0000-0000', 'words': [], 'box': [0, 0, 1, .1]}]}]}
+        saved = redact._llm
+        try:
+            for answer, want in ((None, [0]), ({}, [])):  # 답이 없으면 알리고, 답이 왔는데 찾은 게 없으면 알리지 않는다
+                redact._llm = lambda text, answer=answer: answer
+                missed = []
+                self.assertIn('010-0000-0000', redact.detect(ocr, missed=missed))
+                self.assertEqual(missed, want)
+        finally:
+            redact._llm = saved
 
     def test_redact_draft_does_not_revive_deleted_job(self):
         jid, d, areas = self.redact_job()

@@ -1253,6 +1253,11 @@
   .rd-warn { color: var(--warn); font-size: 12.5px; font-weight: 500; }
   .rd-note { font-size: 13px; color: var(--muted); line-height: 1.58; }
   .rd-note b { color: var(--text); }
+  #rdSummary { margin-bottom: 8px; }
+  .rd-ai-miss {
+    margin-bottom: 10px; padding: 10px 13px; border-radius: 9px; background: var(--warn-bg);
+    border: 1px solid var(--warn-line); color: var(--warn); font-size: 13px; line-height: 1.58;
+  }
   .rd-note.dlg-status { color: var(--text-2); }
   .rd-note.dlg-status.err { color: var(--danger); }
   #redactDlg { width: min(980px, calc(100vw - 32px)); }
@@ -1776,6 +1781,7 @@
       <div class="rd-bar"><i id="rdBarFill"></i></div>
     </div>
     <div id="rdReview" hidden>
+      <div class="rd-ai-miss" id="rdAiMiss" role="alert" hidden></div>
       <div class="rd-note" id="rdSummary"></div>
       <div id="rdList"></div>
       <div class="folder-row rd-add-row">
