@@ -720,10 +720,6 @@ function syncPrecheckGuideVisibility() {
   box.hidden = cur !== 'precheck';
   if (cur === 'precheck') updatePrecheckGuideUI();
 }
-// role="button"인 요소(사전조사 방향 설정 머리줄 등)도 Enter·Space로 누를 수 있게
-document.addEventListener('keydown', e => {
-  if ((e.key === 'Enter' || e.key === ' ') && !e.isComposing && e.target.matches?.('[role="button"]')) { e.preventDefault(); e.target.click(); }
-});
 if ($('pcToggle')) $('pcToggle').onclick = () => {
   const body = $('pcBody'), caret = $('pcCaret');
   if (!body) return;
@@ -1041,7 +1037,7 @@ function addResumeRow(c) {
       note.type = 'text'; note.className = 'issue-confirm-note';
       note.placeholder = '핵심 판단 논거 한 줄(선택) — 예: 녹취·참고인 진술 일치, 우월적 지위 인정';
       note.value = prevItem?.note || '';
-      const syncNote = () => { note.style.display = sel.value.startsWith('main:') ? '' : 'none'; };
+      const syncNote = () => { note.hidden = !sel.value.startsWith('main:'); };
       sel.onchange = syncNote;
       syncNote();
       r.append(top, note);
@@ -1152,7 +1148,7 @@ function addResumeRow(c) {
     customInp.value = prev.dismissCustom || '';
     const syncPc = () => {
       clSel.disabled = ctSel.value !== 'dismiss';
-      customInp.style.display = (ctSel.value === 'dismiss' && clSel.value === 'custom') ? '' : 'none';
+      customInp.hidden = !(ctSel.value === 'dismiss' && clSel.value === 'custom');
     };
     ctSel.onchange = syncPc; clSel.onchange = syncPc; syncPc();
     r1.append(ctSel, clSel, customInp);
@@ -1262,8 +1258,7 @@ function addMessage(m) {
     return el;
   }
   if (m.role === 'tool') {
-    row.className = 'row';
-    row.style.paddingLeft = '46px';
+    row.className = 'row tool-row';
     row.appendChild(toolCard(m));
     $('msgs').appendChild(row);
     return row;
@@ -1668,8 +1663,6 @@ function makeRoleSelect(role, onChange) {
     const unk = document.createElement('option');
     unk.value = '모름'; unk.textContent = '모름(확인 필요)'; unk.selected = true;
     sel.appendChild(unk);
-    sel.style.borderColor = 'var(--danger)';
-    sel.style.color = 'var(--danger)';
   }
   sourceRolesList().forEach(v => {
     const opt = document.createElement('option');
@@ -1678,8 +1671,7 @@ function makeRoleSelect(role, onChange) {
     sel.appendChild(opt);
   });
   sel.onchange = () => {
-    sel.dataset.role = sel.value;
-    if (sel.value !== '모름') { sel.style.borderColor = ''; sel.style.color = ''; }
+    sel.dataset.role = sel.value;  // '모름'이면 빨갛게 보인다(.role-sel[data-role="모름"])
     onChange(sel.value);
   };
   return sel;
@@ -1860,7 +1852,8 @@ async function addFiles(files) {
 $('attach').onclick = () => $('fileInput').click();
 $('fileInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
 let dragDepth = 0;
-const dialogOpen = () => dlg.open || sdlg.open || $('redactDlg').open || $('dismissDlg').open || $('guideDlg').open;
+// 대화 상자가 열려 있으면 뒤 화면의 첨부로 들어가지 않게 한다
+const dialogOpen = () => Boolean(document.querySelector('dialog[open]'));
 document.addEventListener('dragenter', e => { if (e.dataTransfer.types.includes('Files') && !dialogOpen()) { dragDepth++; $('drop').classList.add('on'); } });
 document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop').classList.remove('on'); } });
 document.addEventListener('dragover', e => e.preventDefault());
@@ -1868,6 +1861,16 @@ document.addEventListener('drop', e => {
   e.preventDefault(); dragDepth = 0; $('drop').classList.remove('on');
   if (e.dataTransfer.files.length && !dialogOpen()) addFiles([...e.dataTransfer.files]);
 });
+// 대화 상자 속 끌어다 놓기 칸: 끌고 있는 동안 .on, 놓으면 파일 목록을 넘긴다(뒤 화면 첨부로 새지 않게 막는다)
+function wireDrop(el, fn) {
+  el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('on'); });
+  el.addEventListener('dragleave', () => el.classList.remove('on'));
+  el.addEventListener('drop', e => {
+    e.preventDefault(); e.stopPropagation(); el.classList.remove('on');
+    const files = [...e.dataTransfer.files];
+    if (files.length) fn(files);
+  });
+}
 
 /* ---------- 보내기 ---------- */
 // 모델에 한 번 요청하고, 답변을 bubble에 실시간으로 그린다. {content, tool_calls, meta} 반환
@@ -2939,7 +2942,7 @@ function showTplStatus(msg, isErr) {
   if (!msg) { el.hidden = true; return; }
   el.hidden = false;
   el.textContent = msg;
-  el.style.color = isErr ? 'var(--danger)' : 'var(--text-2)';
+  el.classList.toggle('err', Boolean(isErr));
 }
 
 function openTplEditor(item) {
@@ -3041,7 +3044,7 @@ function showRfStatus(msg, isErr) {
   const el = $('rfStatus');
   if (!msg) { el.hidden = true; return; }
   el.hidden = false; el.textContent = msg;
-  el.style.color = isErr ? 'var(--danger)' : 'var(--text-2)';
+  el.classList.toggle('err', Boolean(isErr));
 }
 function rebuildRfPreview() {
   const list = $('rfFileList');
@@ -3088,7 +3091,7 @@ async function addRefineFiles(fileList) {
 }
 $('openRefine').onclick = () => {
   const p = project(projectSel);
-  $('rfFolderWrap').style.display = p?.folder ? '' : 'none';
+  $('rfFolderWrap').hidden = !p?.folder;
   $('rfToFolder').checked = Boolean(p?.folder);
   $('rfSaved').hidden = true;
   rfdlg.showModal();
@@ -3097,9 +3100,7 @@ $('rfClose').onclick = () => rfdlg.close();
 $('rfClear').onclick = () => { rfDocs = []; $('rfPreview').value = ''; $('rfFileList').innerHTML = ''; $('rfOutName').value = ''; $('rfSaved').hidden = true; showRfStatus(''); };
 $('rfPick').onclick = () => { $('rfFiles').value = ''; $('rfFiles').click(); };
 $('rfFiles').onchange = e => addRefineFiles(e.target.files);
-$('rfDrop').ondragover = e => { e.preventDefault(); $('rfDrop').style.borderColor = 'var(--accent)'; };
-$('rfDrop').ondragleave = () => { $('rfDrop').style.borderColor = ''; };
-$('rfDrop').ondrop = e => { e.preventDefault(); $('rfDrop').style.borderColor = ''; addRefineFiles(e.dataTransfer?.files); };
+wireDrop($('rfDrop'), addRefineFiles);
 $('rfReplaceAll').onclick = () => {
   const find = $('rfFind').value;
   if (!find) return;
@@ -3216,16 +3217,6 @@ if ($('openDismiss')) $('openDismiss').onclick = () => {
   dmdlg.showModal();
 };
 
-function dmWireDrop(el, fn) {
-  el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('on'); });
-  el.addEventListener('dragleave', () => el.classList.remove('on'));
-  el.addEventListener('drop', e => {
-    e.preventDefault(); e.stopPropagation(); el.classList.remove('on');
-    const files = [...e.dataTransfer.files];
-    if (files.length) fn(files);
-  });
-}
-
 // --- 탭 1: 사건기록 표지 최대 50건 일괄 파싱·저장 ---
 function dmRenderCovers() {
   $('dmCoverWrap').hidden = !dmCovers.length;
@@ -3307,7 +3298,7 @@ async function dmAddCoverFiles(files) {
 }
 $('dmCoverPick').onclick = () => $('dmCoverFiles').click();
 $('dmCoverFiles').onchange = e => { if (e.target.files.length) dmAddCoverFiles([...e.target.files]); e.target.value = ''; };
-dmWireDrop($('dmCoverDrop'), dmAddCoverFiles);
+wireDrop($('dmCoverDrop'), dmAddCoverFiles);
 
 $('dmCoverSave').onclick = async () => {
   const chosen = dmCovers.filter(x => x.on);
@@ -3454,7 +3445,7 @@ async function dmAddRecFiles(files) {
 }
 $('dmRecFilesPick').onclick = () => $('dmRecFiles').click();
 $('dmRecFiles').onchange = e => { if (e.target.files.length) dmAddRecFiles([...e.target.files]); e.target.value = ''; };
-dmWireDrop($('dmRecFilesDrop'), dmAddRecFiles);
+wireDrop($('dmRecFilesDrop'), dmAddRecFiles);
 
 async function dmLoadMergedPdf(files) {
   const f = files.find(x => /\.pdf$/i.test(x.name));
@@ -3481,7 +3472,7 @@ async function dmLoadMergedPdf(files) {
 }
 $('dmRecPdfPick').onclick = () => $('dmRecPdf').click();
 $('dmRecPdf').onchange = e => { if (e.target.files[0]) dmLoadMergedPdf([e.target.files[0]]); e.target.value = ''; };
-dmWireDrop($('dmRecPdfDrop'), dmLoadMergedPdf);
+wireDrop($('dmRecPdfDrop'), dmLoadMergedPdf);
 
 $('dmRecSave').onclick = async () => {
   if (!dmRecs.length) return;
@@ -3559,11 +3550,8 @@ $('openRedact').onclick = () => {
 $('rdClose').onclick = () => { rdReset(); rddlg.close(); };  // 작업 자료는 24시간 보관(최근 작업에서 다시 열 수 있게)
 $('rdPick').onclick = () => $('rdFile').click();
 $('rdFile').onchange = e => { if (e.target.files[0]) rdStart(e.target.files[0]); e.target.value = ''; };
-$('rdDrop').addEventListener('dragover', e => { e.preventDefault(); $('rdDrop').classList.add('on'); });
-$('rdDrop').addEventListener('dragleave', () => $('rdDrop').classList.remove('on'));
-$('rdDrop').addEventListener('drop', e => {
-  e.preventDefault(); e.stopPropagation(); $('rdDrop').classList.remove('on');
-  const f = [...e.dataTransfer.files].find(f => /\.pdf$/i.test(f.name));
+wireDrop($('rdDrop'), files => {
+  const f = files.find(f => /\.pdf$/i.test(f.name));
   if (f) rdStart(f); else alert('PDF 파일만 올릴 수 있어요.');
 });
 

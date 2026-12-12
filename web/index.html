@@ -191,7 +191,7 @@
     border-radius: 10px; box-shadow: none;
   }
   button.primary:hover:not(:disabled) { background: var(--cta-hover); }
-  button:not(.primary, .icon, .pipe-card, .aux-card, .nav-row, .badge, .brand-home, .fqa-chip, .fqa-badge, .chat-open, .proj-open, .rf-chip-x):hover:not(:disabled) {
+  button:not(.primary, .icon, .pipe-card, .aux-card, .nav-row, .badge, .brand-home, .fqa-chip, .fqa-badge, .chat-open, .proj-open, .rf-chip-x, .precheck-guide-head):hover:not(:disabled) {
     border-color: var(--line-strong); background: var(--bg-elevated);
   }
   button.danger { color: var(--danger); }
@@ -217,13 +217,13 @@
   body.sidebar-collapsed .wrap,
   body.sidebar-collapsed .composer,
   body.sidebar-collapsed #pending,
+  body.sidebar-collapsed .precheck-guide,
   body.sidebar-collapsed .hint {
     max-width: 1020px;
   }
   button.badge:hover { background: var(--bg-elevated); color: var(--text); }
   [hidden] { display: none !important; }
-  button:focus-visible, [role="button"]:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  body.sidebar-collapsed #pending.pending-tray { max-width: 1060px; }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
   @keyframes msgIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes dlgIn { from { opacity: 0; transform: scale(.985) translateY(4px); } to { opacity: 1; transform: scale(1) translateY(0); } }
@@ -699,6 +699,7 @@
   }
   .row { display: flex; gap: 12px; align-items: flex-start; animation: msgIn .18s ease-out; }
   .row.user { justify-content: flex-end; }
+  .row.tool-row { padding-left: 46px; }
   .col { min-width: 0; max-width: calc(100% - 44px); display: flex; flex-direction: column; gap: 5px; flex: 1; }
   .name { font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 2px; }
   .msg { padding: 16px 20px; border-radius: 14px; overflow-wrap: anywhere; font-size: 15px; }
@@ -851,6 +852,7 @@
     font: inherit; font-size: 11px; font-weight: 600; color: inherit; background: var(--panel);
     border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; cursor: pointer;
   }
+  .role-sel[data-role="모름"] { color: var(--danger); border-color: var(--danger); }
 
   /* ---------- 결과물: 쟁점 확정, 사전조사 결론, 원문 대조, 저장 카드 ---------- */
   mark.unver {
@@ -944,13 +946,16 @@
   }
   .issue-confirm-actions button.primary { padding: 7px 14px; font-size: 12.8px; }
   .precheck-guide {
-    margin-bottom: 8px; border-radius: 10px; background: var(--bg-elevated);
+    max-width: 920px; margin: 0 auto 8px; transition: max-width .2s ease; border-radius: 10px; background: var(--bg-elevated);
     border: 1px solid var(--line); font-size: 12.4px; color: var(--text); overflow: hidden;
   }
   .precheck-guide-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 11px;
-    cursor: pointer; user-select: none;
+    width: 100%; border: 0; border-radius: 0; background: none; color: inherit; letter-spacing: inherit;
+    text-align: inherit; cursor: pointer; user-select: none;
   }
+  .precheck-guide .precheck-guide-head:active { transform: none; }
+  .precheck-guide-head:focus-visible { outline-offset: -2px; border-radius: 10px; }  /* 바깥 상자가 넘친 부분을 잘라서 안쪽에 그린다 */
   .precheck-guide-head:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
   .pc-caret { font-size: 11px; color: var(--muted); }
   .pc-label { font-weight: 600; color: var(--muted); }
@@ -1248,6 +1253,8 @@
   .rd-warn { color: var(--warn); font-size: 12.5px; font-weight: 500; }
   .rd-note { font-size: 13px; color: var(--muted); line-height: 1.58; }
   .rd-note b { color: var(--text); }
+  .rd-note.dlg-status { color: var(--text-2); }
+  .rd-note.dlg-status.err { color: var(--danger); }
   #redactDlg { width: min(980px, calc(100vw - 32px)); }
   .rd-pv-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; font-size: 13px; }
   #rdReview .rd-add-row { margin-top: 8px; }
@@ -1494,10 +1501,10 @@
 
   <form id="form">
     <div id="precheckGuide" class="precheck-guide" hidden>
-      <div class="precheck-guide-head" id="pcToggle" role="button" tabindex="0" aria-expanded="false">
+      <button type="button" class="precheck-guide-head" id="pcToggle" aria-expanded="false" aria-controls="pcBody">
         <span class="precheck-guide-title">🧭 사전조사 결론 방향 설정 (선택) <span class="precheck-guide-sum" id="pcSummary">자동 판별(기본)</span></span>
-        <span id="pcCaret" class="pc-caret">펼치기 ▾</span>
-      </div>
+        <span id="pcCaret" class="pc-caret" aria-hidden="true">펼치기 ▾</span>
+      </button>
       <div class="precheck-guide-body" id="pcBody" hidden>
         <div class="precheck-guide-row">
           <label for="pcCloseType" class="pc-label">종결 구분</label>
@@ -1619,7 +1626,7 @@
         <button type="button" class="primary" id="tplEditSave">인식 설정 저장</button>
       </div>
     </div>
-    <div id="tplStatus" class="rd-note" hidden></div>
+    <div id="tplStatus" class="rd-note dlg-status" hidden></div>
     <div class="dlg-actions"><span class="spacer"></span><button type="button" id="tplClose">닫기</button></div>
   </form>
 </dialog>
@@ -1633,7 +1640,7 @@
       <input type="file" id="rfFiles" multiple hidden accept=".pdf,.hwp,.hwpx,.docx,.xlsx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.heic">
     </div>
     <div id="rfFileList" class="field flush"></div>
-    <div id="rfStatus" class="rd-note" hidden></div>
+    <div id="rfStatus" class="rd-note dlg-status" hidden></div>
     <div class="folder-row rf-replace-row">
       <input type="text" id="rfFind" placeholder="오탈자 일괄 찾기 (예: 홍길둥)" class="grow">
       <input type="text" id="rfRepl" placeholder="바꿀 글자 (예: 홍길동)" class="grow">
