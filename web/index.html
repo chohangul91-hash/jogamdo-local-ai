@@ -260,7 +260,7 @@
     background: transparent; opacity: .8;
   }
   #chatSearch {
-    width: 100%; padding: 6px 34px 6px 28px; border-radius: 8px; border: 1px solid transparent;
+    width: 100%; padding: 6px 52px 6px 28px; border-radius: 8px; border: 1px solid transparent;
     background: var(--panel); border-color: var(--line); font-size: 13px;
   }
   #chatSearch:focus { background: var(--panel); box-shadow: none; border-color: var(--line-strong); }
@@ -314,12 +314,12 @@
     border-top: 1px solid var(--line);
   }
   #status {
-    flex: 1; font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
-    white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 12px;
+    flex: 1; min-width: 0; font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-size: 12px;
   }
   #status::before {
-    content: ''; width: 6.5px; height: 6.5px; border-radius: 50%; flex: none;
-    background: var(--muted-2);
+    content: ''; display: inline-block; vertical-align: 1px; margin-right: 6px;
+    width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--muted-2);
   }
   #status.ok::before { background: #189E59; }
   #status.err { color: var(--danger); }
@@ -1340,7 +1340,7 @@
     <div class="search-wrap">
       <svg class="ico search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
       <input type="text" id="chatSearch" placeholder="검색…" autocomplete="off">
-      <kbd class="kbd">⌘K</kbd>
+      <kbd class="kbd" id="searchKbd">Ctrl K</kbd>
     </div>
   </div>
 

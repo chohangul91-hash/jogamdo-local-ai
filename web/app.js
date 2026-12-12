@@ -130,9 +130,13 @@ const taskOf = c => c?.task ? taskById(c.task) : null;
 let taskSel = '';  // 새 대화에 적용할 업무
 const fixedQA = id => FIXED_QA[id] ? { ...FIXED_QA[id], ...(state.settings.fixedQA?.[id] || {}) } : null;
 
+// 검색 단축키 표기: 기본은 윈도우(Ctrl K), 맥이면 ⌘K
+if (/Mac/i.test(navigator.userAgentData?.platform || navigator.platform || '')) $('searchKbd').textContent = '⌘K';
+
 function setStatus(text, err) {
   const clean = String(text || '').replace(/^●\s*/, '');
   $('status').textContent = clean;
+  $('status').title = clean;
   $('status').className = err ? 'err' : (clean.includes('연결됨') ? 'ok' : '');
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
