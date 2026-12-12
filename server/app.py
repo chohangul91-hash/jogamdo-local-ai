@@ -1648,6 +1648,7 @@ def restart_ollama():
         env.setdefault('OLLAMA_MODELS', models_dir)
     for k, v in OLLAMA_ENV.items():
         env.setdefault(k, v)  # 켜기 스크립트가 정한 값이 있으면 그대로 쓴다
+    env['OLLAMA_NO_CLOUD'] = '1'  # 켜질 때 스스로 ollama.com 에 접속하는 것은 언제나 끈다
     os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
     log_path = os.path.join(BASE, 'logs', 'ollama.log')
     flags = 0x08000000 if WIN else 0  # 윈도우: 검은 창을 띄우지 않는다

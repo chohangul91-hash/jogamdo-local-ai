@@ -127,6 +127,12 @@ if not ps.rstrip().endswith('[Environment]::Exit(0)') or '$code -ne 0' not in ch
     sys.stderr.write('  [실패] winredact.ps1 마지막의 [Environment]::Exit(0) 또는 check.ps1 의 종료 코드 확인이 없습니다\n')
     sys.exit(1)
 print('  OK: winredact.ps1 정상 종료 처리와 설치 점검의 종료 코드 확인')
+# Ollama 는 켜질 때 스스로 ollama.com 에 접속한다(2026-12 실측). 켜는 세 곳 모두에서 꺼 두어야 한다.
+for rel, line in (('launch.sh', 'export OLLAMA_NO_CLOUD=1'), ('win/start.ps1', "$env:OLLAMA_NO_CLOUD = '1'"), ('server/app.py', "env['OLLAMA_NO_CLOUD'] = '1'")):
+    if not any(l.strip().startswith(line) for l in open(os.path.join(root, rel), encoding='utf-8-sig')):
+        sys.stderr.write('  [실패] %s 에 %s 가 없습니다(Ollama 가 켜질 때 바깥에 접속함)\n' % (rel, line))
+        sys.exit(1)
+print('  OK: Ollama 를 켜는 세 곳 모두 OLLAMA_NO_CLOUD=1')
 PY
 
 echo "=== [5/8] 양식 보관함 등록·출력 왕복 스모크 테스트 ==="

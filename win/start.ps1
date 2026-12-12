@@ -40,6 +40,7 @@ $env:OLLAMA_FLASH_ATTENTION = '1'
 $env:OLLAMA_KV_CACHE_TYPE = 'q8_0'     # KV 캐시 메모리 약 절반 절약(16GB PC 스왑 방지, 품질 저하 거의 없음)
 $env:OLLAMA_NUM_PARALLEL = '1'
 $env:OLLAMA_MAX_LOADED_MODELS = '1'
+$env:OLLAMA_NO_CLOUD = '1'             # 켜질 때 스스로 ollama.com 에 접속하는 것을 끈다(모델 받기는 그대로 된다)
 $env:NO_PROXY = '127.0.0.1,localhost'
 if (-not $env:LOCAL_AI_ENGINE) { $env:LOCAL_AI_ENGINE = 'ollama' }
 

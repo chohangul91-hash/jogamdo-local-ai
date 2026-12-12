@@ -14,6 +14,8 @@ done
 export LOCAL_AI_PORT="${LOCAL_AI_PORT:-11450}"
 export OLLAMA_CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-40960}"
 export LOCAL_AI_ENGINE="${LOCAL_AI_ENGINE:-ollama}"
+# Ollama 는 켜질 때 스스로 ollama.com 에 접속한다(추천 모델·클라우드 목록). 바깥 통신을 하지 않도록 끈다. 모델 받기(pull)는 그대로 된다.
+export OLLAMA_NO_CLOUD=1
 
 OLLAMA_BIN="${LOCAL_AI_OLLAMA_BIN:-}"
 if [ -z "$OLLAMA_BIN" ] || [ ! -x "$OLLAMA_BIN" ]; then
