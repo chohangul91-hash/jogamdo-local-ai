@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -869,26 +870,97 @@ def _inside(root, path):
     return path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+OUTPUT_DIRS = ('로컬AI_출력', '정제_사건기록')  # 연결 폴더 안에 조감도가 만드는 폴더
+
+
 def _purge_file_roots():
-    """지울 수 있는 내보내기 위치: hwpx.OUTPUTS 와 믿는 폴더(allowed_folder)의 로컬AI_출력."""
+    """지울 수 있는 위치: hwpx.OUTPUTS 와 믿는 폴더(allowed_folder) 안에 조감도가 만드는 폴더."""
     outputs = os.path.realpath(hwpx.OUTPUTS)
     roots = [outputs]
     for r in sorted(picked_folders | _read_folders()):
         real = allowed_folder(r)
         if real:
-            roots.append(os.path.realpath(os.path.join(real, '로컬AI_출력')))
+            roots += [os.path.realpath(os.path.join(real, d)) for d in OUTPUT_DIRS]
     return outputs, roots
+
+
+_OUT_LOCK = threading.Lock()
+
+
+def _out_log():
+    return os.path.join(os.path.dirname(STATE), 'outputs.json')
+
+
+def _read_out_log():
+    try:
+        with open(_out_log(), encoding='utf-8') as f:
+            return [r for r in json.load(f) if isinstance(r, dict) and isinstance(r.get('path'), str)]
+    except (OSError, ValueError, TypeError):
+        return []  # 없거나 깨졌으면 새로 시작한다. 적히지 않은 파일은 종결 때 '남은 파일'로 알린다
+
+
+def _write_out_log(rows):
+    fd, tmp = tempfile.mkstemp(prefix='outputs.json.tmp-', dir=os.path.dirname(STATE))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(rows, f, ensure_ascii=False, indent=1)
+        _replace_state_file(tmp, _out_log())
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def note_outputs(files, owner):
+    """만든 파일을 어느 사건(프로젝트·대화) 것인지와 함께 적어 둔다. 대화에는 마지막에 저장한 파일만 남아서, 이것이 없으면 종결 때 앞서 만든 파일을 놓친다."""
+    owner = owner if isinstance(owner, dict) else {}
+    row = {k: owner[k] for k in ('project', 'chat') if isinstance(owner.get(k), str) and owner[k]}
+    try:
+        with _OUT_LOCK:
+            _write_out_log(_read_out_log() + [dict(row, path=os.path.realpath(f)) for f in files])
+    except OSError as e:  # 파일은 이미 만들었다. 적지 못해도 종결 때 '남은 파일'로 나온다
+        print('만든 파일 목록을 적지 못했습니다:', e, flush=True)
+
+
+def _same(path):
+    return unicodedata.normalize('NFC', os.path.realpath(path))
+
+
+def case_outputs(state, chat_ids, project, files, folder):
+    """사건 종결 때 (지울 파일, 어느 사건 것인지 몰라 남기는 파일). files: 대화에 적힌 파일. 남아 있는 다른 사건의 파일은 어느 쪽에도 넣지 않는다."""
+    chats = [c for c in state.get('chats', []) if isinstance(c, dict) and c.get('id') not in chat_ids and not (project and c.get('projectId') == project)]
+    live_chats = {c.get('id') for c in chats}
+    live_projects = {p.get('id') for p in state.get('projects', []) if isinstance(p, dict)} - {project}
+    others = {_same(f) for c in chats for m in c.get('messages') or [] if isinstance(m, dict) for f in m.get('files') or [] if isinstance(f, str)}
+    mine = {}
+    for r in _read_out_log():
+        if r.get('chat') in live_chats:
+            others.add(_same(r['path']))
+        elif r.get('chat') in chat_ids or (project and r.get('project') == project):
+            mine[_same(r['path'])] = r['path']
+        elif r.get('project') in live_projects:
+            others.add(_same(r['path']))
+    for f in files:
+        if isinstance(f, str) and f and _same(f) not in others:
+            mine.setdefault(_same(f), f)
+    folder = allowed_folder(folder) if folder else None
+    left = []
+    for root in [hwpx.OUTPUTS] + [os.path.join(folder, d) for d in OUTPUT_DIRS if folder]:
+        for d, dirs, names in os.walk(root):
+            dirs.sort()
+            left += [os.path.join(d, n) for n in sorted(names) if not n.startswith('.') and n.lower() not in ('thumbs.db', 'desktop.ini')
+                     and _same(os.path.join(d, n)) not in mine and _same(os.path.join(d, n)) not in others]
+    return list(mine.values()), left
 
 
 def _purge_exports(files):
     outputs, roots = _purge_file_roots()
+    made = {_same(r['path']) for r in _read_out_log()}
     deleted, skipped = 0, []
     for f in files:
         if not isinstance(f, str) or not f:
             continue
-        name = os.path.basename(f)
-        if not f.lower().endswith('.hwpx'):
-            skipped.append({'path': f, 'reason': '.hwpx 파일이 아니라 지우지 않았어요'})
+        if not f.lower().endswith('.hwpx') and _same(f) not in made:
+            skipped.append({'path': f, 'reason': '조감도가 만들었다는 기록이 없어 지우지 않았어요'})
             continue
         if os.path.islink(f):
             skipped.append({'path': f, 'reason': '바로가기(링크)라 지우지 않았어요'})
@@ -898,7 +970,7 @@ def _purge_exports(files):
             skipped.append({'path': f, 'reason': '조감도가 만든 출력 폴더 밖이라 지우지 않았어요'})
             continue
         if not os.path.isfile(real):
-            skipped.append({'path': f, 'reason': '이미 없거나 파일이 아니에요'})
+            skipped.append({'path': f, 'reason': '그 자리에 없어요. 이름을 바꾸거나 옮겼다면 직접 지워 주세요'})
             continue
         try:
             os.unlink(real)  # SSD 에서는 덮어쓰기 삭제가 믿을 수 없어 일반 삭제 + OS 디스크 암호화를 정책으로 한다
@@ -916,21 +988,27 @@ def _purge_exports(files):
     return deleted, skipped
 
 
-def purge_case(chat_ids, files):
-    """사건 종결: 이미 state.json 에서 지운 대화를 백업·깨진 사본에서도 지우고 내보낸 hwpx·가리기 작업 폴더를 지운다.
+def purge_plan(chat_ids, files, project='', folder=''):
+    """사건 종결 전에 보여 줄 것: 지울 파일과, 어느 사건 것인지 몰라 남길 파일"""
+    mine, left = case_outputs(load_state(), set(chat_ids), project, files, folder)
+    return {'targets': [f for f in mine if os.path.isfile(f)], 'left': left}
+
+
+def purge_case(chat_ids, files, project='', folder=''):
+    """사건 종결: 이미 state.json 에서 지운 대화·프로젝트를 백업·깨진 사본에서도 지우고, 이 사건에서 만든 파일과 가리기 작업 폴더를 지운다.
     일반 삭제만 쓴다(SSD 덮어쓰기 삭제는 믿을 수 없어 삭제 + OS 디스크 암호화가 정책)."""
-    ids = {i for i in chat_ids if isinstance(i, str) and i}  # 대화 없는 사건이면 내보낸 파일·가리기 작업 폴더만 지운다
-    folder = os.path.dirname(STATE)
+    ids = {i for i in chat_ids if isinstance(i, str) and i}
+    gone = ids | ({project} if project else set())  # 대화 없는 사건이면 프로젝트 정보와 만든 파일만 지운다
     backups = corrupt = 0
     with STATE_LOCK:
         try:
             current, _ = _load_state_locked()
         except OSError as e:
             raise StateError(STATE_ERROR) from e
-        alive = ids & {c.get('id') for c in current.get('chats', []) if isinstance(c, dict)}
+        alive = gone & {x.get('id') for k in ('chats', 'projects') for x in current.get(k, []) if isinstance(x, dict)}
         if alive:
-            raise ValueError('아직 기록에 남은 대화가 있어요. 화면에서 지운 뒤 저장이 끝나면 다시 시도해 주세요.')
-        for b in (_backup_paths() if ids else []):
+            raise ValueError('아직 기록에 남은 대화나 프로젝트가 있어요. 화면에서 지운 뒤 저장이 끝나면 다시 시도해 주세요.')
+        for b in (_backup_paths() if gone else []):
             if not os.path.exists(b):
                 continue
             try:
@@ -944,11 +1022,13 @@ def purge_case(chat_ids, files):
                 except OSError:
                     pass
                 continue
-            kept = [c for c in st['chats'] if not (isinstance(c, dict) and c.get('id') in ids)]
-            if len(kept) == len(st['chats']):
+            # 종결 직전에 따로 지운 대화와 프로젝트 정보(사건명·진술인 이름)도 백업에는 남아 있다
+            kept = [c for c in st['chats'] if not (isinstance(c, dict) and (c.get('id') in ids or (project and c.get('projectId') == project)))]
+            cases = [p for p in st.get('projects', []) if not (isinstance(p, dict) and p.get('id') in gone)]
+            if len(kept) == len(st['chats']) and len(cases) == len(st.get('projects', [])):
                 continue
-            st['chats'] = kept
-            fd, tmp = tempfile.mkstemp(prefix='state.json.tmp-', suffix='.tmp', dir=folder)
+            st['chats'], st['projects'] = kept, cases
+            fd, tmp = tempfile.mkstemp(prefix='state.json.tmp-', suffix='.tmp', dir=os.path.dirname(STATE))
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8') as f:
                     json.dump(st, f, ensure_ascii=False)
@@ -962,18 +1042,27 @@ def purge_case(chat_ids, files):
                         os.unlink(tmp)
                     except OSError:
                         pass
-        for _, _, path in (_corrupt_copies() if ids else []):
+        for _, _, path in (_corrupt_copies() if gone else []):
             try:
                 with open(path, encoding='utf-8', errors='replace') as f:
                     text = f.read()
-                if any(i in text for i in ids):
+                if any(i in text for i in gone):
                     os.unlink(path)
                     corrupt += 1
             except OSError:
                 pass
-    deleted, skipped = _purge_exports(files)
+    mine, left = case_outputs(current, ids, project, files, folder)
+    deleted, skipped = _purge_exports(mine)
+    try:
+        with _OUT_LOCK:  # 장부의 파일 이름에도 사람 이름이 들어갈 수 있어, 지운 사건의 줄은 남기지 않는다
+            rows, done = _read_out_log(), {_same(f) for f in mine if not os.path.lexists(f)}
+            if any(_same(r['path']) in done for r in rows):
+                _write_out_log([r for r in rows if _same(r['path']) not in done])
+    except OSError as e:
+        skipped.append({'path': _out_log(), 'reason': '만든 파일 목록을 고치지 못했어요: %s' % e})
+    _forget_folder(folder, current)
     return {'ok': True, 'chats': len(ids), 'backups': backups, 'corrupt': corrupt, 'files': deleted,
-            'skipped': skipped, 'redact': redact.purge_all()}
+            'skipped': skipped, 'left': left, 'redact': redact.purge_all()}
 
 
 def _read_folders():
@@ -1013,6 +1102,18 @@ def _remember_folder(folder):
         if real not in known:
             _write_folders(known | {real})
     return real
+
+
+def _forget_folder(folder, state):
+    """종결한 사건의 폴더를 허용 목록에서 뺀다(폴더 이름에도 사건명이 들어간다). 다른 프로젝트가 같은 폴더를 쓰면 둔다."""
+    real = os.path.realpath(folder) if folder else ''
+    if not real or real in {os.path.realpath(p['folder']) for p in state.get('projects', []) if isinstance(p, dict) and p.get('folder')}:
+        return
+    picked_folders.discard(real)
+    with _FOLDERS_LOCK:
+        known = _read_folders()
+        if real in known:
+            _write_folders(known - {real})
 
 
 def allowed_folder(folder):
@@ -1362,6 +1463,7 @@ class Handler(SimpleHTTPRequestHandler):
                     n += 1
                 with open(out_p, 'w', encoding='utf-8') as f:
                     f.write(content + '\n')
+                note_outputs([out_p], req.get('owner'))
                 return self._json({'file': out_p})
             if url.path == '/api/regs/delete':
                 regs.delete(req.get('id', ''))
@@ -1401,6 +1503,7 @@ class Handler(SimpleHTTPRequestHandler):
             if url.path == '/api/export':
                 try:
                     files = export_docs(req)
+                    note_outputs(files, req.get('owner'))
                     empty = hwpx.missing_slots(req.get('kind'), req.get('slots') or {})
                     return self._json({'files': files, 'warnings': ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else []})
                 except (hwpx.FillError, KeyError, ValueError) as e:
@@ -1422,6 +1525,7 @@ class Handler(SimpleHTTPRequestHandler):
                         p = os.path.join(base, '%s_사건기록(표지)(%d).hwpx' % (stem, n))
                         n += 1
                     files.append(hwpx.fill_case_cover(it, p))
+                note_outputs(files, req.get('owner') if len(files) == 1 else None)  # 여러 건이면 다른 사건 표지가 섞여 있어 한 사건 것으로 적지 않는다
                 return self._json({'files': files, 'dir': base})
             if url.path == '/api/dismiss/ai-records':  # 로컬 AI(Ollama)로 조사기록목록 항목·작성자·작성일·경계 분석
                 mode = (req.get('mode') or '').strip()
@@ -1443,17 +1547,28 @@ class Handler(SimpleHTTPRequestHandler):
                 while os.path.exists(p):
                     p = os.path.join(base, '%s(%d).hwpx' % (stem, n))
                     n += 1
-                return self._json({'files': [hwpx.fill_record_list(rows, meta, p)], 'dir': base})
+                files = [hwpx.fill_record_list(rows, meta, p)]
+                note_outputs(files, req.get('owner'))
+                return self._json({'files': files, 'dir': base})
             if url.path == '/api/redact/apply':
                 job = redact.status(req.get('id', ''))
                 if job.get('status') != 'ready':
                     return self._json({'error': job.get('error') or '아직 준비되지 않았습니다'})
                 folder = allowed_folder(req.get('folder')) if req.get('folder') else None
                 base = os.path.join(folder, '로컬AI_출력') if folder else os.path.join(hwpx.OUTPUTS, '개인정보_가림')
-                stem = hwpx.safe_name(os.path.splitext(job['name'])[0])
-                out = os.path.join(base, '%s_가림_%s.pdf' % (stem, time.strftime('%m%d_%H%M%S')))
                 items, areas = redact.clean_choice(req.get('items'), req.get('areas'))
-                return self._json(redact.apply(req['id'], items, out, areas))
+                # 원래 파일 이름에는 사람 이름·번호가 들어 있는 일이 많아 쓰지 않는다. 사용자가 적은 이름도 가린 항목이 있으면 되묻는다
+                name = re.sub(r'\.pdf$', '', str(req.get('name') or '').strip(), flags=re.I)
+                leak = redact.name_leak(name, items)
+                if leak:
+                    return self._json({'error': '파일 이름에 가려야 할 "%s"이(가) 들어 있어요. 다른 이름을 적어 주세요.' % leak})
+                stem = hwpx.safe_name(name or '가림본_' + time.strftime('%m%d_%H%M%S'))
+                out, n = os.path.join(base, stem + '.pdf'), 2
+                while os.path.exists(out):
+                    out, n = os.path.join(base, '%s(%d).pdf' % (stem, n)), n + 1
+                done = redact.apply(req['id'], items, out, areas)
+                note_outputs([out], req.get('owner'))
+                return self._json(done)
             if url.path == '/api/redact/draft':  # 고르는 중인 항목·상자를 남긴다(PDF는 만들지 않는다)
                 try:
                     redact.draft(req.get('id', ''), req.get('items'), req.get('areas'))
@@ -1465,12 +1580,13 @@ class Handler(SimpleHTTPRequestHandler):
             if url.path == '/api/redact/finish':
                 redact.finish(req.get('id', ''))
                 return self._json({'ok': True})
-            if url.path == '/api/purge-case':
+            if url.path in ('/api/purge-plan', '/api/purge-case'):  # 보기와 지우기는 주소를 나눈다(요청 값 하나가 빠져도 지워지지 않게)
                 ids, files = req.get('chatIds'), req.get('files') or []
-                if not isinstance(ids, list) or not isinstance(files, list):
+                project, folder = req.get('project') or '', req.get('folder') or ''
+                if not isinstance(ids, list) or not isinstance(files, list) or not isinstance(project, str) or not isinstance(folder, str):
                     return self._json({'error': '요청 형식이 올바르지 않아요'})
                 try:
-                    return self._json(purge_case(ids, files))
+                    return self._json((purge_plan if url.path == '/api/purge-plan' else purge_case)(ids, files, project, folder))
                 except ValueError as e:
                     return self._json({'error': str(e)})
             if url.path == '/api/reveal':

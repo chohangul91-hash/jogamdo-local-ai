@@ -1245,6 +1245,7 @@
   .rd-row:hover { background: var(--bg-elevated); }
   .rd-row span { flex: 1; min-width: 0; word-break: break-all; }
   .rd-row small { color: var(--muted); white-space: nowrap; }
+  .rd-row em { display: inline-block; width: 100%; font-style: normal; font-size: 12px; color: var(--muted); }  /* inline-block: 이름에 그은 취소선이 설명까지 번지지 않게 */
   .rd-row.off span { color: var(--muted); text-decoration: line-through; }
   #rdList {
     max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px;
@@ -1782,6 +1783,7 @@
     </div>
     <div id="rdReview" hidden>
       <div class="rd-ai-miss" id="rdAiMiss" role="alert" hidden></div>
+      <div class="rd-ai-miss" id="rdUnsure" role="alert" hidden></div>
       <div class="rd-note" id="rdSummary"></div>
       <div id="rdList"></div>
       <div class="folder-row rd-add-row">
@@ -1801,6 +1803,7 @@
         <span class="spacer"></span><span id="rdJump"></span>
       </div>
       <div class="rd-pv" id="rdPv"><img id="rdPvImg" alt=""><div class="layer" id="rdPvLayer"></div></div>
+      <label class="field">저장할 파일 이름 (비워 두면 가림본_날짜_시각)<input type="text" id="rdName" placeholder="예: 진술조서 1차 가림본 (사람 이름·번호는 넣지 마세요)"></label>
       <label class="field" id="rdFolderWrap" hidden><input type="checkbox" id="rdToFolder"> 프로젝트 폴더(로컬AI_출력)에 저장</label>
       <div class="rd-warn">흑백 스캔의 도장, "(서명)" 표시 없이 한 서명, 옆모습·작은 얼굴은 자동으로 못 찾을 수 있어요. 쪽 미리보기로 확인하고 직접 그려 주세요.</div>
     </div>

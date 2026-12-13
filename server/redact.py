@@ -73,6 +73,7 @@ NOT_NAME = set("""신고인 피신고인 피해자 참고인 관계인 진술인
 전화 전부 전체 고소 고발 공문 공지 기록 기억 기간 내용 당시 당일 대회 대한 대해 동안 마지막 방법 방식 병원 보고 부분 서명 서류 선생님 손해 시작 안내 여부 연습
 오전 오후 우리 유무 의견 이후 인정 일정 자료 장면 저희 제가 제출 주장 증거 지도 지시 차례 처음 최근 최초 최종 피해 한번 현재 현장 확인서 회의 훈련 강요 강제
 경기 경위 경찰 계속 관계 관련 교육 구두 국가 금지 김치 나이 도움 동의 명단 목격 반성 방문 배정 변경 부상 사과 사유 상대 설명 성적 소리 수영 시설 신체 심판 안전
+직위 직급 부서 비고 구분 일시 날짜 가해자 목격자 상급자 하급자 담당자 책임자 관리자 대표자 대표이사 학생들 CCTV PDF HWP SNS USB
 양측 연맹 협회 운동 위원 위원회 유도 육상 이동 인권 임원 장애 재심 전달 정신 정확히 조사관님 주의 중학교 지난 진단 진행 차별 체육 체육회 축구 출전 치료 코치님
 탁구 태권도 통보 퇴출 특정 폭력 폭언 폭행 표현 학년 합의 해명 행위 허락 홍보 화가 회원 효력 훈련장""".split())
 
@@ -104,21 +105,90 @@ def _llm(text):
         return None  # AI가 꺼졌거나 답이 깨짐: 이 묶음은 규칙으로만 찾은 것이라 화면에 알려야 한다
 
 
-def valid_name(n, strong=False):
-    """사람 이름처럼 보이면 다듬은 이름, 아니면 None. strong=True 는 성명 칸처럼 이름이 확실한 자리."""
-    n = re.sub(r'\s+', '', n)
-    n = re.sub(r'(?:에게서|에게|께서|께|으로|은|는|이가|이|가|의|을|를|와|과|님|씨|도|만)$', '', n) if len(n) >= 3 else n
+JOSA = '에게서|에게|께서|께|으로|은|는|이가|이|가|의|을|를|와|과|님|씨|도|만'
+TITLE = r'(?:부?회장|이사장?|전무|상무|사무국장|국장|본부장|부장|차장|팀장|과장|계장|실장|원장|소장|관장|대리|주임|사원|직원|주무관|조사관|코치|감독|선수|심판|교사|교장|강사|교수|트레이너|선생|변호사|의사|학생)'
+ORG_TAIL = r'(?:팀|센터|협회|연맹|위원회|학교|기관|단체|법원|경찰서|검찰청|병원|은행|재단|공단|주식회사)'
+NAME_UNSURE = '확인 필요'  # AI가 사람 이름이라고 했으나 이름 꼴이 아닌 것. 버리면 안 가려진 채 나가므로 목록에 올려 사람이 정한다
+
+
+def _squash(s):
+    """공백을 뺀 글자열과, 그 글자마다의 원래 위치"""
+    keep = [i for i, ch in enumerate(s) if not ch.isspace()]
+    return ''.join(s[i] for i in keep), keep
+
+
+_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')  # 글자 수가 바뀌지 않게 영문만
+
+
+def _key(s):
+    """같은 글자열인지 볼 때 쓰는 꼴(띄어쓰기·영문 대소문자 무시)"""
+    return re.sub(r'\s+', '', s).translate(_LOWER)
+
+
+def word_stems(doc):
+    """문서의 낱말마다 {앞부분: 뒤에 붙은 조사·직함들}. 어떤 글자열이 조사를 뗀 채 따로 쓰였는지 볼 때 쓴다."""
+    tail, stems = re.compile('(?:%s|%s(?:님)?(?:%s)?)?' % (JOSA, TITLE, JOSA)), {}
+    for w in set(re.findall('[가-힣]{2,}', doc)):
+        for k in range(2, min(5, len(w)) + 1):
+            if tail.fullmatch(w[k:]):
+                stems.setdefault(w[:k], set()).add(w[k:])
+    return stems
+
+
+def _trim_josa(n, stems):
+    """끝 글자가 조사인지 이름의 일부(김정은·왕리메이)인지는 글자만 봐서는 모른다. 조사를 뗀 꼴이 문서의 다른 곳에
+    따로 쓰였을 때만 뗀다. 떼지 않으면 조사까지 가려질 뿐이지만, 잘못 떼면 이름 끝 글자가 그대로 남는다."""
+    m = re.search('(?:%s)$' % JOSA, n) if len(n) >= 3 else None
+    if not m or m.start() < 2:
+        return n
+    short = n[:m.start()]
+    return short if any(not r.startswith(m.group(0)) for r in stems.get(short, ())) else n
+
+
+def _name_shape(n, strong):
+    """흔한 한국 이름 꼴인지. strong=True 는 성명 칸·AI·직함 옆처럼 이름이 확실한 자리."""
     if not re.fullmatch(r'[가-힣○●*Oㅇ]{2,5}', n) or n in NOT_NAME:
+        return False
+    if n[:2] in SURNAMES2 and len(n) > 2:
+        return True
+    if n[0] not in SURNAMES or len(n) == 5:
+        return False
+    if len(n) == 4:
+        return bool(re.search(r'[○●*Oㅇ]', n))  # 네 글자는 복성(남궁○○ 등)이거나 가린 이름일 때만
+    return len(n) == 3 or strong or bool(re.search(r'[○●*]', n))  # 두 글자 이름(김솔 등)은 확실한 자리에서만
+
+
+def valid_name(n, strong=False, stems={}):
+    """규칙으로 찾은 낱말이 이름 꼴이면 다듬은 이름, 아니면 None."""
+    n = re.sub(r'\s+', '', n)
+    for c in (_trim_josa(n, stems), re.sub('(?:%s)$' % JOSA, '', n) if len(n) >= 3 else n):
+        if _name_shape(c, strong):
+            return c
+    return None
+
+
+def name_candidate(v, stems):
+    """AI가 사람 이름이라고 했거나 성명 칸에 적힌 글자열 → (가릴 글자열, 종류, 흔한 낱말인지). 한 글자뿐이면 None.
+    한국 이름 꼴이 아니라고 버리지 않는다(외국인 이름, 네 글자 이름, 성 없이 쓴 이름)."""
+    v = re.sub(r'(?<=[가-힣\s])[(\[]?\d.*$', '', v.strip(' ,.:：')).strip()  # "박나명(1987. 3. 4.)" → 이름만. 숫자는 따로 찾는다
+    v = re.sub(r'\s*\((?:서명|인|날인|남|여)?\)?$', '', v).strip()
+    v = re.sub('^' + ROLE_BEFORE + r'\s+(?=\S)', '', v)  # "피신고인 박나명"
+    m = re.fullmatch(r'(.+?)(\s*)(?:%s(?:님)?|씨|님|군|양)' % TITLE, v)  # "박나명 팀장". 붙여 쓴 것은 남는 쪽이 이름 꼴일 때만 뗀다
+    if m and (m.group(2) or _name_shape(m.group(1), True)):
+        v = m.group(1)
+    if re.fullmatch(r"[A-Za-z.,'’\-\s]+", v):
+        if len(re.sub(r'[^A-Za-z]', '', v)) < 2:
+            return None
+        return v, '이름' if len(v.split()) > 1 else NAME_UNSURE, v in NOT_NAME
+    n = re.sub(r'\s+', '', v)
+    if len(n) < 2 or re.fullmatch(r'(?:[A-Za-z]|[○●*Oㅇ]+)(?:씨|님|군|양)?', n):  # "A씨", "○○○"는 이미 가린 이름이다
         return None
-    if not (n[0] in SURNAMES or n[:2] in SURNAMES2):
-        return None
-    if len(n) == 4 and n[:2] not in SURNAMES2 and not re.search(r'[○●*Oㅇ]', n):
-        return None  # 네 글자는 복성(남궁○○ 등)이거나 가린 이름일 때만
-    if len(n) == 5 and n[:2] not in SURNAMES2:
-        return None
-    if len(n) == 2 and not strong and not re.search(r'[○●*]', n):
-        return None  # 두 글자 이름(김솔 등)은 성명 칸·AI·직함 옆처럼 확실한 자리에서만
-    return n
+    if n in NOT_NAME or re.sub('(?:%s)$' % JOSA, '', n) in NOT_NAME or re.fullmatch('(?:.*%s|%s님?)' % (ORG_TAIL, TITLE), n):
+        return v, NAME_UNSURE, True
+    n = _trim_josa(n, stems)
+    if _name_shape(n, True):
+        return n, '이름', False
+    return (v if len(n) == len(re.sub(r'\s+', '', v)) else n), NAME_UNSURE, False
 
 
 def _chunks(lines, size=3500):
@@ -187,26 +257,41 @@ def page_boxes(ocr, page, items):
     pages = ocr.get('pages') or []
     if page < 1 or page > len(pages):
         return []
-    pg = pages[page - 1]
-    out = []
-    for l in pg['lines']:
-        for it in items:
-            for h in find_boxes(l, it):
-                out += h
-    return out
+    return [b for it in items for h in page_hits(pages[page - 1], it) for b in h]
 
 
-def detect(ocr, progress=lambda done, total: None, missed=None):
-    """문자 인식 결과에서 개인정보 후보 {글자열: 종류}. missed 목록을 주면 AI가 답하지 않은 묶음 번호를 담는다."""
+LOST = '자동으로 가릴 자리를 찾지 못했어요. 원본에 있으면 쪽에서 상자로 가려 주세요'
+
+
+def detect(ocr, progress=lambda done, total: None, missed=None, notes=None):
+    """문자 인식 결과에서 개인정보 후보 {글자열: 종류}. missed 목록을 주면 AI가 답하지 않은 묶음 번호를 담는다.
+    notes 를 주면 가릴지 사람이 정해야 해서 체크를 빼 둘 것과 그 까닭을 담는다."""
     lines = [l['text'] for pg in ocr['pages'] for l in pg['lines']]
-    found = {}
+    stems, flat = word_stems('\n'.join(lines)), _key(''.join(lines))
+    found, keys, lost = {}, set(), []
+    notes = {} if notes is None else notes
 
     def add(text, kind):
         text = text.strip(' ,.:：')
         if text.count('(') != text.count(')'):
             text = text.strip('()')
-        if len(re.sub(r'\s', '', text)) >= 2 and text not in found:
-            found[text] = kind
+        if len(_key(text)) < 2 or _key(text) in keys:
+            return None
+        keys.add(_key(text))
+        found[text] = kind
+        return text
+
+    def add_name(v, sure=False):
+        """sure: 칸 위치로 짐작한 값이라 흔한 낱말은 이름으로 보지 않는다"""
+        text, kind, common = name_candidate(v, stems) or ('', '', True)
+        if not text or (sure and common):
+            return
+        m = re.search('(?:%s)$' % JOSA, text) if kind == NAME_UNSURE and not common and len(_key(text)) > 3 else None
+        if m and re.search('%s(?!%s)' % (re.escape(_key(text[:m.start()])), m.group(0)), flat):
+            text = text[:m.start()]  # 띄어 쓴 이름("응우옌 티 란이")은 낱말로 못 보므로, 끝 글자 없이 나온 곳이 있으면 뗀다
+        text = add(text, kind)
+        if text and common:
+            notes[text] = '흔한 낱말·기관 이름으로 보여 체크를 빼 두었어요'
     for l in lines:
         for kind, pat in RULES:
             for m in re.finditer(pat, l):
@@ -214,18 +299,18 @@ def detect(ocr, progress=lambda done, total: None, missed=None):
     for pg in ocr['pages']:
         for kind, val in _field_values(pg):
             if kind == '이름':
-                n = valid_name(val, strong=True)
-                if n:
-                    add(n, '이름')
+                add_name(val, sure=True)
             else:
                 add(val, kind)
     for l in lines:
+        for m in re.finditer(r'(?:성\s?명|이\s?름)\s*[:：]\s*([^\d:：()/,\n]{2,30}?)(?=\s{2,}|\s*[(/,\d]|\s+\S+\s*[:：]|\s*$)', l):
+            add_name(m.group(1), sure=True)
         for m in re.finditer(r'(?<![가-힣])([가-힣○●*]{2,4})\s?' + ROLE_AFTER + r'(?![가-힣])', l):
-            n = valid_name(m.group(1), strong=True)
+            n = valid_name(m.group(1), strong=True, stems=stems)
             if n:
                 add(n, '이름')
         for m in re.finditer(ROLE_BEFORE + r'\s*[:：(]?\s*([가-힣○●*]{2,4})(?=[은는이가의(),\s]|$)', l):
-            n = valid_name(m.group(1))
+            n = valid_name(m.group(1), stems=stems)
             if n:
                 add(n, '이름')
     parts = _chunks(lines)
@@ -236,18 +321,22 @@ def detect(ocr, progress=lambda done, total: None, missed=None):
             got = {}
             if missed is not None:
                 missed.append(k)
-        sq = re.sub(r'\s', '', c)
+        sq = _key(c)
         for key, kind in (('people', '이름'), ('addresses', '주소'), ('birthdates', '생년월일'), ('others', '기타')):
             for v in got.get(key, []):
-                if re.sub(r'\s', '', v) not in sq:  # AI가 지어낸 글자열은 버린다
+                if _key(v) not in sq:  # AI가 지어낸 글자열은 버린다
+                    if kind == '이름':
+                        lost.append(v)
                     continue
                 if kind == '이름':
-                    v = valid_name(v, strong=True)
-                    if v:
-                        add(v, '이름')
+                    add_name(v)
                 elif len(re.sub(r'\s', '', v)) >= 4:
                     add(v, kind)
     progress(len(parts), len(parts))
+    for v in lost:  # 문자 인식이 틀린 이름을 AI가 고쳐 읽은 것일 수 있다. 그러면 원본에는 안 가려진 이름이 있으므로 알린다
+        text = None if _key(v) in flat else add(v, NAME_UNSURE)
+        if text:
+            notes[text] = LOST
     # 더 긴 후보에 완전히 들어가는 짧은 주소·생년월일 후보는 합친다(같은 곳을 두 번 보여 주지 않게)
     for t in list(found):
         if found[t] in ('주소', '생년월일', '기타') and any(t != o and t in o for o in found):
@@ -256,12 +345,6 @@ def detect(ocr, progress=lambda done, total: None, missed=None):
 
 
 # ---------- 글자열 → 낱말 상자 ----------
-def _squash(s):
-    """공백을 뺀 글자열과, 그 글자마다의 원래 위치"""
-    keep = [i for i, ch in enumerate(s) if not ch.isspace()]
-    return ''.join(s[i] for i in keep), keep
-
-
 def _width(ch):
     """글자 너비 비율(한글·한자는 넓고 숫자·기호는 좁다) — 낱말 상자 안에서 글자 위치를 나눌 때 쓴다"""
     return 1.0 if '\u1100' <= ch <= '\u11ff' or '\u3130' <= ch <= '\ud7a3' or '\u4e00' <= ch <= '\u9fff' else 0.55
@@ -289,12 +372,25 @@ def _sub_box(text, word, s, e, chars=None):
     return [left, y, right - left, h]
 
 
+def _span_boxes(line, s, e):
+    """한 줄의 [s, e) 글자를 덮는 상자들"""
+    boxes = [_sub_box(line['text'], w, s, e, line.get('chars')) for w in line['words'] if w['s'] < e and w['e'] > s]
+    # 낱말 위치가 없으면 줄 상자를 글자 비율로 나눈다
+    return boxes or [_sub_box(line['text'], {'s': 0, 'e': len(line['text']), 'box': line['box']}, s, e)]
+
+
+def _line_key(line):
+    """줄의 (찾을 때 쓰는 글자열, 원래 위치). 항목마다 다시 만들지 않게 줄에 달아 둔다(수백 쪽 × 백여 개 항목)."""
+    if '_key' not in line:
+        sq, pos = _squash(line['text'])
+        line['_key'] = sq.translate(_LOWER), pos
+    return line['_key']
+
+
 def find_boxes(line, item):
     """한 줄 안에서 item 이 나오는 곳마다 덮을 상자 목록(나온 곳 하나에 상자 여러 개일 수 있음).
-    공백이 섞여 인식된 경우(홍 길 동)도 찾고, 조사가 붙은 낱말(홍길동은)은 이름 부분만 덮는다."""
-    text = line['text']
-    sq, pos = _squash(text)
-    needle, _ = _squash(item)
+    공백이 섞여 인식된 경우(홍 길 동)도 찾고, 조사가 붙은 낱말(홍길동은)은 이름 부분만 덮는다. 영문은 대소문자를 가리지 않는다."""
+    (sq, pos), needle = _line_key(line), _key(item)
     if not needle:
         return []
     hits, start = [], 0
@@ -302,12 +398,29 @@ def find_boxes(line, item):
         k = sq.find(needle, start)
         if k < 0:
             break
-        s, e = pos[k], pos[k + len(needle) - 1] + 1
-        boxes = [_sub_box(text, w, s, e, line.get('chars')) for w in line['words'] if w['s'] < e and w['e'] > s]
-        if not boxes:  # 낱말 위치가 없으면 줄 상자를 글자 비율로 나눈다
-            boxes = [_sub_box(text, {'s': 0, 'e': len(text), 'box': line['box']}, s, e)]
-        hits.append(boxes)
+        hits.append(_span_boxes(line, pos[k], pos[k + len(needle) - 1] + 1))
         start = k + len(needle)
+    return hits
+
+
+def page_hits(pg, item):
+    """한 쪽에서 item 이 나오는 곳마다 덮을 상자 목록. 줄 끝에서 잘려 아랫줄로 이어진 것("…박나" / "명이…")도 두 줄을 나눠 덮는다."""
+    hits = [h for l in pg['lines'] for h in find_boxes(l, item)]
+    needle = _key(item)
+    if len(needle) < 2:
+        return hits
+    for up in pg['lines']:
+        sq, pos = _line_key(up)
+        tail = sq[1 - len(needle):]
+        for k in (i for i in range(1, len(tail) + 1) if tail.endswith(needle[:i])) if needle[0] in tail else ():
+            x, y, w, h = up['box']
+            for lo in pg['lines']:
+                lx, ly, lw, lh = lo['box']
+                if not (0 < y - ly < 3 * max(h, lh) and lx < x + w and x < lx + lw):
+                    continue  # 바로 아래에서 같은 단(칸)으로 이어지는 줄만
+                sq2, pos2 = _line_key(lo)
+                if sq2.startswith(needle[k:]):
+                    hits.append(_span_boxes(up, pos[len(sq) - k], pos[-1] + 1) + _span_boxes(lo, pos2[0], pos2[len(needle) - k - 1] + 1))
     return hits
 
 
@@ -425,21 +538,17 @@ def _scan(jid):
 
         def progress(done, total):
             j['done'], j['total'] = done, total
-        missed = []
-        found = detect(ocr, progress, missed)
-        # 실제로 문서에 나오는 것만, 몇 곳·몇 쪽인지 함께
+        missed, notes = [], {}
+        found = detect(ocr, progress, missed, notes)
+        # 몇 곳·몇 쪽인지 함께. 자리를 못 찾아 자동으로 가릴 수 없는 것은 빼지 않고 알린다
         items = []
         for text, kind in found.items():
-            cnt, pages = 0, set()
-            for pi, pg in enumerate(ocr['pages']):
-                for l in pg['lines']:
-                    n = len(find_boxes(l, text))
-                    if n:
-                        cnt += n
-                        pages.add(pi + 1)
-            if cnt:
-                items.append({'text': text, 'kind': kind, 'count': cnt, 'pages': sorted(pages)})
-        order = ['이름', '주민등록번호', '생년월일', '전화번호', '이메일', '주소', '계좌번호', '기타']
+            per = [len(page_hits(pg, text)) for pg in ocr['pages']]
+            if not sum(per):
+                kind, notes[text] = NAME_UNSURE, LOST
+            items.append({'text': text, 'kind': kind, 'count': sum(per), 'pages': [i + 1 for i, n in enumerate(per) if n],
+                          'on': text not in notes, 'note': notes.get(text, '')})
+        order = [NAME_UNSURE, '이름', '주민등록번호', '생년월일', '전화번호', '이메일', '주소', '계좌번호', '기타']
         items.sort(key=lambda x: (order.index(x['kind']) if x['kind'] in order else 99, x['text']))
         j.update(status='ready', items=items, pages=len(ocr['pages']), areas=visual_areas(ocr),
                  ai={'missed': len(missed), 'total': j['total']})
@@ -536,6 +645,13 @@ def page_image(jid, n):
         return f.read()
 
 
+def name_leak(stem, items):
+    """파일 이름에 그대로 남은, 가린 항목이나 번호. 없으면 빈 글자열(파일 이름은 본문과 따로 새어 나간다)."""
+    hit = next((it for it in items if _key(it) in _key(stem)), '')
+    m = hit or next((m for k, pat in RULES if k in ('주민등록번호', '전화번호', '이메일') for m in [re.search(pat, stem)] if m), None)
+    return hit or (m.group(0) if m else '')
+
+
 def apply(jid, items, out_path, areas=None):
     """items 의 글자열을 모든 쪽에서 찾아 검게 가린 PDF를 out_path 에 만든다."""
     d = _job_dir(jid)
@@ -543,13 +659,12 @@ def apply(jid, items, out_path, areas=None):
     pages, total, per_item = [], 0, {}
     for pg in ocr['pages']:
         boxes = []
-        for l in pg['lines']:
-            for it in items:
-                hits = find_boxes(l, it)
-                for h in hits:
-                    boxes += h
-                if hits:
-                    per_item[it] = per_item.get(it, 0) + len(hits)
+        for it in items:
+            hits = page_hits(pg, it)
+            for h in hits:
+                boxes += h
+            if hits:
+                per_item[it] = per_item.get(it, 0) + len(hits)
         total += len(boxes)
         pages.append({'img': pg['img'], 'boxes': boxes,
                       'areas': [a['box'] for a in (areas or []) if a.get('on') and a.get('page') == len(pages) + 1]})

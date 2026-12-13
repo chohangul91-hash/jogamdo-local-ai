@@ -14,7 +14,7 @@ process.on('unhandledRejection', e => rejected.push(e));
 
 const json = v => ({ ok: true, status: 200, statusText: 'OK', json: async () => v, text: async () => JSON.stringify(v) });
 // 화면을 열고 초기화가 끝날 때까지 기다린다. model(마지막 지시문, 요청) → 모델 답
-async function open({ model = () => '', prompt, cites = [] } = {}) {
+async function open({ model = () => '', prompt, confirm, cites = [], api } = {}) {
   const calls = [];
   const fetch = async (url, opts = {}) => {
     url = String(url);
@@ -28,6 +28,8 @@ async function open({ model = () => '', prompt, cites = [] } = {}) {
       return { ...json({}), body: { getReader: () => ({ read: async () => (sent ? { done: true } : (sent = true, { done: false, value: bytes })), cancel: async () => {} }) } };
     }
     if (url.includes(':11434')) return json({ models: [] });
+    const mine = api?.(url, body);
+    if (mine) return json(mine);
     if (url === '/api/state') return json(opts.method === 'PUT' ? { rev: 2 } : { projects: [], chats: [], settings: {}, rev: 1 });
     if (url === '/api/home') return json({ home: '/home/test' });
     if (url === '/api/config') return json({ ctx: 40960, engine: 'ollama', regs: 0 });
@@ -37,7 +39,7 @@ async function open({ model = () => '', prompt, cites = [] } = {}) {
     if (url.startsWith('/api/regs')) return json({ regs: cites.length ? [{ name: '가상 조사규정' }] : [] });
     return json({});
   };
-  const s = openScreen(ROOT, { fetch, asks: { prompt } });
+  const s = openScreen(ROOT, { fetch, asks: { prompt, confirm } });
   await until(() => s.run('stateLoaded') && !s.run('initBusy') && s.$('model').value, '화면이 열리지 않음');
   return { ...s, calls };
 }
@@ -187,6 +189,55 @@ t('조항: 다른 법의 조항은 잠그고, 보관함에서 찾은 조문의 �
   assert.deepEqual(await kinds('관련 조항은 「가상 조사규정」 제24조 제3항이다. [피신고인_문답조서.txt]', art), ['조항 「가상 조사규정」 제24조 제3항']);
   assert.deepEqual(await kinds('관련 조항은 형법 제24조이다. [피신고인_문답조서.txt]', [{ raw: '제24조', no: '제24조', found: null }]), ['조항 형법 제24조'], '등록 규정에 같은 번호가 있다고 다른 법의 조항이 통과함');
   assert.deepEqual(await kinds('관련 조항은 「가상 조사규정」 제9조이다. [피신고인_문답조서.txt]', [{ raw: '「가상 조사규정」 제9조', no: '제9조', found: false, why: '삭제된 조문' }]), ['삭제된 조문 「가상 조사규정」 제9조']);
+});
+
+t('사건 종결: 지울 파일을 먼저 보여 주고, 지우지 못했거나 남은 파일은 자리까지 알린다', async () => {
+  let yes = false;
+  const sent = [], files = ['/o/20269998/보고서_1차.hwpx', '/o/20269998/보고서_2차.hwpx'];
+  const s = await open({ confirm: () => yes, api: (url, body) => {
+    if (url === '/api/list-files') return { files: [] };
+    if (!url.startsWith('/api/purge-')) return null;
+    const plan = url === '/api/purge-plan';
+    sent.push({ ...body, plan });
+    return plan ? { targets: files, left: ['/o/모름.hwpx'] }
+      : { chats: 1, backups: 2, corrupt: 0, files: 1, redact: 0, skipped: [{ path: files[0], reason: '지우지 못했어요' }], left: ['/o/모름.hwpx', '/o/20269998/옛것.hwpx'] };
+  } });
+  s.run(`state.projects = [{ id: 'p1', name: '가상 사건', folder: '/f', caseInfo: { caseNo: '20269998' } }];
+    state.chats = [{ id: 'c1', title: 't', projectId: 'p1', messages: [{ role: 'assistant', content: 'x', files: ['${files[1]}'] }] }]; openProjectDlg(state.projects[0]);`);
+  await s.run(`$('purgeProject').onclick()`);
+  assert.deepEqual(sent.map(b => [b.plan, b.project, b.folder, b.chatIds, b.files]), [[true, 'p1', '/f', ['c1'], [files[1]]]], '취소했는데 지우기를 보냄');
+  assert.equal(s.run('state.projects.length'), 1);
+  assert.match(s.said.at(-1).text, /보고서_1차\.hwpx[\s\S]*보고서_2차\.hwpx[\s\S]*1개는 지우지 않고/);
+  yes = true;
+  await s.run(`$('purgeProject').onclick()`);
+  assert.deepEqual([sent.at(-1).plan, sent.at(-1).project, sent.at(-1).folder], [false, 'p1', '/f']);
+  const end = s.said.at(-1).text;
+  assert.match(end, /보고서_1차\.hwpx \(지우지 못했어요\)/);
+  assert.match(end, /남아 있는 파일 2개[\s\S]*옛것\.hwpx[\s\S]*모름\.hwpx/, '사건번호가 든 파일이 먼저 나와야 함');
+});
+
+t('가리기: 이름인지 확실하지 않은 것을 맨 위에 올리고, 저장할 때 사건과 새 파일 이름을 보낸다', async () => {
+  const sent = [];
+  const s = await open({ api: (url, body) => {
+    if (url.startsWith('/api/redact/status')) return { status: 'ready', pages: 1, areas: [], ai: { missed: 0, total: 1 }, items: [
+      { text: '김하늘별', kind: '확인 필요', count: 2, pages: [1], on: true, note: '' },
+      { text: '시설팀', kind: '확인 필요', count: 3, pages: [1], on: false, note: '흔한 낱말로 보여요' },
+      { text: '박나명', kind: '이름', count: 1, pages: [1], on: true, note: '' }] };
+    if (url === '/api/redact/preview') return { boxes: [] };
+    if (url === '/api/redact/apply') { sent.push(body); return { file: '/o/가림본.pdf', boxes: 3, missing: [] }; }
+    return null;
+  } });
+  s.run(`state.chats = [{ id: 'c1', title: 't', projectId: 'p1', messages: [] }]; currentId = 'c1'; state.projects = [{ id: 'p1', name: 'x' }]; projectSel = 'p1';`);
+  await s.run(`rdOpen('a', '박나명_진술.pdf')`);
+  await until(() => !s.$('rdReview').hidden, '목록이 열리지 않음');
+  assert.equal(s.$('rdUnsure').hidden, false);
+  assert.match(s.$('rdUnsure').textContent, /2개/);
+  assert.deepEqual(s.$('rdList').querySelectorAll('h4').map(h => h.textContent), ['확인 필요', '이름']);
+  assert.deepEqual(s.$('rdList').querySelectorAll('input').map(i => i.checked), [true, false, true]);
+  s.$('rdName').value = '1차 가림본';
+  await s.run(`$('rdApply').onclick()`);
+  assert.deepEqual(s.said, []);
+  assert.deepEqual([sent[0].name, sent[0].owner, sent[0].items], ['1차 가림본', { project: 'p1', chat: 'c1' }, ['김하늘별', '박나명']]);
 });
 
 let pass = 0;

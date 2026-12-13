@@ -433,13 +433,27 @@ $('deleteProject').onclick = () => {
   projectSel = ''; pref('project', '');
   save(); dlg.close(); switchProject();
 };
+// 파일을 만들 때마다 어느 사건 것인지 서버에 함께 적어 둔다(사건 종결 때 빠짐없이 지우려고)
+const ownerOf = (c = current()) => ({ project: (c ? c.projectId : projectSel) || null, chat: c?.id || null });
+// 파일 목록을 폴더별로 묶어 짧게 적는다
+function filesText(paths, max = 8) {
+  const dirs = new Map();
+  paths.forEach(p => { const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')); const d = p.slice(0, i); dirs.set(d, [...(dirs.get(d) || []), p.slice(i + 1)]); });
+  const rows = [...dirs].map(([d, names]) => `${d}\n  · ${names.slice(0, 4).join('\n  · ')}${names.length > 4 ? `\n  · … 외 ${names.length - 4}개` : ''}`);
+  return rows.slice(0, max).join('\n') + (rows.length > max ? `\n… 외 폴더 ${rows.length - max}곳` : '');
+}
 $('purgeProject').onclick = async () => {
   if (!editing || !state.projects.some(p => p.id === editing.id)) return;
   const pid = editing.id;
   const gone = state.chats.filter(c => c.projectId === pid);
   const files = [...new Set(gone.flatMap(c => c.messages.flatMap(m => m.files || [])).filter(f => typeof f === 'string'))];
-  if (!confirm(`"${editing.name}" 사건을 종결하고 기록을 완전히 지울까요?\n\n- 대화 ${gone.length}개 (백업 사본 포함)\n- 조감도가 내보낸 한글 파일 ${files.length}개\n- 개인정보 가리기 임시 작업 폴더 전체\n\n되돌릴 수 없어요. 연결된 폴더의 다른 파일은 지워지지 않아요.`)) return;
-  const ids = gone.map(c => c.id);
+  const ids = gone.map(c => c.id), caseNo = editing.caseInfo?.caseNo, folder = project(pid)?.folder || '';
+  const ask = what => api('/api/purge-' + what, { method: 'POST', body: JSON.stringify({ chatIds: ids, files, project: pid, folder }) });
+  let will;
+  try { will = await ask('plan'); } catch (err) { will = { error: err.message }; }
+  if (will.error) { alert('지울 파일을 확인하지 못해 멈췄어요: ' + will.error); return; }
+  if (!confirm(`"${editing.name}" 사건을 종결하고 기록을 완전히 지울까요?\n\n- 사건 정보와 대화 ${gone.length}개 (백업 사본 포함)\n- 개인정보 가리기 임시 작업 폴더 전체\n- 조감도가 만든 파일 ${will.targets.length}개${will.targets.length ? '\n' + filesText(will.targets) : ''}\n\n`
+    + (will.left.length ? `어느 사건 것인지 알 수 없는 파일 ${will.left.length}개는 지우지 않고, 끝난 뒤 위치를 알려 드려요.\n` : '') + '되돌릴 수 없어요. 연결된 폴더의 다른 파일은 지워지지 않아요.')) return;
   state.projects = state.projects.filter(p => p.id !== pid);
   state.chats = state.chats.filter(c => c.projectId !== pid);
   projectSel = ''; pref('project', '');
@@ -450,10 +464,14 @@ $('purgeProject').onclick = async () => {
   while (saving) await new Promise(r => setTimeout(r, 100));
   if (saveBlocked || shrinkOk) { alert('기록 저장이 끝나지 않아 지우기를 멈췄어요. 새로 고침한 뒤 다시 시도해 주세요.'); return; }
   try {
-    const r = await api('/api/purge-case', { method: 'POST', body: JSON.stringify({ chatIds: ids, files }) });
+    const r = await ask('case');
     if (r.error) alert(r.error);
-    else alert(`사건 기록을 지웠어요.\n대화 ${r.chats}개 · 백업 ${r.backups}개 정리 · 깨진 사본 ${r.corrupt}개 · 한글 파일 ${r.files}개 · 가리기 작업 폴더 ${r.redact}개` +
-      (r.skipped?.length ? `\n\n지우지 않은 파일 ${r.skipped.length}개:\n` + r.skipped.map(x => `${x.path} (${x.reason})`).join('\n') : ''));
+    else {
+      const mine = p => Boolean(caseNo) && p.includes(caseNo), left = [...(r.left || [])].sort((a, b) => mine(b) - mine(a));  // 사건번호가 든 것부터
+      alert(`사건 기록을 지웠어요.\n대화 ${r.chats}개 · 백업 ${r.backups}개 정리 · 깨진 사본 ${r.corrupt}개 · 만든 파일 ${r.files}개 · 가리기 작업 폴더 ${r.redact}개` +
+        (r.skipped?.length ? `\n\n지우지 못한 파일 ${r.skipped.length}개:\n` + r.skipped.map(x => `${x.path} (${x.reason})`).join('\n') : '') +
+        (left.length ? `\n\n남아 있는 파일 ${left.length}개. 어느 사건 것인지 알 수 없어 지우지 않았어요. 이 사건 것이면 직접 지워 주세요:\n${filesText(left)}` : ''));
+    }
   } catch (err) { alert('기록 지우기 실패: ' + err.message); }
   dlg.close(); switchProject();
 };
@@ -3125,7 +3143,7 @@ $('rfSaveTxt').onclick = async () => {
   const folder = ($('rfToFolder').checked && p?.folder) ? p.folder : null;
   const filename = $('rfOutName').value.trim() || '사건기록_정제';
   try {
-    const r = await api('/api/refine/save', { method: 'POST', body: JSON.stringify({ filename, content, folder }) });
+    const r = await api('/api/refine/save', { method: 'POST', body: JSON.stringify({ filename, content, folder, owner: { project: projectSel || null } }) });
     if (r.error) return showRfStatus(r.error, true);
     const box = $('rfSaved');
     box.hidden = false; box.innerHTML = '';
@@ -3316,7 +3334,7 @@ $('dmCoverSave').onclick = async () => {
     const p = project(current()?.projectId);
     const r = await api('/api/dismiss/export-covers', {
       method: 'POST',
-      body: JSON.stringify({ items: chosen, folder: $('dmCoverToFolder').checked ? p?.folder : null })
+      body: JSON.stringify({ items: chosen, folder: $('dmCoverToFolder').checked ? p?.folder : null, owner: ownerOf() })
     });
     if (r.error) throw new Error(r.error);
     const res = $('dmCoverResult');
@@ -3491,7 +3509,7 @@ $('dmRecSave').onclick = async () => {
     const p = project(current()?.projectId);
     const r = await api('/api/dismiss/export-record-list', {
       method: 'POST',
-      body: JSON.stringify({ rows, meta, folder: $('dmRecToFolder').checked ? p?.folder : null })
+      body: JSON.stringify({ rows, meta, folder: $('dmRecToFolder').checked ? p?.folder : null, owner: ownerOf() })
     });
     if (r.error) throw new Error(r.error);
     const res = $('dmRecResult');
@@ -3504,8 +3522,9 @@ $('dmRecSave').onclick = async () => {
 
 /* ---------- 사건기록 개인정보 가리기 ---------- */
 const rddlg = $('redactDlg');
-let rd = null;  // {id, name, items: [{text, kind, count, pages, on}], timer}
-const RD_ORDER = ['이름', '주민등록번호', '생년월일', '전화번호', '이메일', '주소', '계좌번호', '기타', '직접 추가'];
+let rd = null;  // {id, name, items: [{text, kind, count, pages, on, note}], timer}
+const RD_UNSURE = '확인 필요';
+const RD_ORDER = [RD_UNSURE, '이름', '주민등록번호', '생년월일', '전화번호', '이메일', '주소', '계좌번호', '기타', '직접 추가'];
 
 function rdReset() {
   if (rd?.timer) clearTimeout(rd.timer);
@@ -3631,14 +3650,18 @@ async function rdPoll() {
   const ai = j.ai || {};  // AI 가 꺼져 있거나 답이 깨진 묶음이 있으면 빠진 이름이 있을 수 있다고 알린다
   $('rdAiMiss').hidden = !ai.missed;
   $('rdAiMiss').textContent = (ai.missed < ai.total ? `기록 ${ai.total}묶음 중 ${ai.missed}묶음은 ` : '') + '로컬 AI가 답하지 않아 정해진 규칙으로만 찾았어요. 이름·주소가 빠졌을 수 있어요. AI 엔진을 켜고 PDF를 다시 올리거나, 빠진 것을 아래에 직접 추가하세요.';
+  // 이름 꼴이 아니어도 버리지 않고 올린다. 모르고 지나치면 가려지지 않은 채 나간다
+  const unsure = j.items.filter(i => i.kind === RD_UNSURE);
+  $('rdUnsure').hidden = !unsure.length;
+  $('rdUnsure').textContent = `이름인지 확실하지 않거나 자동으로 가릴 수 없는 ${unsure.length}개를 맨 위 '${RD_UNSURE}'에 모았어요. 가릴 것은 체크하고, 아닌 것은 체크를 빼 주세요.`;
   rd.areas = (j.areas || []).map(a => ({ ...a }));
   rd.page = rd.areas.find(a => a.kind !== '서명')?.page || 1;
   const checked = j.checked;  // 다시 연 작업이면 지난번 선택을 그대로
-  rd.items = j.items.map(it => ({ ...it, on: checked ? checked.includes(it.text) : true }));
+  rd.items = j.items.map(it => ({ ...it, on: checked ? checked.includes(it.text) : it.on !== false }));
   (checked || []).filter(t => !rd.items.some(i => i.text === t)).forEach(t => rd.items.push({ text: t, kind: '직접 추가', count: 0, pages: [], on: true }));
   if (j.files?.length) { $('rdResult').hidden = false; $('rdResult').innerHTML = ''; $('rdResult').appendChild(savedBox(j.files.slice(-1))); $('rdResult').querySelector('.head').textContent = '지난번에 저장한 파일'; }
   $('rdProgress').hidden = true; $('rdReview').hidden = false; $('rdApply').hidden = false; $('rdKept').hidden = false; rdKept('');
-  $('rdDraw').checked = false; $('rdPv').classList.remove('draw');
+  $('rdDraw').checked = false; $('rdPv').classList.remove('draw'); $('rdName').value = '';
   rdRender(); rdJump(); rdPreview();
 }
 /* 쪽 미리보기: 글자 가림(검정), 영역(도장·서명·얼굴·직접 그림) 켜고 끄기, 마우스로 그리기 */
@@ -3824,7 +3847,8 @@ function rdRender() {
       // 체크 토글 시 전체 목록·쪽 이미지를 다시 불러오지 않고 해당 줄과 가림 상자만 갱신한다
       row.children[0].onchange = e => { it.on = e.target.checked; row.classList.toggle('off', !it.on); rdUpdateSummary(); rdPreview(true); rdTouch(); };
       row.children[1].textContent = it.text;
-      row.children[2].textContent = it.count ? `${it.count}곳 · ${it.pages.length > 4 ? it.pages.slice(0, 4).join(', ') + '… ' : it.pages.join(', ')}쪽` : '저장할 때 찾아요';
+      if (it.note) row.children[1].insertAdjacentHTML('beforeend', `<em>${esc(it.note)}</em>`);
+      row.children[2].textContent = it.note && !it.count ? '자동으로 못 가려요' : it.count ? `${it.count}곳 · ${it.pages.length > 4 ? it.pages.slice(0, 4).join(', ') + '… ' : it.pages.join(', ')}쪽` : '저장할 때 찾아요';
       g.appendChild(row);
     });
     box.appendChild(g);
@@ -3846,13 +3870,14 @@ $('rdApply').onclick = async () => {
   try {
     await rdKeep();  // 늦게 도착한 '고르던 내용'이 저장 뒤 상태를 덮지 않게 먼저 끝낸다
     const p = project(current()?.projectId);
-    const r = await api('/api/redact/apply', { method: 'POST', body: JSON.stringify({ id: rd.id, items, areas: rd.areas, folder: $('rdToFolder').checked ? p?.folder : null }) });
+    const r = await api('/api/redact/apply', { method: 'POST', body: JSON.stringify({ id: rd.id, items, areas: rd.areas, folder: $('rdToFolder').checked ? p?.folder : null, name: $('rdName').value.trim(), owner: ownerOf() }) });
     if (r.error) throw new Error(r.error);
     const res = $('rdResult');
     res.hidden = false; res.innerHTML = '';
     const b = savedBox([r.file]);
     b.querySelector('.head').textContent = `✅ ${r.boxes}곳을 가려 저장했어요`;
     res.appendChild(b);
+    if (!$('rdName').value.trim()) res.insertAdjacentHTML('beforeend', '<div class="field">파일 이름에도 사람 이름이 들어 있을 수 있어 원래 이름은 쓰지 않았어요.</div>');
     if (r.missing.length) res.insertAdjacentHTML('beforeend', `<div class="rd-warn">문서에서 찾지 못한 항목: ${r.missing.map(esc).join(', ')} — 문서에 적힌 그대로(띄어쓰기·하이픈 포함) 입력했는지 확인해 주세요.</div>`);
     res.insertAdjacentHTML('beforeend', '<div class="field">빠진 곳이 있으면 목록을 고치고 다시 저장하세요. 창을 닫아도 24시간 동안은 "최근 작업"에서 다시 열 수 있어요.</div>');
     res.scrollIntoView({ block: 'nearest' });
@@ -3977,7 +4002,7 @@ $('exportForm').onsubmit = async e => {
   btn.disabled = true; btn.textContent = '만드는 중…';
   try {
     const sources = [...c.messages.flatMap(x => (x.attachments || []).map(a => a.name)), ...(p?.files || [])];  // 보고서의 [자료명]을 각주로 바꿀 때 맞춰 볼 이름
-    const r = await api('/api/export', { method: 'POST', body: JSON.stringify({ kind: tk.export, meta, sources, folder: ci.toFolder && p?.folder ? p.folder : null, ...exportPayload(m, tk) }) });
+    const r = await api('/api/export', { method: 'POST', body: JSON.stringify({ kind: tk.export, meta, sources, folder: ci.toFolder && p?.folder ? p.folder : null, owner: ownerOf(c), ...exportPayload(m, tk) }) });
     if (r.error) { alert(r.error); return; }
     if (r.warnings?.length) alert('저장했어요. 다만 확인해 주세요.\n\n' + r.warnings.join('\n'));
     m.files = r.files;

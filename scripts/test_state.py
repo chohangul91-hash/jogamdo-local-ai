@@ -8,6 +8,9 @@
   4. 200MB 를 넘는 기록을 "형식 오류"로 안내하는 문제(413 과 전용 문구)
   5. 가리기 창을 닫으면 저장하지 않은 선택과 상자가 사라지는 문제(작업 폴더에 남기기)
   6. AI 가 답하지 않아 규칙으로만 찾았는데도 알리지 않는 문제
+  7. 사건 종결 뒤에도 다시 저장하기 전 파일·정제본·기록목록·가린 PDF와 백업 속 사건 정보가 남는 문제
+  8. AI 가 찾은 외국인·네 글자 이름을 말없이 버리거나, 끝 글자를 조사로 알고 빼거나, 줄이 나뉜 이름을 못 가리는 문제
+  9. 가린 PDF 의 파일 이름에 원래 이름·전화번호가 남는 문제
 
 사용법: python3 -I scripts/test_state.py
 """
@@ -206,6 +209,61 @@ class Retention(StateBase):
             self.assertTrue(os.path.exists(p), p)
         self.assertTrue(os.path.islink(link))
 
+    def note(self, rel, owner=None, root=None):
+        p = self.make_file(rel, root)
+        app.note_outputs([p], owner)
+        return p
+
+    def test_purge_deletes_everything_made_for_the_case(self):
+        folder = os.path.join(self.tmp, '가상 박나명 사건')
+        os.makedirs(folder)
+        app._remember_folder(folder)
+        mine = {'project': 'p1', 'chat': 'c1'}
+        app.save_state({'projects': [{'id': 'p1'}, {'id': 'p2'}], 'chats': [
+            {'id': 'c1', 'projectId': 'p1', 'messages': []},
+            {'id': 'c2', 'projectId': 'p2', 'messages': [{'files': [os.path.join(hwpx.OUTPUTS, 'B', '옛 보고서.hwpx')]}]}]})
+        gone = [self.note('A/보고서_1차.hwpx', mine), self.note('A/보고서_2차.hwpx', mine),  # 다시 저장하면 대화에는 2차만 남는다
+                self.note('정제_사건기록/박나명_진술.txt', {'project': 'p1'}, folder), self.note('로컬AI_출력/가림본.pdf', mine, folder),
+                self.note('A/지운 대화의 파일.hwpx', {'project': 'p1', 'chat': 'c0'})]
+        others = [self.note('B/보고서.hwpx', {'project': 'p2', 'chat': 'c2'}), self.make_file('B/옛 보고서.hwpx'),
+                  self.note('B/메모.pdf', {'project': None, 'chat': 'c2'})]
+        unknown = [self.note('표지/여러 건.hwpx'), self.make_file('A/적히지 않은 옛 파일.hwpx'), self.make_file('로컬AI_출력/모름.hwpx', folder)]
+        plan = app.purge_plan(['c1'], [gone[1]], 'p1', folder)
+        real = lambda ps: sorted(map(os.path.realpath, ps))
+        self.assertEqual((real(plan['targets']), real(plan['left'])), (real(gone), real(unknown)))
+        self.assertTrue(all(map(os.path.exists, gone)), '보여 주기만 해야 하는데 지움')
+        app.save_state({'projects': [{'id': 'p2'}], 'chats': [{'id': 'c2', 'projectId': 'p2', 'messages': [{'files': [others[1]]}]}], '_shrinkOk': True})
+        r = app.purge_case(['c1'], [gone[1]], 'p1', folder)
+        self.assertEqual((r['files'], r['skipped'], real(r['left'])), (5, [], real(unknown)))
+        self.assertEqual([p for p in gone if os.path.exists(p)], [])
+        self.assertEqual([p for p in others + unknown if not os.path.exists(p)], [])
+        with open(app._out_log(), encoding='utf-8') as f:
+            log = f.read()
+        self.assertNotIn('박나명', log)  # 장부와 허용 폴더 목록에도 이름이 남지 않는다
+        self.assertIn('보고서.hwpx', log)
+        self.assertNotIn(os.path.realpath(folder), app._read_folders())
+
+    def test_purge_removes_project_info_from_backups(self):
+        case = {'id': 'p1', 'name': '가상 사건', 'caseInfo': {'qa': {'person': '박나명'}}}
+        talk = lambda *ids: [{'id': i, 'projectId': 'p1', 'messages': []} for i in ids]
+        app.save_state({'projects': [case, {'id': 'p2'}], 'chats': talk('c0', 'c1') + chats(1, 'x')})
+        app.save_state({'projects': [case, {'id': 'p2'}], 'chats': talk('c1') + chats(1, 'x')})  # c0 는 종결 전에 따로 지웠다
+        app.save_state({'projects': [{'id': 'p2'}], 'chats': chats(1, 'x'), '_shrinkOk': True})
+        self.assertEqual(app.purge_case(['c1'], [], 'p1')['backups'], 2)
+        for n in ('state.json.bak', 'state.json.bak2'):
+            st = self.read(n)
+            self.assertEqual(([p['id'] for p in st['projects']], [c['id'] for c in st['chats']]), (['p2'], ['x0']), n)
+
+    def test_purge_refused_while_project_in_state(self):
+        app.save_state({'projects': [{'id': 'p1'}], 'chats': []})
+        self.assertRaises(ValueError, app.purge_case, [], [], 'p1')
+
+    def test_purge_log_cannot_reach_outside(self):
+        outside = self.note('out/z.txt', {'project': 'p1'}, self.tmp)  # 장부에 적혀 있어도 조감도 출력 폴더 밖은 지우지 않는다
+        r = app.purge_case([], [], 'p1')
+        self.assertEqual((r['files'], len(r['skipped'])), (0, 1))
+        self.assertTrue(os.path.exists(outside))
+
     def test_redact_purge_all(self):
         for jid in ('a' * 12, 'b' * 12):
             d = os.path.join(redact.JOBS, jid)
@@ -260,6 +318,68 @@ class Retention(StateBase):
         finally:
             redact.subprocess.run, redact.write_pdf = saved
         self.assertFalse(redact.history()[0]['draft'])
+
+    def find(self, lines, people, words=False):
+        page = [{'text': t, 'words': [], 'box': [.1, .9 - .03 * i, .8, .02]} for i, t in enumerate(lines)]
+        saved, notes = redact._llm, {}
+        redact._llm = lambda text: {'people': people}
+        try:
+            return redact.detect({'pages': [{'lines': page}]}, notes=notes), notes, {'lines': page}
+        finally:
+            redact._llm = saved
+
+    def test_redact_never_drops_a_name_silently(self):
+        text = ['John Smith 코치와 김하늘별, 응우옌 티 란이 왔다.', '왕리메이가 JANE DOE 를 불렀다. 라온이 보았다.', '피해자는 시설팀 소속이다.']
+        people = ['A씨', '○○○', 'John Smith', '김하늘별', '응우옌 티 란', '왕리메이', 'Jane Doe', '라온', '피해자', '시설팀', '박나맹']
+        found, notes, page = self.find(text + ['A씨는 ○○○을 보았다.'], people)
+        for n in (people.pop(0), people.pop(0)):
+            self.assertNotIn(n, found)  # 이미 가린 이름
+        for n in people:
+            self.assertIn(n, found)
+        self.assertEqual((found['John Smith'], found['김하늘별']), ('이름', redact.NAME_UNSURE))
+        self.assertEqual(sorted(notes), ['박나맹', '시설팀', '피해자'])  # 흔한 낱말과 문서에 없는 이름만 체크를 뺀다
+        self.assertEqual(notes['박나맹'], redact.LOST)
+        for n in people[:-1]:
+            self.assertEqual(len(redact.page_hits(page, n)), 1, n)
+
+    def test_redact_keeps_last_letter_of_name(self):
+        found, _, _ = self.find(['김정은은 홍길동이 때렸다고 하였다.', '홍길동은 부인하였다. 이지은 선수가 보았다.'], ['김정은', '홍길동이', '이지은'])
+        self.assertEqual(set(found), {'김정은', '홍길동', '이지은'})
+
+    def test_redact_title_or_particle_from_ai_does_not_hide_other_places(self):
+        text = ['김하늘별 주임이 왔다. 김하늘별은 떠났다.', '응우옌 티 란이 말했다. 응우옌 티 란은 울었다.', 'David Miller 강사는 David Miller라고 썼다.', 'kim1234 는 LEE 의 별명이다.']
+        found, notes, page = self.find(text, ['김하늘별 주임', '응우옌 티 란이', 'David Miller 강사', 'kim1234', 'LEE'])
+        self.assertEqual((set(found), notes), ({'김하늘별', '응우옌 티 란', 'David Miller', 'kim1234', 'LEE'}, {}))
+        self.assertEqual([len(redact.page_hits(page, n)) for n in ('김하늘별', '응우옌 티 란', 'David Miller')], [2, 2, 2])
+
+    def test_redact_name_missing_in_one_chunk_but_present_in_another(self):
+        page = {'lines': [{'text': t, 'words': [], 'box': [.1, .5, .8, .02]} for t in ['가' * 3600, '라온제나가 왔다.']]}
+        saved, notes = redact._llm, {}
+        redact._llm = lambda text: {'people': ['라온제나']}
+        try:
+            self.assertIn('라온제나', redact.detect({'pages': [page]}, notes=notes))
+        finally:
+            redact._llm = saved
+        self.assertEqual(notes, {}, '문서에 있는 이름인데 체크가 빠짐')
+
+    def test_redact_name_cell_and_label(self):
+        found, _, _ = self.find(['성명: John Smith (남)', '성 명 : 응우옌 티 란  연락처 : 없음', '성명: 피해자'], [])
+        self.assertEqual(set(found), {'John Smith', '응우옌 티 란'})
+
+    def test_redact_name_split_over_two_lines(self):
+        _, _, page = self.find(['그날 회의에서 박나', '명이 욕설을 하였다.', '박나명은 부인하였다.'], ['박나명'])
+        hits = redact.page_hits(page, '박나명')
+        self.assertEqual([len(h) for h in hits], [1, 2])
+        up, lo = hits[1]
+        self.assertGreater(up[0], .6)   # 윗줄은 끝의 "박나"만
+        self.assertLess(lo[0] + lo[2], .25)  # 아랫줄은 처음의 "명"만
+        page['lines'][1]['box'][0] = .95  # 옆 단(칸)의 줄과는 잇지 않는다
+        self.assertEqual(len(redact.page_hits(page, '박나명')), 1)
+
+    def test_redact_file_name_has_no_personal_info(self):
+        self.assertEqual(redact.name_leak('진술조서 1차 가림본', ['박나명']), '')
+        self.assertEqual(redact.name_leak('박 나명_진술', ['박나명']), '박나명')
+        self.assertEqual(redact.name_leak('진술_010-1234-5678', []), '010-1234-5678')
 
     def test_redact_reports_chunks_without_ai(self):
         ocr = {'pages': [{'lines': [{'text': '신고인 김가명 010-0000-0000', 'words': [], 'box': [0, 0, 1, .1]}]}]}
