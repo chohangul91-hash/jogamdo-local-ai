@@ -2604,6 +2604,11 @@ async function runTask(c, task, bubble, userText, ctx) {
         cc.unknown.forEach(u => bIssues.push({ gate: 'G4', kind: '없는 근거 이름', raw: u, step: st.title }));
         cc.quotes.forEach(q => bIssues.push({ gate: 'G4', kind: '원문에 없는 따온 말', raw: String(q).slice(0, 80), step: st.title }));
         (cc.roleMismatch || []).forEach(r => bIssues.push({ gate: 'G4', kind: '진술 주체 불일치', raw: `${r.speaker}→${r.actual}: ${String(r.quote).slice(0, 60)}`, step: st.title }));
+        // 피신고인이 하지 않은 인정을 써 넣은 문장: 가장 무거운 오류라 사람이 원문을 확인할 때까지 저장을 막는다
+        unsupportedAdmissions(text, sources).forEach(a => {
+          stepNotes.push(`⚠ ${st.title}: 피신고인이 인정했다고 썼지만 피신고인 답에서 그런 말을 찾지 못했어요 — "${a}"`);
+          bIssues.push({ gate: 'G4', kind: '답에서 찾지 못한 인정', raw: a.slice(0, 80), step: st.title });
+        });
       }
       if (task.post === 'qa' && (steps.length === 1 || st.qa)) {  // 설계 메모 단계는 문답 정리를 하지 않는다
         // AI가 쓴 문항만 v5 규칙(출처 질문·묘사·평가 질문·묶음 질문·문항 수)으로 점검해 알려 준다
@@ -2871,7 +2876,7 @@ async function condense(d, progress) {
     progress(k + 1, chunks.length);
     const r = await streamOnce([
       { role: 'system', content: '너는 조사·감사 실무자를 돕는다. 긴 자료에서 사건 판단에 필요한 사실만 원문 그대로 뽑는다. 판단하거나 지어내지 않는다.' },
-      { role: 'user', content: `## 줄일 자료: ${d.name} (${k + 1}/${chunks.length}부분)\n${fenceSources(chunk)}\n\n## 지금 할 일\n위 "줄일 자료" 부분에 적힌 내용만 보고, 사건과 관련된 사실만 한 줄에 하나씩 쓴다. 이 부분에 없는 내용은 쓰지 않는다.\n- 형식: - (누가) 무엇을 했다/진술했다 — 원문: "원문에서 그대로 따온 짧은 말"\n- 날짜·시각·이름·숫자·발언은 원문 글자 그대로 쓴다. 누가 한 말인지(진술자·작성자)를 꼭 밝힌다.\n- 누군가 자기 행동을 인정하거나 일부 인정한 말(예: "정확히는 기억나지 않지만 ~한 건 맞다")은 빠뜨리지 말고 원문 그대로 쓴다. 욕설·비속어도 고치지 말고 원문 글자 그대로 쓴다.\n- 서식 문구, 사건과 관계없는 일반 내용은 뺀다. 관련 내용이 없으면 "- 관련 내용 없음"만 쓴다.` }
+      { role: 'user', content: `## 줄일 자료: ${d.name} (${k + 1}/${chunks.length}부분)\n${fenceSources(chunk)}\n\n## 지금 할 일\n위 "줄일 자료" 부분에 적힌 내용만 보고, 사건과 관련된 사실만 한 줄에 하나씩 쓴다. 이 부분에 없는 내용은 쓰지 않는다.\n- 형식: - (누가) 무엇을 했다/진술했다 — 원문: "원문에서 그대로 따온 짧은 말"\n- 날짜·시각·이름·숫자·발언은 원문 글자 그대로 쓴다. 누가 한 말인지(진술자·작성자)를 꼭 밝힌다.\n- 누군가 자기 행동을 인정하거나 일부 인정한 말(예: "정확히는 기억나지 않지만 ~한 건 맞다")과 부인한 말(예: "~한 적이 없다")은 어느 쪽도 빠뜨리지 말고 원문 그대로 쓴다. 욕설·비속어도 고치지 말고 원문 글자 그대로 쓴다.\n- 서식 문구, 사건과 관계없는 일반 내용은 뺀다. 관련 내용이 없으면 "- 관련 내용 없음"만 쓴다.` }
     ], [], document.createElement('div'), { options: { temperature: 0.1, num_predict: 2000 } });  // 뽑기는 들쭉날쭉하지 않게
     out.push(r.content.trim());
   }

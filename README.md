@@ -110,7 +110,8 @@ jogamdo/
 
 ## 상시 점검(CI)
 
-- `./scripts/ci.sh` 하나로 전체 점검을 돌립니다: 배포 전 점검(`preflight.sh`) → 배포 전 리뷰 결함 재현기(원문 훼손·데이터 소실·주입 4건, 원문 대조 반례 9건이 모두 0건이어야 통과) → 오프라인 잠금 우회 실측(`scripts/regress/guard_baseline.json`에 없는 새 우회 경로가 생기면 실패).
+- `./scripts/ci.sh` 하나로 전체 점검을 돌립니다: 배포 전 점검(`preflight.sh`, 화면 시험 포함) → 배포 전 리뷰 결함 재현기(원문 훼손·데이터 소실·주입 4건, 원문 대조 반례 9건이 모두 0건이어야 통과) → 오프라인 잠금 우회 실측(`scripts/regress/guard_baseline.json`에 없는 새 우회 경로가 생기면 실패).
+- 화면 시험(`scripts/test_screen.mjs`)은 브라우저 없이 `web/index.html`과 화면 스크립트를 그대로 열어, 미확인 값이 있으면 저장 단추가 잠기는지와 피신고인이 부인한 가상 사건의 보고서에 하지 않은 인정이 들어가지 않는지를 봅니다. 인정 문구 규칙을 고칠 때는 `scripts/test_admission.mjs`의 부인·인정 답 묶음에 새 예를 더하세요.
 - 저장소를 받은 뒤 `git config core.hooksPath .githooks`를 한 번 실행하면 커밋·푸시 때마다 `ci.sh`가 돌고, 실패하면 커밋·푸시가 멈춥니다.
 - GitHub에 올리면 `.github/workflows/preflight.yml`이 macOS 러너에서 `npm ci --ignore-scripts` 후 같은 `ci.sh`를 돌립니다. 병합 차단은 저장소 설정의 브랜치 보호 규칙에서 `ci` 작업을 필수로 지정해야 합니다.
 - 공급망: `mcp/node_modules`가 잠금 파일과 버전·출처(npm 공식 저장소)·sha512까지 같은지, 맥 보조 바이너리가 `scripts/binaries.sha256`과 같은지 preflight가 확인합니다. 윈도우 번들은 만들 때마다 `scripts/check_bundle.py`가 검사 보고서와 해시 목록을 zip 옆에 남깁니다(`./scripts/ci.sh --bundle <zip>`로 다시 검사).

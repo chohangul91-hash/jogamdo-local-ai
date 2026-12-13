@@ -1034,26 +1034,122 @@ function quotesOf(c) {
   return qs.length ? qs : [c.replace(/\([^)]*\)/g, ' ').replace(/["“”]/g, '').trim()];
 }
 
-// 피신고인이 자기에게 불리한 일을 (일부라도) 인정하는 말투. 소형 모델이 "정확한 표현은 기억나지 않지만 ~한 건 맞다"를 부인으로 읽는 일이 많아 코드로 찾는다
-const ADMIT = /인정(합니다|해요|하고|했|한다|합|하겠)|맞(습니다|아요|다고|는 ?것 ?같|긴 ?합|기는)|사실(입니다|이에요|이긴)|(했|한|하였)(던)? ?(것|거|건) ?(같|맞)|했을 ?(수도|거|것)|(한|했던) ?적[이은] ?있|(?:말|발언|행동)(?:은|는|을)?\s*(?:했|하였)습니다/;
-const MITIGATE = /죄송|사과|잘못|반성|후회/;
+// ---------- 피신고인 답에서 인정으로 볼 만한 말 찾기 ----------
+// 소형 모델이 "정확한 표현은 기억나지 않지만 ~한 건 맞다"를 부인으로 읽는 일이 많아 코드로 찾아 준다.
+// 찾은 말은 '인정 여부를 확인할 답'일 뿐이다. 부인·남 얘기가 섞이면 부인한 사람이 인정한 것으로 읽히므로, 애매하면 고르지 않는다
+// (답 전체는 사건 자료에 그대로 들어가 모델과 조사관이 따로 본다).
+// 행위를 부정하는 말이 아닌 부정 표현: "적절하지 않은 말", "결재 없이", "고의가 아닌 실수로", "해서는 안 될 말"
+const SOFT_NEG = /(?:적절|정당|온당|합당|타당|바람직|신중|공정|올바르|옳|좋|곱)(?:하)?지(?:는|도|가)?\s*(?:않|못)\S*|없이|수(?:가|는|도)?\s*없어서?(?=\s)|지\s*(?:않|말)(?:아야|았어야)\s*(?:할|했을|하는)|(?:서는|면)\s*안\s*[되될됐]\S*|(?:고의|의도|일부러|악의|진심|본의)\S*\s*(?:아닌|없는|없던|아니게)|모르게/g;
+const DENY_WORD = /않|없|아니|아닙|아녜|(?<!잘)못(?=\s|[하했합])|(?<![가-힣])안\s*(?:했|하|한|그|때|밀|던)|몰랐|모릅|무근|부인(?:합|하|했)/;
+// 기억·의도를 부정하는 말은 행위를 부인한 것이 아니다
+const NOT_ACT = /기억|생각나|떠오르|의도|고의|악의|뜻은|모르|모릅|몰랐/;
+const SELF_SUBJ = /(?:^|\s)(?:제가|저는|저도|저희가|저희는|본인이|본인은|본인도|내가|나는|제\s)/;
+const OTHER_SUBJ = /(?:신고인|피해자|상대방?|누군가|누가|그쪽|그\s*(?:사람|분|직원|친구)|다른\s*(?:사람|직원|분)|참고인|목격자|동료|직원|사람들|담당자|[가-힣]{2,4}\s*(?:씨|님|사원|주임|대리|과장|팀장|부장|코치|감독|선수|위원|주무관))(?:들)?(?:이|가|께서|은|는|도)(?=\s)|(?:쪽|측|업체|거래처|회사|부서)에서(?:는|도)?(?=\s)/;
+const THEIR_WORDS = /(?:말|진술|주장|내용|이야기|얘기|신고서|기재)(?:이|은|는|가|도)?\s*(?:전부|모두|다|대체로|일부는?)?\s*(?:맞|사실)/;  // "신고인이 말한 내용이 맞습니다"
+const BLAME = /오해|착각|모함|음해|과장|지어|꾸[며민]|거짓|앙심|혼동|잘못\s*(?:들|알|본|보|기억|된\s*(?:것|거|건))/;
+const REPORTED = /^.*(?:다|라|냐)고\s*(?:하는|하던|하지|하나|합니다|주장|들었|전해)\S*\s*/;
+const ADMIT_CLEAR = /(?<![불미])인정(?:합니다|해요|하고|하며|하겠|한다|했습니다|합)|시인(?:합|하|했)|맞(?:습니다|아요|는\s*것\s*같|긴\s*(?:합|하)|기는|지만|다고\s*(?:생각|봅|보))|사실(?:입니다|이에요|이긴|이고|이지만|이며)|(?:것|거|건|점)(?:은|는|이)?\s*(?:맞|사실(?!\s*무근|과|이\s*아))|기는?\s*(?:했|하였)/;
+const PAST = '[' + Array.from({ length: 399 }, (_, i) => String.fromCharCode(0xAC00 + i * 28 + 20)).filter(c => !'있겠'.includes(c)).join('') + ']';  // 지난 일을 말하는 글자(했·렀·쳤 …): 받침 ㅆ 가운데 있·겠만 뺀다
+const ADMIT_GUESS = new RegExp(`(?<!인\\s{0,2})(?:것|거|건)\\s*같|${PAST}을\\s*(?:수도|지도|것|거|겁)|(?:적|사실|바)(?:이|은|도)?\\s*있`);
+const PAST_END = new RegExp(`${PAST}(?:습니다만?|어요|지요|죠|지만|는데|으나)[,.!]?$`);
+const ADVERSE = /욕|폭언|고함|막말|반말|비속어|모욕|비하|협박|위협|소리(?:를|도)?\s*(?:질|지르|쳤)|때[리렸린]|폭행|밀[었쳤친치]|던[졌진지]|꼬집|만[졌진지]|성희롱|추행|배제|제외했|따돌|뺐|누락|빠뜨|허위|조작|위조|횡령|유용|사적으로|개인적?\s*(?:용도|카드|계좌|으로)|(?:결재|승인|허락|동의)\s*없이|금품|접대|향응|실수로|새끼|병신|미친|꺼져|닥[쳐치]|XX|××/;
+const YES = /^(?:네|예|넵|그렇습니다|그랬습니다|맞습니다|사실입니다)(?=$|[\s,.])/;
+const ASK_ACT = new RegExp(`(?:한|된|은|던|친|린|준|쓴|간|낸|본)\\s*(?:사실|적|것|일)|${PAST}(?:습니까|나요|어요|지요|죠)`);  // "~한 사실이 있습니까", "~하였습니까"
+const ASK_OPEN = /어떤|어떻게|무엇|무슨|왜|언제|누가|누구|어디|몇|얼마|이유|경위|설명|말씀/;
+const ASK_FORMAL = /거부권|변호인|조력|신뢰관계인|열람|날인|조서/;  // 조사 절차를 묻는 말
+const MITIGATE = /죄송|미안|사과|반성|후회|잘못(?:했|하였|한|을|이|입|은)/;
 
-// 질문 맥락을 함께 주어 짧은 답의 인정 범위를 화면에서 확인할 수 있게 한다.
-function statementMatches(sources, pattern, max) {
-  const out = [];
-  if (max <= 0) return out;
-  for (const s of sources) {
-    if (sourceRole(s, sources) !== '피신고인') continue;
-    for (const b of quoteBlocks(s.text)) {
-      if (b.ask || !pattern.test(b.text)) continue;
-      out.push({ name: s.name, line: (b.qa ? '답 ' : '') + b.text, question: b.question ? '문 ' + b.question : '' });
-      if (out.length >= max) return out;
-    }
+// 답을 뜻이 바뀌는 자리(문장 끝, ~지만, ~는데, 부정어 뒤 ~고)에서 나눈다: "욕은 했지만 | 때리지는 않았습니다"
+const answerClauses = text => String(text || '').normalize('NFC').replace(/\s*\n\s*/g, ' ')
+  .split(/(?<=[.!?。])\s+|(?<=지만|다만|[는은한인던]데|[했았었였겠]으나)[,\s]+|(?<=(?:않|없|아니|않았|없었|아니었)(?:고|으며|며))[,\s]+/)
+  .map(c => c.trim()).filter(Boolean);
+const deniesAct = c => { const t = c.replace(SOFT_NEG, ' '); return DENY_WORD.test(t) && !NOT_ACT.test(t); };
+const aboutOther = c => OTHER_SUBJ.test(c) && !SELF_SUBJ.test(c) && !THEIR_WORDS.test(c);
+// 두 글이 같은 일을 말하는지: 흔한 말을 뺀 낱말 안의 두 글자 조각이 하나라도 겹치는지 본다("욕"은 한 글자라 따로 본다)
+const EMPTY_WORD = /^(?:(?:하였|했|한|하|있|없|않|그런|그렇|그랬|맞|피?신고인|참고인|진술|사실|인정|저|제|본인|전혀|절대).*|네|예)$/;
+function wordPieces(t) {
+  const out = new Set();
+  for (const w of t.normalize('NFC').split(/[^가-힣]+/)) {
+    const k = w.replace(EMPTY_WORD, '').replace(/(?:하였|했|하지|한|하는)?(?:습니[까다]만?|지만|는데)?$/, '');
+    if (/욕|쌍시옷|비속어/.test(k)) out.add('욕');
+    for (let i = 0; i < k.length - 1; i++) out.add(k.slice(i, i + 2));
   }
   return out;
 }
-function admissionsOf(sources, max = 15) { return statementMatches(sources, ADMIT, max); }
-function mitigationsOf(sources, max = 15) { return statementMatches(sources, MITIGATE, max); }
+const sharesWord = (a, b) => { const y = wordPieces(b); return [...wordPieces(a)].some(x => y.has(x)); };
+const bareAnswer = c => !wordPieces(c).size;  // "네, 맞습니다", "제가 했습니다"처럼 질문을 봐야 무슨 일인지 정해지는 답
+const withAsk = (c, question) => (bareAnswer(c) ? c + ' ' + question : c);
+
+// 답 하나에서 인정으로 볼 만한 마디를 고른다. question 은 바로 앞 질문(없으면 '')
+function admittedClauses(answer, question = '') {
+  const parts = answerClauses(answer), denied = parts.filter(deniesAct);
+  const q = String(question || '').normalize('NFC');
+  const yesNo = !!q && ASK_ACT.test(q) && !ASK_OPEN.test(q) && !DENY_WORD.test(q) && !(ASK_FORMAL.test(q) && !ADVERSE.test(q));
+  return parts.filter(raw => {
+    const c = raw.replace(REPORTED, '').replace(SOFT_NEG, ' ').trim();
+    if (!c || DENY_WORD.test(c) || aboutOther(raw)) return false;
+    if (bareAnswer(raw) && !/인정|시인/.test(c) && (YES.test(raw) || ADMIT_CLEAR.test(c))) return (q ? yesNo : parts.length > 1) && !denied.some(d => !q || bareAnswer(d) || sharesWord(d, q));
+    const word = (c.match(ADVERSE) || [])[0];
+    if (ADMIT_CLEAR.test(c)) {
+      // 물은 일은 부인하면서 다른 일만 맞다고 한 답은 고르지 않는다: "술을 따라 준 것은 맞지만 손을 잡지는 않았습니다", "아니오. 사전에 받은 견적서가 맞습니다"
+      const refused = /^아니|^아닙/.test(parts[0]) || (!!q && denied.some(d => sharesWord(d, q)));
+      return !refused || /인정|시인/.test(c) || (!!word && !denied.some(d => d.includes(word))) || (!!q && sharesWord(c, q) && !/^아니|^아닙/.test(parts[0]));
+    }
+    if (BLAME.test(c)) return false;
+    // 여기부터는 말투만으로는 무엇을 인정했는지 알 수 없는 답이다: 같은 답에서 부인하고 있으면 고르지 않는다
+    if (denied.length && !(word && !denied.some(d => d.includes(word)))) return false;
+    if (ADMIT_GUESS.test(c)) return !!word || yesNo;
+    if (PAST_END.test(c)) return !!word || (yesNo && (YES.test(raw) || bareAnswer(raw) || sharesWord(c, q)));
+    return false;
+  });
+}
+function respondentAnswers(sources) {
+  const out = [];
+  for (const s of sources) if (sourceRole(s, sources) === '피신고인') for (const b of quoteBlocks(s.text)) if (!b.ask) out.push({ ...b, name: s.name });
+  return out;
+}
+// 질문 맥락을 함께 주어 짧은 답의 인정 범위를 화면에서 확인할 수 있게 한다. 너무 많으면 불리한 낱말이 든 답을 먼저 남긴다.
+function statementMatches(sources, match, max) {
+  if (max <= 0) return [];
+  let hits = respondentAnswers(sources).filter(match);
+  if (hits.length > max) {
+    const keep = new Set([...hits].sort((a, b) => ADVERSE.test(b.text + b.question) - ADVERSE.test(a.text + a.question)).slice(0, max));
+    hits = hits.filter(b => keep.has(b));
+  }
+  return hits.map(b => ({ name: b.name, line: (b.qa ? '답 ' : '') + b.text, question: b.question ? '문 ' + b.question : '' }));
+}
+function admissionsOf(sources, max = 15) { return statementMatches(sources, b => admittedClauses(b.text, b.question).length > 0, max); }
+function mitigationsOf(sources, max = 15) {
+  return statementMatches(sources, b => answerClauses(b.text).some(c => MITIGATE.test(c) && !BLAME.test(c) && !DENY_WORD.test(c.replace(SOFT_NEG, ' ')) && !aboutOther(c)), max);
+}
+
+// 결과물이 "피신고인은 …을 인정하였다"(또는 "맞다고 진술하였다")라고 썼는데 피신고인 답에서 그런 말을 찾지 못한 문장을 고른다.
+// 부인한 사람을 인정한 사람으로 적는 것이 가장 무거운 오류라, 하나라도 있으면 사람이 원문을 확인할 때까지 저장을 막는다(부르는 쪽).
+function unsupportedAdmissions(text, sources) {
+  const answers = respondentAnswers(sources);
+  if (!answers.length) return [];
+  const pick = f => answers.flatMap(b => f(b).map(c => withAsk(c, b.question)));
+  const admitted = pick(b => admittedClauses(b.text, b.question));
+  const denied = pick(b => answerClauses(b.text).filter(deniesAct));
+  const stated = pick(b => answerClauses(b.text).filter(c => !deniesAct(c) && !aboutOther(c)));  // 다툼 없는 설명("업무 지시 발언은 했습니다")
+  const names = sources.filter(s => sourceRole(s, sources) === '피신고인').flatMap(s => [...s.text.matchAll(/(?:진술인|피신고인|성\s*명)\s*[:：]?\s*([가-힣]{2,4})(?=[\s(,]|$)/gm)].map(m => m[1]));
+  const WHO = new RegExp(`(피신고인|신고인|참고인|피해자|관계인|목격자|기관${names.length ? '|' + [...new Set(names)].join('|') : ''})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(은|는|도|이|가)(?=\\s)`, 'g');
+  const out = [];
+  for (const raw of String(text || '').normalize('NFC').split(/(?<=[.!?。])\s+|\n+/)) {
+    const line = raw.replace(/\[[^\[\]\n]*\]/g, '').replace(/["“]([^"”\n]*)["”]/g, '$1').trim();
+    for (const m of line.matchAll(/(?<![불미])(?:인정|시인|자인|자백)(?:하였|했|하고|하며|하면서|하나|하지만|한다|한\s*(?:바|점|사실)|하는\s*(?:취지|진술|답)|함)|(?:맞다|사실이라)고\s*(?:진술|답|인정)/g)) {
+      const before = line.slice(0, m.index), subj = [...before.matchAll(WHO)];
+      const main = subj.filter(x => /[은는도]/.test(x[2])).at(-1) || subj.at(-1);  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
+      if (!main || !(main[1] === '피신고인' || names.includes(main[1]))) continue;
+      const claim = before.slice(main.index + main[0].length);
+      const near = list => list.some(c => sharesWord(claim, c));
+      const negative = DENY_WORD.test(claim.replace(SOFT_NEG, ' ')) && !NOT_ACT.test(claim);  // "알리지 않은 사실을 인정하였다"
+      const ok = negative ? near(denied) || near(admitted) : near(admitted) || (!near(denied) && (admitted.length > 0 || near(stated)));
+      if (!ok) { out.push(line.slice(0, 120)); break; }
+    }
+  }
+  return [...new Set(out)];
+}
 
 const VERDICTS = ['확인(양측 일치)', '확인(독립 자료)', '확인(본인 인정)', '진술 충돌', '한쪽 진술뿐', '자료 없음'];
 
@@ -1078,8 +1174,20 @@ function checkRow(cells, sources) {
   if (kinds.includes('확인(양측 일치)') && /전해\s*들/.test(rep) && !/직접/.test(rep)) problems.push('신고인 측이 전해 들은 말이라 양측 일치로 보기 어려움');
   if (kinds.includes('확인(본인 인정)') && empty(resp)) problems.push('본인 인정인데 피신고인 칸이 비어 있음');
   if (kinds.includes('확인(독립 자료)') && empty(other)) problems.push('독립 자료인데 관계인·자료 칸이 비어 있음');
-  if (kinds.length && !kinds.some(k => k.startsWith('확인')) && !empty(resp) && ADMIT.test(resp) && !/정확|표현|구체|문구|단어/.test(cells[0]))
-    problems.push('피신고인 칸에 인정하는 말이 있음 — 인정한 행위는 확인(본인 인정)일 수 있음');
+  if (!empty(resp)) {
+    const answers = respondentAnswers(sources);
+    // 따온 말이 든 답 전체를 질문과 함께 보고 판단하되, 따온 부분에 걸친 마디만 센다
+    const said = quotesOf(resp).map(q => {
+      const b = answers.find(x => containsQuoteKey(x.text, squash(q))), k = squash(q);
+      const touch = c => { const x = squash(c); return k.includes(x) || x.includes(k); };
+      return { admit: (b ? admittedClauses(b.text, b.question) : admittedClauses(q)).some(touch), deny: answerClauses(b ? b.text : q).some(c => deniesAct(c) && touch(c)) };
+    });
+    const admits = said.some(x => x.admit);
+    if (kinds.length && !kinds.some(k => k.startsWith('확인')) && admits && !/정확|표현|구체|문구|단어/.test(cells[0]))
+      problems.push('피신고인 칸에 인정으로 볼 수 있는 말이 있음 — 무엇을 인정했는지 원문 확인 필요');
+    if (kinds.includes('확인(본인 인정)') && !admits && said.some(x => x.deny) && !DENY_WORD.test(cells[0]))
+      problems.push('본인 인정인데 피신고인 칸의 말은 부인하는 말임');
+  }
   return problems;
 }
 
@@ -1458,7 +1566,8 @@ function stripLeadingHeading(text) {
 // ---------- 보고서 단계 공통 처리(화면 web/index.html 과 하네스 samples/harness/run.mjs 가 함께 쓴다) ----------
 // 화면에 있던 함수를 옮겨 왔다. 하네스가 화면과 같은 입력·후처리로 돌아야 채점 결과를 화면 결과와 비교할 수 있어서다.
 // 화면에도 같은 이름의 function 이 남아 있으면 뒤에 읽히는 화면 쪽이 쓰인다(동작 변화 없음). 화면 쪽을 지우면 이것이 쓰인다.
-// 피신고인의 인정 발언은 질문과 함께 준다(짧은 답 "네, 맞습니다"만 주면 무엇을 인정했는지 모델이 지어 붙인다).
+// 피신고인 답 가운데 인정으로 볼 만한 것은 질문과 함께 준다(짧은 답 "네, 맞습니다"만 주면 무엇을 인정했는지 모델이 지어 붙인다).
+// 프로그램이 고른 것일 뿐이므로 "인정한 답"이라고 부르거나 "그런 사실이 없다고 쓰지 말라"고 시키지 않는다.
 // 사과·반성 발언은 '감경 사정 후보'로 따로 준다. 사과했다고 그 행위가 있었다고 단정하게 하지 않으려고 "확인된다" 지시를 붙이지 않는다.
 function admitBlock(admits, mitigations) {
   const qa = a => {
@@ -1466,8 +1575,8 @@ function admitBlock(admits, mitigations) {
     return `- ${q ? `문: "${q}" / ` : ''}답: "${ans}" (${a.name})`;
   };
   let out = '';
-  if (admits.length) out += '\n\n## 피신고인이 인정하거나 일부 인정한 답 (프로그램이 원본에서 그대로 뽑음)\n' + admits.map(qa).join('\n') +
-    '\n이 답이 다루는 행위는 "그런 사실이 없다", "확인되지 않는다"로 쓰지 않는다. 정확한 표현이 기억나지 않는다고 해도 그런 말(예: 욕설, 비속어가 들어간 말)이나 행동을 한 것 자체를 인정했으면, 그 행위는 확인(본인 인정)이다. 확인되지 않는 것은 정확한 표현뿐이다. 무엇을 인정했는지는 "문"을 보고 판단하고, 인정하지 않은 부분까지 넓히지는 않는다.';
+  if (admits.length) out += '\n\n## 인정 여부를 확인할 답 (프로그램이 피신고인 답에서 말투만 보고 뽑음. 인정으로 확정된 것이 아님)\n' + admits.map(qa).join('\n') +
+    '\n무엇을 인정했는지, 인정한 것이 맞는지는 "문"과 답 전체를 보고 판단한다. 인정한 범위만 인정으로 쓰고, 인정하지 않은 부분까지 넓히지 않는다. 정확한 표현은 기억나지 않는다면서 그런 말이나 행동을 한 것 자체는 인정했으면, 그 행위는 확인(본인 인정)이고 확인되지 않는 것은 정확한 표현뿐이다. 여기 없는 답에서 부인한 것은 부인한 대로 쓴다.';
   const seen = new Set(admits.map(a => a.name + '\n' + a.line));
   const mit = mitigations.filter(a => !seen.has(a.name + '\n' + a.line));
   if (mit.length) out += '\n\n## 감경 사정 후보 (피신고인의 사과·반성 발언, 프로그램이 원본에서 그대로 뽑음)\n' + mit.map(qa).join('\n') +
@@ -1675,6 +1784,8 @@ function extractiveCondense(doc, query = '', maxChars = 6000) {
   const MONEY_RE = /\d[\d,]*\s*(?:만\s*|억\s*)?원/;
   const PERSON_RE = /[가-힣]{2,4}\s*(?:선수|코치|감독|회장|사무처장|사무국장|위원장|팀장|과장|부장|이사|주무관)|(?:신고인|피신고인|참고인|피해자|진술인)\s*[:：]?\s*[가-힣]{2,4}/;
   const QUOTE_RE = /["“][^"”\n]{3,}["”]/;
+  // 인정하는 말만 점수를 주면 긴 자료를 줄일 때 부인한 답이 먼저 빠진다. 둘을 똑같이 남긴다
+  const STANCE_RE = new RegExp([ADMIT_CLEAR, ADMIT_GUESS, /인정|부인|않았습니다|적(?:이|은|도)?\s*없|사실이?\s*없|사실이\s*아니|아닙니다/].map(r => r.source).join('|'));
 
   const scored = units.map(u => {
     let score = 0;
@@ -1687,7 +1798,7 @@ function extractiveCondense(doc, query = '', maxChars = 6000) {
     if (MONEY_RE.test(u.text)) score += 5;
     if (PERSON_RE.test(u.text)) score += 3;
     if (QUOTE_RE.test(u.text)) score += 5;
-    if (ADMIT.test(u.text)) score += 8;
+    if (STANCE_RE.test(u.text)) score += 8;
     if (MITIGATE.test(u.text)) score += 4;
     if (u.idx < 5) score += 6;
     return { ...u, score };
@@ -2204,18 +2315,7 @@ function postStep(task, st, text, sources, opts = {}) {
     if (key === 'progress') { const fp = filterProcedure(t, { details: true }); t = fp.text; changes.push(...fp.changes); }
     // 확인된 사실도 소제목(가. ~ 관련)을 쓰다 "피신고인에게 유리한 사실"에서 번호를 건너뛰는 일이 있어 함께 맞춘다
     if (key === 'statements' || key === 'review' || key === 'facts') t = renumberItems(t);
-    // 확인된 사실에서도 욕설·폭언·쌍시옷 발언을 "맞다고/맞는 것 같다고 진술(답)"한 시인 문장에 "인정" 취지를 과장 없이 명시한다(K11).
-    if (key === 'facts') {
-      const verbalAdmitRe = /((?:욕설|폭언|쌍시옷)[^.!?。\n]{0,40}(?:맞다고|맞는\s*것\s*같다고)\s*(?:진술|답))(하였다|했다|함)(?!\s*하여)/g;
-      t = t.split('\n').map(line => {
-        if (/인정/.test(line)) return line;
-        return line.replace(verbalAdmitRe, (m, stem, end) => {
-          const to = `${stem}하여 해당 발언 사실을 인정${end}`;
-          changes.push({ from: m, to, reason: '발언 시인 진술에 인정 취지 명시' });
-          return to;
-        });
-      }).join('\n');
-    }
+    // 진술 문장에 "인정하였다"를 코드가 써 넣지 않는다. 누가 한 말인지·부정문인지는 글자 모양으로 가릴 수 없어 부인이 인정으로 바뀐다.
     if (key === 'measures') {
       const violName = extractAdmittedViolationName(opts?.conclusionText || '');
       t = t.replace(/(정한|규정한)\s*[○◯△]{2,}/g, (m, verb) => {
@@ -2465,9 +2565,11 @@ function classifyIssue(issue) {
   }
   const rows = text.split('\n').filter(isRow).map(cellsOf);
   const actRows = rows.filter(c => isActRow(c[0]));
-  const isConfirmed = v => (/확인\s*\(/.test(v) && !/⚠/.test(v)) || /인정하는 말이 있음/.test(v);
-  const isWarnedConfirm = v => /확인\s*\(/.test(v) && /⚠/.test(v) && !/인정하는 말이 있음/.test(v);
-  const isUnproven = v => /진술\s*충돌|한쪽\s*진술뿐|자료\s*없음/.test(v) && !/인정하는 말이 있음/.test(v);
+  // 프로그램이 붙인 "인정으로 볼 수 있는 말" 표시는 확인된 행위로 세지 않는다. 다만 사람이 봐야 하므로 기각형으로 단정하지도 않는다
+  const maybeAdmit = v => /인정(?:하는|으로 볼 수 있는) 말이 있음/.test(v);
+  const isConfirmed = v => /확인\s*\(/.test(v) && !/⚠/.test(v);
+  const isWarnedConfirm = v => (/확인\s*\(/.test(v) && /⚠/.test(v)) || maybeAdmit(v);
+  const isUnproven = v => /진술\s*충돌|한쪽\s*진술뿐|자료\s*없음/.test(v) && !maybeAdmit(v);
   const confirmedActs = actRows.filter(c => isConfirmed(c[c.length - 1] || '')).length;
   const warnedActs = actRows.filter(c => isWarnedConfirm(c[c.length - 1] || '')).length;
   const allUnproven = actRows.length > 0 && actRows.every(c => isUnproven(c[c.length - 1] || ''));
@@ -2791,28 +2893,12 @@ function renderStructuredConclusion(issue, k, data, guideItem = null) {
     }).join(' ').replace(/\s{2,}/g, ' ').trim();
     return out;
   };
-  let fc = polishExactUncertainty(cleanStr(norm.facts_confirmed));
+  const fc = polishExactUncertainty(cleanStr(norm.facts_confirmed));
   const fu = polishExactUncertainty(cleanStr(norm.facts_unconfirmed));
-  // K12 보완: 욕설·폭언·쌍시옷 발언을 시인("맞다고 진술")했거나 언어폭력/폭언이 인정되었으면
-  // 부정·유보 없는 긍정 문장으로 행위 인정 취지가 분명히 드러나게 조립한다(없는 사실은 만들지 않는다).
-  const NEG_SENT = /지(?:는|도)?\s*(?:않|아니|못)|수(?:는|가|도)?\s*없|어렵|어려|아니다|아니라고|아니며|아니고|불인정|미인정|불해당|유보|보류|불가|단정하기/;
-  const hasPosVerbalAdmit = text => text.split(/(?<=[.!?。])(?:\s+|$)|\n+/).some(seg =>
-    /(?:욕설|폭언|쌍시옷)/.test(seg) && /인정/.test(seg) && !NEG_SENT.test(seg)
-  );
-  const verbalStmtRe = /((?:욕설|폭언|쌍시옷)[^.!?。\n]{0,40}(?:맞다고|맞는\s*것\s*같다고)\s*진술)(하였다|했다|함)/;
-  const hadVerbalStmt = verbalStmtRe.test(fc);
-  if (hadVerbalStmt && !hasPosVerbalAdmit(fc)) {
-    fc = fc.replace(verbalStmtRe, '$1하여 해당 발언 사실을 인정$2');
-  }
-  const admittedVerbal = verdict.admitted.some(a => /언어폭력|폭언|욕설/.test(a));
-  if (lockedOverall !== '불인정' && lockedOverall !== '보류' && (hadVerbalStmt || admittedVerbal) && !hasPosVerbalAdmit(fc)) {
-    const word = /쌍시옷/.test(fc) ? '쌍시옷 발언' : /욕설/.test(fc) ? '욕설' : '폭언';
-    const addLine = `이에 따라 피신고인이 ${word}을 한 사실은 인정된다.`;
-    fc = fc ? `${fc.replace(/\s+$/, '')} ${addLine}` : addLine;
-  }
   const lead = fc && !/^위\s*3\.\s*확인된\s*사실/.test(fc) ? `위 3. 확인된 사실에서 확인된 바와 같이, ${fc}` : fc;
   const tailUnconf = fu && !/^(?:없음|해당\s*없음|-)$/.test(fu) ? (/^다만/.test(fu) ? fu : `다만 ${fu}`) : '';
-  const sec1 = '(1) 사실의 인정\n' + [lead, tailUnconf].filter(Boolean).join(' ');
+  // 사실 인정 문장은 모델 초안이나 조사관만 쓴다. 비어 있으면 코드가 지어 채우지 않고 빈칸 표시를 남긴다.
+  const sec1 = '(1) 사실의 인정\n' + ([lead, tailUnconf].filter(Boolean).join(' ') || '[인정한 사실 확인 필요]');
 
   const ruleApplied = cleanStr(norm.rule_applied);
   const ruleNotes = cleanStr(norm.rule_notes);
@@ -3150,4 +3236,4 @@ function buildFollowupMessages({ system = '', messages = [], savedDocs = [], sou
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages };
+if (typeof module !== 'undefined') module.exports = { extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages };

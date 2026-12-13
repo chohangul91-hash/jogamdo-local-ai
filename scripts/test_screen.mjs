@@ -1,0 +1,191 @@
+// 화면 시험(노드만, 외부 패키지 없음). 사용법(저장소 루트): node scripts/test_screen.mjs [저장소 경로]
+// web/index.html 과 거기서 부르는 스크립트를 scripts/fake_dom.mjs 로 그대로 열고, 가짜 모델로 업무를 끝까지 돌린다.
+// 저장 잠금(미확인 값·판단 체크리스트)을 실제로 연결하는 곳이 web/app.js 라서, 함수만 따로 시험해서는 풀린 것을 알 수 없다.
+// 자료는 모두 지어낸 것이다.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openScreen } from './fake_dom.mjs';
+
+const ROOT = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
+const rejected = [];
+process.on('unhandledRejection', e => rejected.push(e));
+
+const json = v => ({ ok: true, status: 200, statusText: 'OK', json: async () => v, text: async () => JSON.stringify(v) });
+// 화면을 열고 초기화가 끝날 때까지 기다린다. model(마지막 지시문, 요청) → 모델 답
+async function open({ model = () => '', prompt } = {}) {
+  const calls = [];
+  const fetch = async (url, opts = {}) => {
+    url = String(url);
+    const body = typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
+    if (url.endsWith(':11434/api/tags')) return json({ models: [{ name: 'fake-model' }] });
+    if (url.endsWith(':11434/api/chat')) {
+      calls.push(body);
+      const out = model(body.messages.at(-1).content, body);
+      const bytes = new TextEncoder().encode(JSON.stringify({ message: { content: out }, done: true, eval_count: 1, eval_duration: 1e9 }) + '\n');
+      let sent = false;
+      return { ...json({}), body: { getReader: () => ({ read: async () => (sent ? { done: true } : (sent = true, { done: false, value: bytes })), cancel: async () => {} }) } };
+    }
+    if (url.includes(':11434')) return json({ models: [] });
+    if (url === '/api/state') return json(opts.method === 'PUT' ? { rev: 2 } : { projects: [], chats: [], settings: {}, rev: 1 });
+    if (url === '/api/home') return json({ home: '/home/test' });
+    if (url === '/api/config') return json({ ctx: 40960, engine: 'ollama', regs: 0 });
+    if (url === '/api/mcp/tools') return json({ servers: [] });
+    if (url.startsWith('/api/regs/verify')) return json({ citations: [] });
+    if (url.startsWith('/api/regs/search')) return json({ articles: [] });
+    if (url.startsWith('/api/regs')) return json({ regs: [] });
+    return json({});
+  };
+  const s = openScreen(ROOT, { fetch, asks: { prompt } });
+  await until(() => s.run('stateLoaded') && !s.run('initBusy') && s.$('model').value, '화면이 열리지 않음');
+  return { ...s, calls };
+}
+async function until(cond, why, ms = 10000) {
+  for (const t0 = Date.now(); !cond();) {
+    if (rejected.length) throw rejected[0];
+    if (Date.now() - t0 > ms) throw new Error(why);
+    await new Promise(r => setTimeout(r, 5));
+  }
+}
+const buttons = (s, re) => s.$('msgs').querySelectorAll('button').filter(b => re.test(b.textContent));
+const button = (s, re) => { const b = buttons(s, re); assert.equal(b.length, 1, `단추 ${re} 가 ${b.length}개`); return b[0]; };
+// 끝난 결과물 하나가 든 대화를 연다(저장된 대화를 다시 열 때와 같은 길)
+function show(s, msg) {
+  s.ctx.__m = msg;
+  s.run(`{ const c = { id: uid(), title: '시험', task: __m.task, projectId: null, messages: [{ role: 'user', content: '작성해줘' }, __m] };
+    state.chats = [c]; currentId = c.id; renderMsgs(); }`);
+  return s.run('state.chats[0].messages[1]');
+}
+
+const SAVE = /^한글\(\.hwpx\)/, APPROVE = /^원문 확인 후 승인/;
+const tests = [];
+const t = (name, fn) => tests.push([name, fn]);
+
+t('화면이 오류 없이 열리고 스크립트 4개를 모두 부른다', async () => {
+  const s = await open();
+  assert.deepEqual(s.scripts, ['tasks.js', 'checks.js', 'gates.js', 'app.js']);
+  assert.equal(s.$('stateDlg').open, false);
+  assert.deepEqual(s.said, []);
+});
+
+t('스크립트끼리 같은 이름의 함수가 없다(뒤 파일이 앞 파일의 검사를 말없이 바꾸지 않게)', () => {
+  const seen = {};
+  for (const f of ['tasks', 'checks', 'gates', 'app']) {
+    for (const m of fs.readFileSync(path.join(ROOT, 'web', f + '.js'), 'utf8').matchAll(/^(?:async )?(?:function\*?|const|let|class)\s+([\w$]+)/gm)) (seen[m[1]] ??= []).push(f + '.js');
+  }
+  assert.deepEqual(Object.entries(seen).filter(([, v]) => v.length > 1), []);
+});
+
+t('미확인 값이 있으면 저장·다음 업무가 잠기고, 승인과 판단 확인을 모두 해야 열린다', async () => {
+  let who = null;
+  const s = await open({ prompt: () => who });
+  const m = show(s, { role: 'assistant', task: 'report', parts: [{ title: 'x', slot: 'facts', text: 'y' }], content: '가. 피해액은 5억 원이다.',
+    check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } });
+  assert.equal(button(s, SAVE).disabled, true, '미확인 값이 있는데 저장 단추가 열려 있음');
+  s.run('openExport(state.chats[0].messages[1])');  // 단추를 거치지 않고 저장 창을 부르는 길도 막혀야 한다
+  assert.equal(s.$('exportDlg').open, false, '미확인 값이 있는데 저장 창이 열림');
+  button(s, APPROVE).click();
+  assert.equal(button(s, SAVE).disabled, true, '승인을 취소했는데 저장 단추가 열림');
+  who = '홍가상';
+  button(s, APPROVE).click();
+  assert.equal(m.bApproval.by, '홍가상');
+  assert.equal(button(s, SAVE).disabled, true, '판단 체크리스트를 안 했는데 저장 단추가 열림');
+  s.run('openExport(state.chats[0].messages[1])');
+  assert.equal(s.$('exportDlg').open, false, '판단 체크리스트를 안 했는데 저장 창이 열림');
+  const box = s.$('msgs').querySelector('.judgment');
+  const checks = box.querySelectorAll('input[type=checkbox]');
+  checks.slice(1).forEach(x => x.click());
+  box.querySelector('input[type=text]').value = '홍가상';
+  box.querySelector('button').click();
+  assert.equal(button(s, SAVE).disabled, true, '체크리스트 일부만 확인했는데 저장 단추가 열림');
+  checks[0].click();
+  box.querySelector('button').click();
+  assert.equal(button(s, SAVE).disabled, false, '모두 확인했는데 저장 단추가 잠겨 있음');
+  button(s, SAVE).click();
+  assert.equal(s.$('exportDlg').open, true);
+  s.$('exportDlg').close();
+  m.content += ' 피해액은 7억 원이다.';
+  s.run('renderMsgs()');
+  assert.equal(button(s, SAVE).disabled, true, '승인 뒤 본문이 바뀌었는데 저장 단추가 열려 있음');
+});
+
+t('다음 업무로 넘기는 단추도 같은 조건으로 잠긴다', async () => {
+  const s = await open();
+  const id = s.run('TASKS.find(t => t.next && t.export)?.id');
+  show(s, { role: 'assistant', task: id, parts: [{}], content: '본문', check: { checked: 0, missing: [], b: [{ gate: 'G4', kind: '이름', raw: '이몽룡' }] } });
+  assert.equal(button(s, /이어가기 →$/).disabled, true);
+});
+
+/* ---------- 부인한 사건으로 보고서를 처음부터 끝까지 ---------- */
+const CASE = [
+  { name: '신고서.txt', role: '신고인', text: '신고인: 이나래\n피신고인: 정다온\n피신고인 정다온 팀장이 2026. 4. 1. 주간회의에서 신고인에게 욕설을 하였습니다.' },
+  { name: '신고인_문답조서.txt', role: '신고인', text: '진술인: 이나래 (신고인)\n문 욕설을 들었습니까?\n답 네, 쌍시옷이 들어간 욕설을 1회 들었습니다.' },
+  { name: '피신고인_문답조서.txt', role: '피신고인', text: '진술인: 정다온 (피신고인)\n문 신고인에게 욕설을 한 사실이 있습니까?\n답 저는 욕설을 하지 않았습니다. 신고인이 오해한 것 같습니다.\n문 회의에서 어떤 말을 하였습니까?\n답 업무 지시 발언은 했습니다. 욕설은 전혀 하지 않았습니다.' },
+  { name: '참고인_확인서.txt', role: '참고인', text: '작성자: 한가람 (시설팀 사원)\n정다온 팀장이 이나래 주임에게 쌍시옷이 들어간 욕설을 1회 한 것이 맞습니다.' },
+];
+const TABLE = `#### 신고취지 1: 욕설
+| 세부사실 | 신고인 측 진술 | 피신고인 진술 | 관계인·자료 | 판정 |
+| --- | --- | --- | --- | --- |
+| 욕설을 한 사실 | "쌍시옷이 들어간 욕설을 1회 들었습니다"(신고인_문답조서.txt) | "업무 지시 발언은 했습니다"(피신고인_문답조서.txt) | "쌍시옷이 들어간 욕설을 1회 한 것이 맞습니다"(참고인_확인서.txt) | 확인(독립 자료) |`;
+const FACTS = `가. 욕설 관련
+참고인은 피신고인이 쌍시옷이 들어간 욕설을 한 것이 맞다고 진술하였다. [참고인_확인서.txt]
+피신고인은 욕설을 하지 않은 것이 맞다고 진술하였다. [피신고인_문답조서.txt]`;
+const CONCL = { s1_facts_confirmed: '참고인은 피신고인이 쌍시옷이 들어간 욕설을 한 것이 맞다고 진술하였다. [참고인_확인서.txt]', s2_facts_unconfirmed: '',
+  s3_elements: [{ e1_act: '언어폭력', e2_element: '언어폭력 행위', e3_fact_and_cite: '참고인 진술 [참고인_확인서.txt]', e4_status: '충족' }],
+  s4_rule_applied: '[적용 조항 확인 필요]', s5_rule_notes: '', s6_discipline_basis: '', s7_discipline_level: '', s8_aggravating: '', s9_mitigating: '' };
+// 단계마다 정해진 글을 돌려주는 가짜 모델. facts 를 바꿔 모델이 잘못 쓴 경우를 흉내 낸다
+const fakeModel = (facts = FACTS) => (ask, body) => {
+  const now = ask.slice(ask.lastIndexOf('## 지금 할 일'));
+  if (body.format) return JSON.stringify(CONCL);
+  if (/새로 판정만/.test(now)) return '판정: 확인(독립 자료)\n이유: 참고인 확인서가 있다.';
+  if (/대조표"만 쓴다/.test(now)) return TABLE;
+  if (/"3\. 확인된 사실"만/.test(now)) return facts;
+  if (/진술요지"만/.test(now)) return '가. 피신고인 (정다온)\n피신고인은 욕설을 하지 않았다고 진술하였다. [피신고인_문답조서.txt]';
+  if (/조치사항 ===/.test(now)) return '=== 조치사항 ===\n가. 추가 확인이 필요하다고 판단된다.\n=== 검토 의견 ===\n가. 결정문 작성 여부: [확인 필요]';
+  if (/기록명/.test(now)) return '';
+  return '가. 정다온은 시설팀 팀장으로 근무하고 있다. [신고서.txt]';
+};
+async function runReport(facts) {
+  const s = await open({ model: fakeModel(facts) });
+  s.ctx.__docs = CASE.map(d => ({ ...d }));
+  s.run(`taskSel = 'report'; $('task').value = 'report'; newChat(); pending = __docs; renderPending(); send('조사결과보고서 작성해줘');`);
+  const idle = () => !s.run('controller');
+  await until(() => idle() && buttons(s, /이 방향으로 계속 작성/).length, '쟁점 확인 카드가 나오지 않음: ' + s.$('msgs').textContent.slice(-300));
+  button(s, /이 방향으로 계속 작성/).click();
+  await until(() => idle() && s.run('current().messages.at(-1).role') === 'assistant', '보고서가 끝나지 않음: ' + s.$('msgs').textContent.slice(-300));
+  return { s, m: s.run('current().messages.at(-1)') };
+}
+const part = (m, slot) => m.parts.find(p => p.slot === slot).text;
+
+t('부인한 사건: 모델에 준 글과 완성된 보고서 어디에도 코드가 만든 인정이 없다', async () => {
+  const { s, m } = await runReport();
+  assert.ok(s.calls.length >= 9, `모델 호출 ${s.calls.length}회`);
+  for (const c of s.calls) {
+    const ask = c.messages.at(-1).content;
+    assert.doesNotMatch(ask, /## 인정 여부를 확인할 답|피신고인이 인정하거나/, '부인만 한 사건인데 인정 후보 목록을 모델에 넘김');
+  }
+  assert.ok(part(m, 'facts').includes('참고인은 피신고인이 쌍시옷이 들어간 욕설을 한 것이 맞다고 진술하였다.'), part(m, 'facts'));
+  assert.ok(part(m, 'facts').includes('피신고인은 욕설을 하지 않은 것이 맞다고 진술하였다.'), part(m, 'facts'));
+  assert.doesNotMatch(m.content, /인정하였|사실은 인정된다|인정으로 볼 수 있는/);
+  assert.ok(!m.check.b.some(x => x.kind === '답에서 찾지 못한 인정'), JSON.stringify(m.check.b));
+});
+
+t('부인한 사건: 모델이 "인정하였다"고 쓰면 확인 대기로 잡아 저장을 잠근다', async () => {
+  const { s, m } = await runReport('가. 욕설 관련\n피신고인은 욕설을 한 사실을 인정하였다. [피신고인_문답조서.txt]');
+  const hit = m.check.b.filter(x => x.kind === '답에서 찾지 못한 인정');
+  assert.equal(hit.length, 1, JSON.stringify(m.check.b));
+  assert.equal(button(s, SAVE).disabled, true);
+  assert.ok(s.$('msgs').textContent.includes('피신고인이 인정했다고 썼지만'), '화면에 경고가 보이지 않음');
+});
+
+let pass = 0;
+for (const [name, fn] of tests) {
+  try {
+    await fn();
+    if (rejected.length) throw rejected[0];
+    pass++; console.log(`[ok] ${name}`);
+  } catch (e) { rejected.length = 0; console.log(`[실패] ${name}: ${String(e?.stack || e).split('\n').slice(0, 3).join(' / ').slice(0, 400)}`); }
+}
+console.log(`RESULT ok=${pass}/${tests.length}`);
+process.exit(pass === tests.length ? 0 : 1);

@@ -37,7 +37,7 @@ if ! (cd "$ROOT" && shasum -a 256 -c --status scripts/binaries.sha256); then
 fi
 echo "  OK: 맥 보조 바이너리 해시 목록(scripts/binaries.sha256) 일치"
 
-echo "=== [2/8] 쉘 스크립트 문법 검증 ==="
+echo "=== [2/8] 쉘·화면 스크립트 문법 검증 ==="
 for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT/install_mac_dock.sh" "$ROOT/scripts/preflight.sh" "$ROOT/scripts/sync_skills.sh" "$ROOT/scripts/build_mac_helpers.sh" "$ROOT/조감도.app/Contents/MacOS/launcher" "$ROOT/조감도 끄기.app/Contents/MacOS/stopper"; do
   if [ ! -f "$f" ]; then
     echo "  [실패] 파일 없음: $f" >&2
@@ -46,6 +46,11 @@ for f in "$ROOT/launch.sh" "$ROOT/stop.sh" "$ROOT/make_windows_bundle.sh" "$ROOT
   zsh -n "$f"
 done
 echo "  OK: 모든 쉘·앱 런처 문법 정상"
+# 화면 스크립트: 문법이 깨지면 화면이 아예 열리지 않는다
+for f in "$ROOT"/web/*.js; do
+  node --check "$f" || { echo "  [실패] 화면 스크립트 문법 오류: $f" >&2; exit 1; }
+done
+echo "  OK: web/*.js 문법 정상"
 
 echo "=== [3/8] kordoc 버전 및 HWP→HWPX(to-hwpx) 변환 검증 ==="
 if [ ! -f "$ROOT/mcp/node_modules/kordoc/package.json" ]; then
@@ -328,10 +333,13 @@ echo "  OK: 보안 경계 회귀 테스트(폴더 허용·실행 파일 열기·
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_state.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 대화 기록 저장 회귀 테스트(scripts/test_state.py)" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_hwpx.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] HWPX·양식 회귀 테스트(scripts/test_hwpx.py)" >&2; exit 1; }
 node "$ROOT/scripts/test_verifier.mjs" >/dev/null || { echo "  [실패] 원문 대조 검증기 회귀 테스트(scripts/test_verifier.mjs)" >&2; exit 1; }
+node "$ROOT/scripts/test_admission.mjs" >/dev/null || { echo "  [실패] 피신고인 인정 문구 시험(scripts/test_admission.mjs)" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_pipeline.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 원문 보존 정제 게이트 시험(scripts/test_pipeline.py)" >&2; exit 1; }
 node "$ROOT/scripts/test_gates.mjs" >/dev/null || { echo "  [실패] 게이트형 파이프라인 시험(scripts/test_gates.mjs)" >&2; exit 1; }
+# 위 시험들은 checks.js·gates.js 의 함수만 본다. 그 함수를 실제 단추에 연결하는 web/app.js 는 화면을 열어서 본다
+SCREEN_OUT="$(node "$ROOT/scripts/test_screen.mjs" "$ROOT" 2>&1)" || { echo "$SCREEN_OUT" | grep -v '^\[ok\]' | sed 's/^/  /' >&2; echo "  [실패] 화면 시험(scripts/test_screen.mjs)" >&2; exit 1; }
 python3 -I -B "$ROOT/scripts/test_bundle.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 번들 산출물·잠금 파일 검사기 시험(scripts/test_bundle.py)" >&2; exit 1; }
-echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(억·항·호·이름·진술 주체) + 게이트 G0~G7 실패 경로 + 번들·잠금 파일 검사기 시험 통과"
+echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(억·항·호·이름·진술 주체) + 인정 문구(부인을 인정으로 바꾸지 않음) + 게이트 G0~G7 실패 경로 + 화면(저장 잠금 연결) + 번들·잠금 파일 검사기 시험 통과"
 
 echo ""
 echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"
