@@ -14,7 +14,7 @@ process.on('unhandledRejection', e => rejected.push(e));
 
 const json = v => ({ ok: true, status: 200, statusText: 'OK', json: async () => v, text: async () => JSON.stringify(v) });
 // 화면을 열고 초기화가 끝날 때까지 기다린다. model(마지막 지시문, 요청) → 모델 답
-async function open({ model = () => '', prompt } = {}) {
+async function open({ model = () => '', prompt, cites = [] } = {}) {
   const calls = [];
   const fetch = async (url, opts = {}) => {
     url = String(url);
@@ -32,9 +32,9 @@ async function open({ model = () => '', prompt } = {}) {
     if (url === '/api/home') return json({ home: '/home/test' });
     if (url === '/api/config') return json({ ctx: 40960, engine: 'ollama', regs: 0 });
     if (url === '/api/mcp/tools') return json({ servers: [] });
-    if (url.startsWith('/api/regs/verify')) return json({ citations: [] });
+    if (url.startsWith('/api/regs/verify')) return json({ citations: cites });
     if (url.startsWith('/api/regs/search')) return json({ articles: [] });
-    if (url.startsWith('/api/regs')) return json({ regs: [] });
+    if (url.startsWith('/api/regs')) return json({ regs: cites.length ? [{ name: '가상 조사규정' }] : [] });
     return json({});
   };
   const s = openScreen(ROOT, { fetch, asks: { prompt } });
@@ -146,8 +146,8 @@ const fakeModel = (facts = FACTS) => (ask, body) => {
   if (/기록명/.test(now)) return '';
   return '가. 정다온은 시설팀 팀장으로 근무하고 있다. [신고서.txt]';
 };
-async function runReport(facts) {
-  const s = await open({ model: fakeModel(facts) });
+async function runReport(facts, cites) {
+  const s = await open({ model: fakeModel(facts), cites });
   s.ctx.__docs = CASE.map(d => ({ ...d }));
   s.run(`taskSel = 'report'; $('task').value = 'report'; newChat(); pending = __docs; renderPending(); send('조사결과보고서 작성해줘');`);
   const idle = () => !s.run('controller');
@@ -177,6 +177,16 @@ t('부인한 사건: 모델이 "인정하였다"고 쓰면 확인 대기로 잡�
   assert.equal(hit.length, 1, JSON.stringify(m.check.b));
   assert.equal(button(s, SAVE).disabled, true);
   assert.ok(s.$('msgs').textContent.includes('피신고인이 인정했다고 썼지만'), '화면에 경고가 보이지 않음');
+});
+
+t('조항: 다른 법의 조항은 잠그고, 보관함에서 찾은 조문의 항·호는 막지 않는다', async () => {
+  const facts = '가. 욕설 관련\n피신고인은 욕설을 하지 않았다고 진술하였다. [피신고인_문답조서.txt]\n';
+  const art = [{ raw: '「가상 조사규정」 제24조', no: '제24조', found: true, articles: [{ reg: '가상 조사규정', text: '제24조(언어폭력) ① 욕설을 하여서는 아니 된다.\n② 반복하면 가중한다.' }] }];
+  const kinds = async (line, cites) => { const { m } = await runReport(facts + line, cites); return [...m.check.b].map(x => `${x.kind} ${x.raw}`); };
+  assert.deepEqual(await kinds('관련 조항은 「가상 조사규정」 제24조 제2항이다. [피신고인_문답조서.txt]', art), []);
+  assert.deepEqual(await kinds('관련 조항은 「가상 조사규정」 제24조 제3항이다. [피신고인_문답조서.txt]', art), ['조항 「가상 조사규정」 제24조 제3항']);
+  assert.deepEqual(await kinds('관련 조항은 형법 제24조이다. [피신고인_문답조서.txt]', [{ raw: '제24조', no: '제24조', found: null }]), ['조항 형법 제24조'], '등록 규정에 같은 번호가 있다고 다른 법의 조항이 통과함');
+  assert.deepEqual(await kinds('관련 조항은 「가상 조사규정」 제9조이다. [피신고인_문답조서.txt]', [{ raw: '「가상 조사규정」 제9조', no: '제9조', found: false, why: '삭제된 조문' }]), ['삭제된 조문 「가상 조사규정」 제9조']);
 });
 
 let pass = 0;

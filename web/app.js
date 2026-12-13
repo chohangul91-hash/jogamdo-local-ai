@@ -1345,7 +1345,7 @@ function checkBox(ch) {
   d.className = 'verify' + (ch.missing.length || orderBad || tableBad ? ' bad' : (ch.checked ? ' ok' : ''));
   let h = ch.missing.length
     ? `⚠ <b>첨부 자료에서 찾지 못한 값 ${ch.missing.length}개</b> (빨간 표시) — 지어냈거나 표기가 다를 수 있어요. 원문과 꼭 대조하세요.<br>${ch.missing.map(f => `${esc(f.kind)} ${esc(f.raw)}`).join(' · ')}`
-    : ch.checked ? `✓ 원문 대조: 날짜·이름·금액·조항·인용 등 ${ch.checked}개가 모두 첨부 자료에서 확인됐어요.` : '원문 대조: 검사할 값이 없어요.';
+    : ch.checked ? `✓ 원문 대조: 찾아낸 값 ${ch.checked}개(날짜·이름·금액·조항·인용 등)는 첨부 자료에 있어요. 이름·수량 일부와 문장의 뜻(누가 했는지, 했는지 안 했는지)은 검사하지 못하니 원문과 함께 읽어 주세요.` : '원문 대조: 검사할 값이 없어요.';
   if (ch.order) ch.order.results.forEach(r => {
     h += `<br>${r.score >= 0.85 ? '✓' : '⚠'} ${esc(r.label)} 주문 일치도 ${Math.round(r.score * 100)}%` +
       (r.score < 0.85 ? `<pre>결정문 주문:\n${esc(ch.order.original)}</pre>` : '');
@@ -2681,14 +2681,16 @@ async function runTask(c, task, bubble, userText, ctx) {
   const fx = fixedQA(task.id);  // 서식 고정 문구는 대조 대상이 아니다
   // 서식 고정 문구·조치사항 표준 문구·결론 고정 문구는 코드에 있는 글이라 fixedText 로 따로 넘긴다(그 안의 법령명·조항이 지어낸 값으로 잡히지 않게)
   const fixedText = (fx ? [fx.head, fx.tail, ANON_QA] : []).concat(measurePhrases(task), task.id === 'report' ? conclusionFixedTexts() : []);
-  const check = verifyFacts(content, srcTexts.concat(c.messages.filter(m => m.role === 'user').map(m => m.content), regsUsed.map(a => `「${a.reg}」 ${a.text}`)), fixedText);
+  // 인용 조문은 규정 보관함에서 찾아 온 본문으로 항·호까지 대조한다. 이름이 없거나 등록되지 않은 규정은 서버가 판단하지 않고, 자료에 있는지만 본다
+  const cites = (await api('/api/regs/verify', { method: 'POST', body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
+  const regText = a => ({ name: a.reg, law: a.reg, text: `「${a.reg}」${a.date ? ` (${a.date} 시행)` : ''} ${a.text}` });
+  const check = verifyFacts(content, sources.concat(c.messages.filter(m => m.role === 'user').map(m => m.content), regsUsed.map(regText)), fixedText,
+    { articles: cites.flatMap(ct => ct.articles || []), names: REG_NAMES });
   if (task.post === 'reason') check.order = checkOrder(content, srcTexts);
   if (fresh && tableReview) check.table = tableReview;
-  // 인용 조문이 등록 규정에 있는지: 있으면 빨간 표시에서 빼고, 없으면 추가
-  const cites = (await api('/api/regs/verify', { method: 'POST', body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
-  cites.forEach(ct => {
-    if (ct.found === true) check.missing = check.missing.filter(f => !(f.kind === '조항' && ct.raw.includes(f.raw)));
-    if (ct.found === false && !check.missing.some(f => f.raw === ct.raw)) check.missing.push({ kind: '등록 규정에 없는 조문', raw: ct.raw });
+  cites.filter(ct => ct.found === false).forEach(ct => {
+    const same = check.missing.find(f => f.kind === '조항' && (f.raw === ct.raw || f.raw.startsWith(ct.raw)));
+    if (same) same.kind = ct.why; else if (!check.missing.some(f => f.raw === ct.raw)) check.missing.push({ kind: ct.why, raw: ct.raw });
   });
   if (SKILLS?.available && /제\s*\d+\s*조/.test(content)) {
     const vr = await api('/api/skills/verify-regs', { method: 'POST', body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });

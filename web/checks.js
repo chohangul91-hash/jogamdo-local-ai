@@ -5,16 +5,8 @@
 // 같은 글자가 다른 글자로 비교되어 원문에 있는 말을 '지어낸 값'으로 잘못 짚지 않는다.
 const squash = s => s.normalize('NFC').replace(/[\s"'“”‘’`.,·:;!?()\[\]「」『』<>-]/g, '');
 
-// 오전/오후 표기를 24시 기준 "HH:MM" 으로
-function hhmm(ampm, h, m) {
-  h = +h; m = +(m || 0);
-  if (/오후|밤|저녁/.test(ampm || '') && h < 12) h += 12;
-  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
-}
-
 const SURNAMES = '김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노하곽성차주우구민진나지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예봉경사부';
-const NOT_NAMES = new Set(['주장', '조사', '진술', '확인', '요청', '사실', '본인', '모두', '측', '자료', '진술서', '확인서', '신고', '답변', '선수', '지도', '당시', '이후', '이전', '대상', '사이', '관계', '등', '양측', '전원', '일부', '진술요지', '권리고지']);
-const stripParticle = s => s.length > 2 ? s.replace(/(?:은|는|이|가|을|를|의|에게|에서|에|와|과|도|께서|께|으로|로)$/, '') : s;
+const NOT_NAMES = new Set(['주장', '조사', '진술', '확인', '요청', '사실', '본인', '모두', '측', '자료', '진술서', '확인서', '신고', '답변', '선수', '지도', '당시', '이후', '이전', '인정', '부인', '변명', '해명', '사건', '기관', '문제', '원인', '문서', '임원', '주민', '대상', '사이', '관계', '등', '양측', '전원', '일부', '진술요지', '권리고지']);
 
 // ---- 금액·조항·이름 추출 보조 ----
 // 금액 한 덩어리(예: '3억 5,000만 원', '1억2천만', '3.5억', '120,000,000원')를 원 단위 정수로 바꾼다.
@@ -53,103 +45,282 @@ function parseAmounts(t) {
     if (value === null || value <= 0) continue;
     out.push({ raw: won ? m[0] : m[1], value });
   }
+  // 한글로 쓴 금액: "삼천만 원", "일억 이천만 원"("수천만 원"은 값이 아니다)
+  for (const m of String(t).matchAll(/(?<![가-힣]|\d\s?)([일이삼사오육칠팔구십백천만억][일이삼사오육칠팔구십백천만억\s]*[십백천만억])\s*원/g)) {
+    if (WON_AFTER_OK.test(t.slice(m.index + m[0].length))) out.push({ raw: m[0], value: sinoValue(m[1]) });
+  }
   return out;
 }
-// 조항 사슬: 제N조(의N) 제N항 제N호 (제)가목. extend=true(자료 쪽)면 '제2항, 제3항'처럼 뒤에 나열된 항·호도 같은 사슬에 넣는다.
-// '제5조의 3가지'처럼 수량 표현의 숫자가 '의N'(가지조항)으로 오탐되지 않도록 단위 명사 앞을 배제한다.
-const ART_RE = /제\s*(\d+)\s*조(?:\s*의\s*(\d+)(?!\s*(?:가지|개|건|명|회|차|항|호|목|일|월|년|원|배|번)))?(?:\s*제\s*(\d+)\s*항)?(?:\s*제\s*(\d+)\s*호)?(?:\s*(?:제\s*)?([가-하])\s*목)?/g;
-function parseArticles(t, extend) {
-  const all = [...String(t).matchAll(ART_RE)];
-  return all.map((m, i) => {
-    const c = { raw: m[0], a: m[1], e: m[2] || '', h: m[3] || '', o: m[4] || '', m: m[5] || '' };
-    c.hs = new Set(c.h ? [c.h] : []); c.os = new Set(c.o ? [c.o] : []); c.ms = new Set(c.m ? [c.m] : []);
-    if (extend) {
-      const from = m.index + m[0].length, nxt = all[i + 1] ? all[i + 1].index : t.length;
-      let tail = t.slice(from, Math.min(nxt, from + 60));
+// ---- 조항 ----
+// 조항 사슬: 제N조(의N)(제목) 제N항 제N호 (제)가목. '제5조의 3가지'처럼 수량 표현의 숫자가 '의N'(가지조항)으로 오탐되지 않도록 단위 명사 앞을 배제한다.
+const ART_RE = /제\s*(\d+)\s*조(?:\s*의\s*(\d+)(?!\s*(?:가지|개|건|명|회|차|항|호|목|일|월|년|원|배|번)))?(?:\s*\(([^()\n]{1,40})\))?(?:\s*제\s*(\d+)\s*항)?(?:\s*제\s*(\d+)\s*호)?(?:\s*(?:제\s*)?([가-하])\s*목)?/g;
+const LAW_WORD = '법률|법|시행령|시행규칙|규정|규칙|정관|회칙|규약|내규|지침|세칙|요강|강령|기준|조례|훈령|예규';
+const LAW_ONLY = new RegExp(`^(?:${LAW_WORD})$`);
+const LAW_TOKEN = new RegExp(`([가-힣A-Za-z0-9·ㆍ_]*(?:${LAW_WORD}))\\s*$`);
+const LAW_SAME = new RegExp(`(?:^|[^가-힣])(?:같은|동|위|이|그|본|해당|당해|상기)\\s*(?:${LAW_WORD})\\s*$`);
+const LAW_NOT = /^(?:방법|불법|위법|적법|편법|수법|해법|문법)$/;
+// "관련 규정 제5조"의 '관련'처럼 이름이 아닌 꾸밈말
+const LAW_VAGUE = /^(?:관련|관계|상위|내부|현행|적용|근거|등록|기관|소속|아래|다음|각|모든|및|또는|등)$|[은는이가을를의에한된할인와과로]$/;
+const CITE_JOIN = /^(?:\s*(?:,|·|~|및|와|과|또는|내지|부터|까지)\s*)+$/;
+const lawWords = s => String(s || '').normalize('NFC').replace(/\.[A-Za-z0-9]{2,5}$/, '').replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[「」『』·ㆍ・"'“”‘’]/g, '').split(/[\s_,-]+/).filter(w => w && !/^\d+$/.test(w));
+// 이름이 같은 규정인지: 낱말 단위 뒤쪽 묶음으로 본다("조사감사규정" = "가상 조사감사규정"). 글자 단위로 자르면 '윤리위원회 규정'이 '위원회 규정'과 맞아 버린다.
+function sameLaw(a, b) {
+  const x = lawWords(a), y = lawWords(b);
+  if (!x.length || !y.length) return false;
+  const tail = (p, q) => p.some((_, j) => { const t = p.slice(j).join(''); return t === q.join('') && (j === 0 || (t.length >= 3 && !LAW_ONLY.test(t))); });
+  return tail(x, y) || tail(y, x);
+}
+// 조항 번호 바로 앞 글에서 규정 이름을 읽는다 → { name, at } | { same: true } | null(이름 없음)
+function lawBefore(before) {
+  const b = before.replace(/(?:\s*\([^()]*\))+\s*$/, '');  // 「규정」 (2026-01-01 시행) 제24조
+  let m = b.match(/「([^」]{2,60})」\s*$/);
+  if (m) return { name: m[1], at: m.index };
+  if (LAW_SAME.test(b)) return { same: true };
+  m = b.match(LAW_TOKEN);
+  if (!m || LAW_NOT.test(m[1])) return null;
+  if (!LAW_ONLY.test(m[1])) return { name: m[1], at: m.index };
+  const p = b.slice(0, m.index).match(/([가-힣A-Za-z0-9·ㆍ_]+)\s+$/);  // "체육회 정관": 앞 낱말까지가 이름이다
+  return p && !LAW_VAGUE.test(p[1]) ? { name: p[1] + ' ' + m[1], at: p.index } : null;
+}
+// 조문 본문에 실제로 있는 항·호·목. 규정 원문은 항을 ①②③, 호를 "1.", 목을 "가."로 적는다.
+function articleItems(body) {
+  const items = [], cont = /^[^\n]*\(이어서\)/.test(body);
+  let h = cont ? '*' : '', o = '', hasH = false;
+  for (const m of body.matchAll(/([①-⑳])|(^|\n|\|)?[^\S\n]*(?<!\d\.?[^\S\n]?)(\d{1,2})[.)](?=\s)|(?:^|\n|\|)\s*([가나다라마바사아자차카타파하])[.)](?=\s)/g)) {
+    const dead = /^\s*[.)]?\s*삭제\s*(?:[<(〈\[]|\.|\n|$)/.test(body.slice(m.index + m[0].length));
+    if (m[1]) { h = String(m[1].charCodeAt(0) - 0x245F); o = ''; hasH = true; if (!dead) items.push({ h, o: '', m: '' }); }
+    else if (m[3]) {
+      const line = m[2] !== undefined || m.index === 0;
+      if (!line && +m[3] !== (+o || 0) + 1) continue;  // 한 줄로 이어 붙은 호는 차례가 맞을 때만 호로 본다
+      o = String(+m[3]); if (!dead) items.push({ h, o, m: '' });
+    } else if (m[4] && !dead) items.push({ h, o, m: m[4] });
+  }
+  return { items, hasH };
+}
+function hasItem(art, c) {
+  if (c.h && !c.o && !c.m) return art.items.some(x => x.h === c.h) || (!art.hasH && c.h === '1');  // 항 표시가 없는 조문은 전체가 제1항이다
+  return art.items.some(x => (!c.h || x.h === c.h || x.h === '*' || (!art.hasH && c.h === '1')) && (!c.o || x.o === c.o) && (!c.m || x.m === c.m));
+}
+// 글에서 조항을 모두 찾는다. src(자료 쪽): { laws: 이 글이 어느 규정인지(이름 목록), heads: 조문 머리로 읽을지 }
+function parseArticles(t, src) {
+  t = String(t);
+  const all = [...t.matchAll(ART_RE)], out = [];
+  const isHead = m => {
+    const from = t.lastIndexOf('\n', m.index) + 1, after = t.slice(m.index + m[0].length);
+    return /^[\s|*#]*(?:「[^」\n]*」\s*)?(?:\([^()\n]*\)\s*)?$/.test(t.slice(from, m.index)) && !m[4] && !m[5] && (!!m[3] || /^\s*(?:[①-⑳]|삭제)|^\s+\S|^[^\n]{0,60}\(이어서\)/.test(after));
+  };
+  const heads = new Set(src ? all.filter(isHead) : []);
+  let last = null, prev = null;
+  // 「가상 조사감사규정」(이하 "조사규정"이라 한다) → 뒤의 "조사규정 제5조"는 앞 규정이다
+  const alias = new Map([...t.matchAll(/「([^」\n]{2,60})」\s*\(\s*이하\s*["“'‘「]?([^"”'’」()\n]{2,30}?)["”'’」]?\s*(?:이?라|\))/g)].map(m => [lawWords(m[2]).join(''), m[1]]));
+  for (const [i, m] of all.entries()) {
+    const c = { raw: m[0], a: m[1], e: m[2] || '', t: m[3] || '', h: m[4] || '', o: m[5] || '', m: m[6] || '', law: null };
+    const line = t.slice(Math.max(t.lastIndexOf('\n', m.index) + 1, m.index - 90), m.index);
+    const law = lawBefore(line);
+    if (law?.name) law.name = alias.get(lawWords(law.name).join('')) || law.name;
+    if (law?.name) { c.law = law.name; c.raw = t.slice(m.index - line.length + law.at, m.index + m[0].length); }
+    else if (law?.same) c.law = last;
+    else if (prev && CITE_JOIN.test(t.slice(prev.end, m.index))) c.law = prev.law;
+    if (law?.name) last = law.name;
+    prev = { law: c.law, end: m.index + m[0].length };
+    if (heads.has(m)) {
+      const nextHead = all.slice(i + 1).find(x => heads.has(x));
+      let body = t.slice(m.index + m[0].length, nextHead ? t.lastIndexOf('\n', nextHead.index) + 1 || nextHead.index : t.length);
+      const stop = body.search(/\n\s*(?:제\s*\d+\s*[장절관편]\s|부\s*칙|\[?\s*별\s*[표지]\s*\d)/);
+      if (stop >= 0) body = body.slice(0, stop);
+      if (/^\s*삭제\s*(?:[<(〈\[]|\.|\n|$)/.test(body) || /^\s*삭제\s*$/.test(c.t)) c.dead = true;
+      c.art = articleItems(body);
+      c.laws = law?.name ? [law.name] : src.laws || [];
+    } else if (src) {
+      // 본문 속 인용은 '제2항, 제3항'처럼 뒤에 나열된 항·호도 같은 조의 것으로 본다
+      c.hs = new Set(c.h ? [c.h] : []); c.os = new Set(c.o ? [c.o] : []); c.ms = new Set(c.m ? [c.m] : []);
+      const nxt = all[i + 1] ? all[i + 1].index : t.length;
+      let tail = t.slice(prev.end, Math.min(nxt, prev.end + 60));
       const stop = tail.search(/[.!?。]\s|\n/);
       if (stop >= 0) tail = tail.slice(0, stop);
       for (const x of tail.matchAll(/제\s*(\d+)\s*(항|호)/g)) (x[2] === '항' ? c.hs : c.os).add(x[1]);
     }
-    return c;
+    out.push(c);
+  }
+  return out;
+}
+// 자료가 규정 원문이면 그 규정의 이름(파일 이름과 첫머리 제목)
+function lawsOf(name, text) {
+  const top = String(text).split('\n').map(l => l.trim()).filter(Boolean).slice(0, 5);
+  const heads = top.flatMap(l => [l.replace(/「[^」]*」/g, ' '), ...[...l.matchAll(/「([^」]+)」/g)].map(m => m[1])]).map(l => lawWords(l).join(' '));
+  return [lawWords(name).join(' '), ...heads].filter(x => x.length <= 50 && new RegExp(`(?:${LAW_WORD})$`).test(x) && !LAW_ONLY.test(x));
+}
+const ART_NOT_TITLE = /\d|이하|시행|개정|신설|삭제|참조|전문|본문|단서|생략/;
+function articleFound(c, chains, flat, loose) {
+  return chains.some(s => {
+    if (s.a !== c.a || s.e !== c.e) return false;
+    if (s.art) {
+      if (s.dead || (c.law && s.laws.length && !s.laws.some(n => sameLaw(n, c.law)))) return false;
+      if (c.t && s.t && !ART_NOT_TITLE.test(c.t) && !sharesPair(c.t, s.t)) return false;  // 제24조(인권침해)인데 실제 제목은 (회계부정)
+      return (!c.h && !c.o && !c.m) || hasItem(s.art, c);
+    }
+    if (c.law && (s.law ? !sameLaw(s.law, c.law) : !loose && !flat.includes(lawWords(c.law).join('')))) return false;
+    return (!c.h || s.hs.has(c.h)) && (!c.o || s.os.has(c.o)) && (!c.m || s.ms.has(c.m));
   });
 }
-// 직함 없는 이름: 흔한 성씨 + 2음절 이름(복성은 2음절 성 + 1~2음절)이 이/가/은/는/을/를/에게/의 앞에 온 경우만 본다.
-// 일반 낱말(이야기·공무원 …)과 낱말 끝 글자(서·관·인·에·로 …)로 끝나는 말은 걸러 오탐을 줄인다(이런 이름은 놓칠 수 있음).
-const NAME_SUBJ_RE = new RegExp(`(?<![가-힣])((?:남궁|황보|제갈|선우|독고|사공)[가-힣]{1,2}|[${SURNAMES}][가-힣]{2})(?:이|가|은|는|을|를|에게|의)(?![가-힣])`, 'g');
-const NAME_BLOCK_END = /[서관장회실록처청과팀측항부소문직인자에로도만와게히까씩]$/;
-const NAME_COMMON = new Set(['이야기', '이메일', '이력서', '이사회', '이용자', '공무원', '사용자', '사업자', '사무실', '사무소', '구체적', '기본적', '전반적', '일반적', '정기적', '주기적', '조직도', '소속원', '정규직', '한국어', '모든', '전체', '전혀', '정말']);
+const sharesPair = (a, b) => { const x = squash(a), y = squash(b); for (let i = 0; i < x.length - 1; i++) if (y.includes(x.slice(i, i + 2))) return true; return x.length < 2; };
 
-// 문서에서 검사할 값(날짜·시각·금액·조항·규정명·인용·이름·기관)을 뽑는다
-function extractFacts(text) {
+// ---- 이름 ----
+// 성씨 + 두 글자(복성은 + 한두 글자)이고, 뒤 글자가 이름에 실제로 쓰이는 글자일 때만 이름으로 본다(노트북·조합원·사정들은 여기서 걸러진다).
+// 그래도 남는 일반 낱말(변호사·지도자 …)은 목록으로 뺀다. 한 글자 이름과 드문 글자를 쓴 이름은 놓칠 수 있다.
+const NAME_CHARS = new Set('가간강개건겸경계고곤관광교구국권규균근금기길나낙난남내녀년노누늘다단달담대덕도동두득라락란람랑래량려련렬령례로록룡루류률리린림마만말매맹명모목몽무묵문미민바박반방배백범별병보복봄봉비빈빛사산삼상새샘샛서석선설섭성세소손솔송솜수숙순술슬승시식신실아안애양언업여연열엽영예오옥온완요용우욱운울웅원월위유윤율은을음의이익인일임잎자장재전정제조종주준중즈지진집찬참창채천철청초총춘충치칠태택판평표풍필하학한해향허헌혁현협형혜호홍화환황회효후훈휘휴흥희힘');
+const COMPOUND = '남궁|황보|제갈|선우|독고|사공';
+const NAME_END_NOT = /[관장회실록처청과팀측항부소문직에로도와게히까씩만]$/;
+const NAME_COMMON = new Set(('이야기 이메일 이력서 이사회 이용자 공무원 사용자 사업자 사무실 사무소 구체적 기본적 전반적 일반적 정기적 주기적 조직도 소속원 정규직 한국어 모든 전체 전혀 정말 ' +
+  '변호사 노무사 조사원 감사원 사무원 지도자 지원자 지도사 주무사 기술사 기술자 기록자 신고자 신청자 신청인 신고서 신청서 진정서 진정인 고소인 고발인 고발자 고소서 변호인 사유서 주문서 조정서 기안서 지시서 경위서 성명서 추천서 추천인 전문서 공문서 지원서 ' +
+  '연구자 연구원 구성원 제보자 주최자 안내원 안전원 전문가 전문의 이해자 임차인 임대인 주관자 진행자 유권자 한국인 현장인 조사자 지난해 전년도 구매자 소유자 소유주 성희롱 ' +
+  '배우자 보호자 장애인 정치인 경영인 경영자 경기인 연예인 연장자 선임자 심사자 심사원 심의원 조력자 권리자 의무자 공여자 유족인 신임자 전임자 전달자 지정인 지정자 나머지 조사서 서명서 조치서 이유서 고지서 안내서 예산서 정산서 정산인 정산자 허가서 이행자 이행서 유의사 주의사 전화기 기념일 한마디 임직원 기록명 기관명 사건명 문서명 유형명 소명서 신고일 진술자 소제목 소주제 이미지 문자열 기준선 선택자 최소량 최상위 하여서 여기서 권한임').split(' '));
+// '진술이'·'인정한'처럼 두 글자 낱말에 조사·어미가 붙은 꼴은 이름이 아니다
+const isName = n => !(NOT_NAMES.has(n.slice(0, 2)) && /[의은는이가을를에과와도한할된됨함임]$/.test(n)) && (n.length === 3 || (n.length === 4 && new RegExp(`^(?:${COMPOUND})`).test(n))) && SURNAMES.includes(n[0]) &&
+  [...n.slice(new RegExp(`^(?:${COMPOUND})`).test(n) ? 2 : 1)].every(ch => NAME_CHARS.has(ch)) && !NAME_END_NOT.test(n) && !NAME_COMMON.has(n) && !NOT_NAMES.has(n) && !GENERIC.has(n);
+const PERSON_WORD = '신고인|피신고인|참고인|피해자|관계인|진술인|목격자|증인|가해자|피진정인|진정인|작성자|담당자|참석자';
+const PERSON_TITLE = '선수|코치|감독|회장|사무처장|사무국장|위원장|팀장|과장|부장|차장|국장|실장|센터장|이사|주무관|사원|주임|대리|간사|교수|씨';
+function findNames(t) {
+  const out = [], add = n => { if (n.length === 4 && /[은는이가을를의]$/.test(n)) n = n.slice(0, 3); if (isName(n)) out.push(n); };
+  // '사라지는·강요하는'처럼 동사가 '는'과 만난 꼴은 빼고 본다(그 이름이 다른 조사나 직함과 함께 나오면 거기서 잡힌다)
+  for (const m of t.matchAll(/(?<![가-힣])([가-힣]{3,4})(이|가|은|는|을|를|에게|의|께서)(?![가-힣])/g)) if (m[2] !== '는' || !/[하지리되키치기려]$/.test(m[1])) add(m[1]);
+  for (const m of t.matchAll(new RegExp(`(?<![가-힣])([가-힣]{3,4})\\s*(?=(?:${PERSON_TITLE})(?:[은는이가을를의에도와과께]|[^가-힣]|$))`, 'g'))) add(m[1]);
+  for (const m of t.matchAll(new RegExp(`(?:${PERSON_WORD})\\s*[:：]?\\s*([가-힣]{3,4}(?:\\s*[,·]\\s*[가-힣]{3,4})*)(?=[\\s(,.)]|$)`, 'g'))) m[1].split(/\s*[,·]\s*/).forEach(add);
+  return out;
+}
+
+// ---- 날짜·시각·수량 ----
+const SINO = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9, 십: 10, 백: 100, 천: 1000 };
+function sinoValue(s) {  // '삼천오백만' → 35000000
+  let total = 0, sec = 0, d = 0;
+  for (const ch of s.replace(/\s/g, '')) {
+    if (ch === '만' || ch === '억') { total += (sec + d || 1) * (ch === '만' ? 1e4 : 1e8); sec = d = 0; }
+    else if (SINO[ch] >= 10) { sec += (d || 1) * SINO[ch]; d = 0; }
+    else d = SINO[ch];
+  }
+  return total + sec + d;
+}
+const NATIVE = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9 };
+for (const [w, v] of Object.entries({ 열: 10, 스물: 20, 서른: 30 })) { for (const [a, b] of Object.entries(NATIVE).slice(0, 9)) NATIVE[w + a] = v + b; NATIVE[w] = v; }
+NATIVE['스무'] = 20;
+// 단위가 달라도 같은 값: 3차례 = 3회, 두 달 = 2개월, 세 사람 = 3명
+const UNIT = { 살: '세', 사람: '명', 인: '명', 차례: '회', 번: '회', 달: '개월', 퍼센트: '%', 프로: '%' };
+const UNITS = '개월|사람|차례|시간|퍼센트|프로|%|세|살|명|인|회|번|주|달|년|일|분|건|장|배';
+// 단위 뒤에 조사·어미만 이어질 때 수량이다(2회의 폭언 ○, 2회의실 ×)
+const COUNT_TAIL = /^(?:간|여|가량|정도|이상|이하|미만|초과|동안|쯤|경|씩|만|당|마다|짜리|뒤|후|전|내|중|자|도)*(?:이|가|은|는|을|를|의|에|에서|로|으로|과|와|도|부터|까지|만에|만|이나|이다|이며|이고|이었다|였다|이었고|였고|이었으며|였으며|임|인|인데|이라고|라고|이라는|이라|라는|에는|에도|보다|뿐|뿐이다|에서는|에게)?$/;
+const COUNT_RE = new RegExp(`(?<![\\d.,:/A-Za-z-]|제\\s?)(?:(\\d[\\d,]*)\\s*[~∼～]\\s*)?(\\d[\\d,]*(?:\\.\\d+)?)\\s*([만천백])?\\s*(${UNITS})([가-힣]*)`, 'g');
+const NATIVE_RE = new RegExp(`(?<![가-힣])(${Object.keys(NATIVE).sort((a, b) => b.length - a.length).join('|')})\\s*(개월|사람|차례|시간|명|회|번|주|달|건|장|살|배)([가-힣]*)`, 'g');
+const TIME_RE = /(?:(오전|오후|밤|저녁|새벽|아침|낮)\s*)?(?<![\d:.])(\d{1,2})(?::(\d{2})(?!\d)|\s*시(?:\s*(\d{1,2})\s*분|\s*(반)(?=에|부터|까지|쯤|경|이|[^가-힣]|$))?(?=(?:경|쯤|께|무렵|정각|부터|까지|에|이|가|로|의(?!원|회)|은|는|를|와|과|였|임)|[^가-힣]|$))(\s*(?:경|쯤|무렵|께))?/g;
+function clock(ampm, h, m) {
+  h = +h; m = +(m || 0);
+  if (h > 24 || m > 59) return null;
+  const sure = !!ampm || h > 12 || h === 0;
+  if (/오후|저녁|낮/.test(ampm || '') && h < 12) h += 12;
+  if (ampm === '밤') h = h === 12 ? 0 : h >= 6 && h < 12 ? h + 12 : h;
+  if (/오전|새벽/.test(ampm || '') && h === 12) h = 0;
+  return { min: (h % 24) * 60 + m, sure };
+}
+
+// 문서에서 검사할 값(날짜·시각·금액·수량·조항·규정명·인용·이름·기관)을 뽑는다.
+// src=true 는 자료 쪽: 대조에 쓸 값이라 관용 표현("한 번")과 단위 없는 표 칸 숫자까지 넓게 모은다. 결과물 쪽은 값이 분명한 것만 본다.
+function extractFacts(text, src = false) {
   const facts = [];
   const add = (kind, raw, key, extra) => facts.push({ kind, raw: raw.trim(), key, ...extra });
   let t = text.normalize('NFC').replace(/\[[^\]]*확인[^\]]*\]/g, ' ');  // 한글 범위 정규식이 NFD 글을 놓치지 않게  // [확인 필요] 같은 표시는 제외
-  for (const m of t.matchAll(/(\d{4})\s*[.년]\s*(\d{1,2})\s*[.월]\s*(\d{1,2})\s*(?:[.일]|$)/g)) add('날짜', m[0], `d:${+m[1]}-${+m[2]}-${+m[3]}`);
-  t = t.replace(/(\d{4})\s*[.년]\s*(\d{1,2})\s*[.월]\s*(\d{1,2})\s*(?:[.일]|$)/g, ' ');
-  for (const m of t.matchAll(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/g)) add('날짜', m[0], `md:${+m[1]}-${+m[2]}`);
-  for (const m of t.matchAll(/(^|[^\d.])(\d{1,2})\.\s(\d{1,2})\.(?!\s*\d)/g)) add('날짜', `${m[2]}. ${m[3]}.`, `md:${+m[2]}-${+m[3]}`);
-  for (const m of t.matchAll(/(\d{1,2}):(\d{2})/g)) add('시각', m[0], 't:' + hhmm('', m[1], m[2]));
-  for (const m of t.matchAll(/(오전|오후|밤|저녁|새벽)?\s*(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분)?/g)) add('시각', m[0], 't:' + hhmm(m[1], m[2], m[3]));
-  // 금액은 표기가 아니라 원 단위 정수 값으로 비교한다(1억 2,000만 원 = 120,000,000원 = 1.2억).
+  const whole = t;
+  const cut = (re, f) => { t = t.replace(re, (...a) => (f(...a) === false ? a[0] : ' ')); };
+  // 2026. 3. 4. = 2026-03-04 = 2026.03.04 = 2026/3/4 = 2026년 3월 4일. 시각보다 먼저 떼어야 "2026-01-01 시행"을 01시로 읽지 않는다
+  cut(/(?<!\d)(\d{4})\s*[.년/-]\s*(\d{1,2})\s*[.월/-]\s*(\d{1,2})(?!\d|명|건|개|원)\s*[.일]?(?:\s*(?:부터|[~∼～-])\s*(\d{1,2})(?:\s*일|\.(?!\s*\d)))?/g, (m, y, mo, d, d2) => {
+    if (+mo < 1 || +mo > 12 || +d < 1 || +d > 31) return false;
+    add('날짜', m, `d:${+y}-${+mo}-${+d}`);
+    if (d2) add('날짜', m, `d:${+y}-${+mo}-${+d2}`);  // "11월 3일부터 5일까지"
+  });
+  cut(/(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:\s*(?:부터|~|∼|-|,|및)\s*(\d{1,2})\s*일)?/g, (m, mo, d, d2) => { add('날짜', d2 ? `${mo}월 ${d}일` : m, `md:${+mo}-${+d}`); if (d2) add('날짜', m, `md:${+mo}-${+d2}`); });
+  for (const m of t.matchAll(/(^|[^\d.])(\d{1,2})\.\s?(\d{1,2})\.(?!\s*\d)/g)) if (+m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31 && (src || /\.\s/.test(m[0]))) add('날짜', `${m[2]}. ${m[3]}.`, `md:${+m[2]}-${+m[3]}`);
+  cut(/(?<!\d)(\d{4})\s*년\s*(\d{1,2})\s*월/g, (m, y, mo) => add('날짜', m, `ym:${+y}-${+mo}`));
+  cut(/(?<!\d)(\d{4})\s*년(?:도)?/g, (m, y) => add('날짜', m, `y:${+y}`));
+  cut(/(?<![\d.])(\d{1,2})월(?!\s*\d)/g, (m, mo) => (+mo >= 1 && +mo <= 12 ? add('날짜', m, `mo:${+mo}`) : false));
+  cut(TIME_RE, (m, ap, h, mm, mi, half, about) => { const c = clock(ap, h, mm || mi || (half ? 30 : 0)); if (!c) return false; add('시각', m, 't:' + c.min + (c.sure ? '' : '?'), { clock: c, about: !!about }); });
+  // 금액은 표기가 아니라 원 단위 정수 값으로 비교한다(1억 2,000만 원 = 120,000,000원 = 1.2억 = 일억 이천만 원).
   for (const a of parseAmounts(t)) add('금액', a.raw, 'w:' + a.value);
-  // 조·항·호·목은 사슬 전체를 비교한다(제3조 제2항 제1호). 사슬 일부만 맞는 인용은 지어낸 값이다.
-  for (const c of parseArticles(t, false)) add('조항', c.raw, 'r:' + `제${c.a}조${c.e ? '의' + c.e : ''}${c.h ? `제${c.h}항` : ''}${c.o ? `제${c.o}호` : ''}${c.m ? c.m + '목' : ''}`, { chain: c });
-  // 직함 없이 '이몽룡이'처럼 주어·목적어 자리에 온 이름(보수적: 흔한 성씨 + 2음절, 일반 낱말 제외)
-  for (const m of t.matchAll(NAME_SUBJ_RE)) {
-    const nm = m[1];
-    if (NAME_BLOCK_END.test(nm) || NAME_COMMON.has(nm) || NOT_NAMES.has(nm) || GENERIC.has(nm)) continue;
-    add('이름', nm, 's:' + nm);
+  for (const m of t.matchAll(COUNT_RE)) {
+    const unit = UNIT[m[4]] || m[4], num = parseFloat(m[2].replace(/,/g, '')) * ({ 만: 1e4, 천: 1e3, 백: 100 }[m[3]] || 1);
+    if (!COUNT_TAIL.test(m[5]) || (m[4] === '분' && /^의/.test(m[5]))) continue;
+    if (!src && /^(?:인|번|장)$/.test(m[4])) continue;  // "5번 항목", "2장"은 결과물에서는 수량인지 알기 어렵다
+    if (m[1]) add('수치', m[1] + m[4], `n:${parseFloat(m[1].replace(/,/g, ''))}${unit}`);
+    add('수치', m[0].slice(0, m[0].length - m[5].length), `n:${num}${unit}`, { tail: m[5] + t.slice(m.index + m[0].length, m.index + m[0].length + 6) });
   }
-  for (const m of t.matchAll(/「([^」]+)」/g)) add('규정명', m[0], 's:' + squash(m[1]));
-  for (const m of t.matchAll(/["“]([^"”\n]{4,})["”]/g)) {
+  for (const m of t.matchAll(NATIVE_RE)) {
+    if (!COUNT_TAIL.test(m[3])) continue;
+    // 결과물의 "두 사람은", "한 번 더", "한 명도"는 세어 보고 쓴 값이 아니라 관용 표현이다
+    if (!src && (m[2] === '사람' || (m[1] === '한' && !/차례|회/.test(m[2])) || /^도/.test(m[3]))) continue;
+    add('수치', m[0].slice(0, m[0].length - m[3].length), `n:${NATIVE[m[1]]}${UNIT[m[2]] || m[2]}`, { tail: m[3] });
+  }
+  // 자료의 표 칸·항목 값에는 단위가 따로 적힌다("인원 | 5", "금액: 650,000")
+  if (src) for (const m of t.matchAll(/(?:^|[|:：\t]|\n)[^\S\n]*(\d[\d,]*(?:\.\d+)?)(?=[^\S\n]*(?:[|\t\n]|$))|(?<![\d.,])(\d{1,3}(?:,\d{3})+)(?![\d,]|\s*[가-힣])/g)) add('숫자', m[0], 'b:' + parseFloat((m[1] || m[2]).replace(/,/g, '')));
+  // 조·항·호·목은 사슬 전체를 비교한다(제3조 제2항 제1호). 사슬 일부만 맞는 인용은 지어낸 값이다.
+  if (!src) for (const c of parseArticles(whole)) add('조항', c.raw, 'r:' + squash((c.law || '') + `제${c.a}조의${c.e}/${c.t}/${c.h}/${c.o}/${c.m}`), { chain: c });
+  if (!src) for (const n of findNames(whole)) add('이름', n, 's:' + n);
+  for (const m of whole.matchAll(/「([^」]+)」/g)) add('규정명', m[0], 's:' + squash(m[1]));
+  for (const m of whole.matchAll(/["“]([^"”\n]{4,})["”]/g)) {
     // 따옴표 짝이 엇갈려 잡힌 '인용 사이 조각'(예: "고 했으나, 박가명 선수는")은 건너뛴다
+    if (/이하\s*$/.test(whole.slice(Math.max(0, m.index - 5), m.index))) continue;  // (이하 "이 사건 회의"라 한다)는 줄임말을 정한 것이다
     if (/\|/.test(m[1])) continue;  // 표 칸을 가로질러 잡힌 조각은 발언이 아니다
     if (/^\s*(?:고|라고|이라고|며|면서|와|과)\s/.test(m[1]) || /\s\S*(?:는|은|이|가|를|을|에서|에게)\s*$/.test(m[1]) && /,/.test(m[1])) continue;
     add('인용', m[0], 's:' + squash(m[1]));
   }
-  const ROLE = '선수|코치|감독|회장|사무처장|사무국장|위원장|팀장|과장|부장|이사|주무관';
-  for (const m of t.matchAll(new RegExp(`([가-힣]{2,4})\\s*(?=(?:${ROLE})(?:[은는이가을를의에도와과께]|[^가-힣]|$))`, 'g'))) addName(m[1]);
-  for (const m of t.matchAll(/(?:신고인|피신고인|참고인|피해자|관계인|진술인)\s+([가-힣]{2,5})(?=[\s(,.]|$)/g)) addName(m[1]);
-  function addName(raw) {
-    const name = stripParticle(raw);
-    if (name.length >= 2 && SURNAMES.includes(name[0]) && !NOT_NAMES.has(name)) add('이름', name, 's:' + name);
-  }
-  for (const m of t.matchAll(/(?:주식회사\s*)?[가-힣A-Za-z0-9]{2,}(?:연맹|협회|체육회|센터|위원회|재단|공사|구청|시청|학교|주식회사)(?![가-힣])/g)) add('기관', m[0], 's:' + squash(m[0]));
-  // "2주간"과 "2주"처럼 '간'만 다른 표기는 같은 값으로 본다
-  for (const m of t.matchAll(/(\d+)\s*(세|명|회|주|개월|년|일|시간|차례|건|장)(간)?(?![가-힣])/g)) add('수치', m[0], 's:' + m[1] + m[2]);
+  for (const m of whole.matchAll(/(?:주식회사\s*)?[가-힣A-Za-z0-9]{2,}(?:연맹|협회|체육회|센터|위원회|재단|공사|구청|시청|학교|주식회사)(?![가-힣])/g)) add('기관', m[0], 's:' + squash(m[0]));
   return facts;
 }
 
 const GENERIC = new Set(['신고인', '피신고인', '참고인', '피해자', '관계인', '진술인', '귀하', '동료', '해당', '같은', '당시', '심의위원회']);
 
-// 결과물(output)의 값이 자료(sources 텍스트들) 안에 있는지 확인한다
-function verifyFacts(output, sources, fixedText = '') {
-  const src = [...sources, ...(Array.isArray(fixedText) ? fixedText : [fixedText])].join('\n');
-  const flat = squash(src);
-  const keys = new Set(extractFacts(src).map(f => f.key));
-  let srcChains = null;
+// 결과물(output)의 값이 자료(sources: 글 또는 { name, text, law }) 안에 있는지 확인한다.
+// opts: { articles: 규정 보관함에서 찾은 조문 [{ reg, text }](조항 확인에만 쓴다), names: 등록된 규정 이름, looseLaw: 자료에 규정 이름이 없어도 조 번호가 같으면 인정 }
+function verifyFacts(output, sources, fixedText = '', opts = {}) {
+  const docs = [...sources, ...(Array.isArray(fixedText) ? fixedText : [fixedText])].map(s => (typeof s === 'string' ? { name: '', text: s } : s)).filter(s => s && s.text);
+  const src = docs.map(d => d.text).join('\n');
+  const flat = squash([src, ...docs.map(d => d.law || ''), ...(opts.names || []), ...(opts.articles || []).map(a => a.reg)].join('\n'));
+  const all = extractFacts(src, true), keys = new Set(all.map(f => f.key));
+  const dates = [...keys].filter(k => /^d:/.test(k)).map(k => k.slice(2).split('-').map(Number));
+  const mds = dates.map(([, m, d]) => [m, d]).concat([...keys].filter(k => /^md:/.test(k)).map(k => k.slice(3).split('-').map(Number)));
+  const months = new Set([...mds.map(([m]) => m), ...[...keys].filter(k => /^(?:ym|mo):/.test(k)).map(k => +k.match(/\d+$/)[0])]);
+  const clocks = all.filter(f => f.clock).map(f => f.clock);
+  // 두 날짜·시각의 차이를 계산해 쓴 값("3시간 뒤", "5일 만에")은 자료의 날짜·시각으로 다시 계산해 본다
+  const gap = (list, f) => list.some((a, i) => list.some((b, j) => j > i && f(Math.abs(a - b))));
+  const days = () => [...new Set(dates.map(([y, m, d]) => Date.UTC(y, m - 1, d) / 864e5))].slice(0, 60);
+  // "14시경"은 14:20도 맞지만 "14:30경"은 14:00과 다르다
+  const near = (c, o) => { const day = c.sure && o.sure ? 1440 : 720, d = (((c.min - o.min) % day) + day) % day; return o.min % 60 ? Math.min(d, day - d) <= 10 : d < 60; };
+  const testers = {
+    d: v => { const [y, m, d] = v.split('-').map(Number); return (keys.has(`md:${m}-${d}`) && (dates.some(x => x[0] === y) || keys.has('y:' + y))); },  // 자료에 연도 없이 "5. 15."로만 적힌 날짜
+    md: v => dates.some(([, m, d]) => `${m}-${d}` === v),
+    ym: v => { const [y, m] = v.split('-').map(Number); return dates.some(x => x[0] === y && x[1] === m) || (dates.some(x => x[0] === y) && months.has(m)); },
+    y: v => dates.some(x => x[0] === +v) || [...keys].some(k => k.startsWith(`ym:${v}-`)) || flat.includes(v),
+    mo: v => months.has(+v),
+    t: (_, f) => clocks.some(c => (c.min === f.clock.min) || ((!c.sure || !f.clock.sure) && c.min % 720 === f.clock.min % 720) || (f.about && near(c, f.clock))),
+    w: v => keys.has('b:' + v),
+    n: (v, f) => {
+      const n = parseFloat(v), unit = v.replace(/^[\d.]+/, ''), tail = f.tail || '';
+      if (keys.has('b:' + n) && !/^(?:일|년|개월|시간|분|주)$/.test(unit) && (unit !== '회' || /횟수|회수/.test(flat))) return true;
+      if (unit === '일' && !/^(?:간|동안)/.test(tail) && mds.some(([, d]) => d === n)) return true;  // "5일부터 7일까지"의 7일
+      if (unit === '일') return /^\s*(?:간|동안|뒤|후|전|만에|지나|경과)/.test(tail) && gap(days(), x => x === n || (/^\s*(?:간|동안)/.test(tail) && x + 1 === n));
+      if (unit === '시간') return /^\s*(?:간|가량|정도|동안|뒤|후|전|만에|지나|경과)/.test(tail) && gap(clocks.map(c => c.min).slice(0, 80), x => Math.abs(x - n * 60) <= 20);
+      return false;
+    },
+  };
+  let chains = null;
   const seen = new Set(), ok = [], missing = [];
   for (const f of extractFacts(output)) {
     if (seen.has(f.kind + f.key) || GENERIC.has(f.raw)) continue;
     seen.add(f.kind + f.key);
+    const [, type, v] = f.key.match(/^(\w+):([^]*)$/);
     let found;
-    if (f.key.startsWith('d:')) {
-      // 자료에 연도 없이 "5. 15."로만 적힌 날짜도 같은 날짜로 본다
-      const [y, md] = f.key.slice(2).split(/-(.*)/);
-      found = keys.has(f.key) || (keys.has('md:' + md) && [...keys].some(k => k.startsWith(`d:${y}-`)));
-    } else if (f.key.startsWith('md:')) {
-      const [, md] = f.key.split(':');
-      found = keys.has(f.key) || [...keys].some(k => k.startsWith('d:') && k.endsWith('-' + md));
-    } else if (f.key.startsWith('t:') || f.key.startsWith('w:')) {
-      found = keys.has(f.key);
-    } else if (f.key.startsWith('r:')) {
-      // 사슬 전체 비교: 같은 조(·의N)가 자료에 있고, 결과물이 쓴 항·호·목이 같은 사슬 안에 있어야 한다
-      const c = f.chain;
-      if (!srcChains) srcChains = parseArticles(src.normalize('NFC'), true);
-      found = srcChains.some(s => s.a === c.a && s.e === c.e && (!c.h || s.hs.has(c.h)) && (!c.o || s.os.has(c.o)) && (!c.m || s.ms.has(c.m)));
-    } else {
-      found = flat.includes(f.key.slice(2));
-    }
+    if (type === 'r') {
+      if (!chains) chains = docs.flatMap(d => parseArticles(d.text.normalize('NFC'), { laws: d.law ? [d.law] : lawsOf(d.name, d.text) }))
+        .concat((opts.articles || []).flatMap(a => parseArticles(a.text.normalize('NFC'), { laws: [a.reg] })));
+      found = articleFound(f.chain, chains, flat, opts.looseLaw);
+    } else if (type === 's') found = flat.includes(v);
+    else found = keys.has(f.key) || testers[type](v, f);
     (found ? ok : missing).push(f);
   }
   return { checked: ok.length + missing.length, missing };
@@ -794,11 +965,15 @@ function mentionOnly(quote, after, pool) {
 }
 // 따온 말 바로 앞 글에서 말한 사람(신고인/피신고인)을 찾는다. 주어 표지(은·는·이·가·측)가 붙은 가장 가까운 호칭만 보며,
 // '신고인에게'처럼 상대방을 가리키는 호칭은 말한 사람이 아니므로 건너뛴다.
-function quoteSpeaker(before) {
-  const tail = before.slice(-100);
-  let who = '';
-  for (const m of tail.matchAll(/(?<![가-힣])(피신고인|신고인)(?:\s*측)?\s*(?:은|는|이|가)(?![가-힣])/g)) who = m[1];
-  return who;
+// "…"라고 말하였다고 진술하였다 / 말한 것으로 신고되었다: 따온 말을 한 사람과 그 말을 전한 사람이 다르다
+const RETOLD = /^["”'’]?[^.!?。,"“\n]{0,20}?(?:말|발언|욕설|폭언|소리|고함|지시|요구|이야기|얘기|언급|표현|협박|하였|했|들었)[^.!?。,"“\n]{0,15}?(?:다고|다는|것으로)\s*[^.!?。,"“\n]{0,12}?(진술|주장|신고|기재|제보|확인|답|적)/;
+function quoteSpeaker(before, after = '') {
+  const who = [...before.slice(-100).replace(/^[^]*[.!?。]\s/, '').matchAll(/(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(은|는|이|가)(?![가-힣])/g)];
+  const last = who.at(-1)?.[1] || '';
+  const told = after.match(RETOLD);
+  if (!told) return last;
+  const teller = who.filter(m => /[은는]/.test(m[2])).map(m => m[1]).find(w => w !== last);  // "신고인은 피신고인이 …"의 신고인
+  return teller || (/신고|제보/.test(told[1]) ? '신고인' : '');  // 누가 전했는지 글에 없으면 판단하지 않는다
 }
 // opts: { allowNames: [규정 이름…], laws: false(법령 이름 허용 끄기) }. 허용한 이름은 근거로 세되 첨부가 아니므로 따온 말 대조에는 쓰지 않는다.
 function citeCheck(text, sources, opts = {}) {
@@ -822,10 +997,10 @@ function citeCheck(text, sources, opts = {}) {
         const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”]/, '');
         if (!files.some(f => findQuote(q, [f]).some(h => !h.ask))) { if (!mentionOnly(q, after, files)) out.quotes.push(q); continue; }
         // 따온 말은 있으나 말한 사람이 뒤바뀐 경우(신고인 진술로 쓴 말이 피신고인 자료에만 있음)
-        const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)));
+        const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after);
         const hits = files.flatMap(f => findQuote(q, [f])).filter(h => !h.ask);
         const other = speaker === '신고인' ? '피신고인' : '신고인';
-        if (speaker && hits.length && hits.every(h => h.role === other)) {
+        if (/^피?신고인$/.test(speaker) && hits.length && hits.every(h => h.role === other)) {
           out.quotes.push(q);
           (out.roleMismatch = out.roleMismatch || []).push({ quote: q, speaker, actual: other });
         }
@@ -1157,7 +1332,7 @@ const VERDICTS = ['확인(양측 일치)', '확인(독립 자료)', '확인(본�
 function checkRow(cells, sources) {
   const problems = [];
   const [, rep, resp, other, verdict = ''] = cells;
-  const empty = c => !c || /^(없음|해당\s*없음|언급\s*없음|자료\s*없음|-)/.test(c.trim());
+  const empty = c => !c || /^["“'‘]?\s*(없음|해당\s*없음|언급\s*없음|자료\s*없음|-)/.test(c.trim());
   [[rep, '신고인'], [resp, '피신고인'], [other, '자료']].forEach(([c, who]) => {
     if (empty(c)) return;
     for (const q of quotesOf(c)) {
@@ -1976,10 +2151,10 @@ function formatIndexedDoc(doc, sentIdx) {
 function claimUnsupported(before, citedTexts) {
   // 근거는 문장 끝 마침표 뒤에 붙는 일이 많으므로(「…횡령하였다. [S003]」) 끝의 마침표·공백을 먼저 뗀다.
   let claim = before.replace(/["“][^"”\n]*["”]/g, ' ').replace(/[\s.!?。]+$/, '');
-  const cut = Math.max(claim.lastIndexOf(']'), ...[...claim.matchAll(/[.!?。]\s/g)].map(m => m.index + 1));
+  const cut = Math.max(claim.lastIndexOf(']'), ...[...claim.matchAll(/(?<!\d)[.!?。]\s/g)].map(m => m.index + 1));  // "2026. 3. 4."의 마침표는 문장 끝이 아니다
   claim = claim.slice(cut + 1);
   if (!/\d/.test(claim)) return false;
-  const { missing } = verifyFacts(claim, citedTexts);
+  const { missing } = verifyFacts(claim, citedTexts, '', { looseLaw: true });
   return missing.some(f => f.kind === '금액' || f.kind === '날짜' || f.kind === '조항');
 }
 function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = true } = {}) {

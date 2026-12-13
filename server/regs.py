@@ -479,14 +479,20 @@ def _regs_by_tail(before, pats):
 
 def named_cites(text, regs):
     """자동 검색용: 규정 이름이 붙은 인용만 [(규정 목록, 조문번호)]. 이름 없는 "제N조"는 버린다."""
-    out, prev_regs, prev_end, last_named = [], [], -1, []
+    return [(hit, no) for _, hit, no in _resolve_cites(text, regs) if hit]
+
+
+def _resolve_cites(text, regs):
+    """글 속 인용마다 (match, 가리키는 등록 규정 목록(없으면 빈 목록), 조문번호)"""
+    prev_regs, prev_end, last_named = [], -1, []
     pats, memo = _tail_patterns(regs), {}
     for m in _CITE.finditer(text):
         no = norm_no(m.group(2).strip('[]'))
         before = text[max(0, m.start() - 60):m.start()]  # 앞 60자 중 같은 줄만(처음부터 줄바꿈을 찾으면 긴 글에서 느리다)
-        before = before[before.rfind('\n') + 1:]
-        if m.group(1):  # 「규정명」 제N조: 괄호 안 이름으로 찾는다(등록 안 된 규정이면 빈 목록 → 쓰지 않음)
-            hit = [r for r in regs if _match_reg(r, m.group(1))] if len(_short(m.group(1))) >= _NAME_TAIL_MIN else []
+        before = re.sub(r'(?:\s*\([^()]*\))+\s*$', '', before[before.rfind('\n') + 1:])  # 「규정」 (2026-01-01 시행) 제24조
+        bracket = m.group(1) or (re.search(r'「([^」]{2,40})」\s*$', before) or [None, None])[1]
+        if bracket:  # 「규정명」 제N조: 괄호 안 이름으로 찾는다(등록 안 된 규정이면 빈 목록 → 쓰지 않음)
+            hit = [r for r in regs if _match_reg(r, bracket)] if len(_short(bracket)) >= _NAME_TAIL_MIN else []
         elif _SAME_REG.search(before):
             hit = last_named
         else:
@@ -495,13 +501,12 @@ def named_cites(text, regs):
             hit = memo[before]
             if not hit and prev_regs and _JOIN.match(text[prev_end:m.start()]):
                 hit = prev_regs
+        yield m, hit, no
         if hit:
-            out.append((hit, no))
             last_named = hit
-        elif m.group(1) or _REG_WORD.search(before):
+        elif bracket or _REG_WORD.search(before):
             last_named = []  # 이름을 적었는데 등록 규정이 아니면 '직전 규정'을 비운다(다음 "같은 규정"이 엉뚱하게 이어지지 않게)
         prev_regs, prev_end = hit, m.end()
-    return out
 
 
 # 긴 검색어 처리. 화면은 사건 자료 전체(수만~수십만 자)를 검색어로 넘기는데, 예전에는 앞 6,000자만 써서
@@ -746,17 +751,35 @@ def lookup(query, limit=20):
     return out
 
 
+_DEAD = re.compile(r'^\s*(?:\(\s*삭제\s*\))?\s*삭제\s*(?:[<(〈\[]|\.|$)')
+_HEAD_NO = re.compile(r'^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?')
+
+
+def _dead(a):
+    """'제2조 삭제 <2025. 1. 1.>', '제3조(삭제) …'처럼 번호만 남은 조문"""
+    return a['title'].strip() == '삭제' or bool(_DEAD.match(_HEAD_NO.sub('', a['text'].split('\n')[0])))
+
+
 def verify(text):
-    """인용된 조문이 등록 규정에 있는지: [{raw, reg, no, found}] (규정이 하나도 없으면 빈 목록)"""
+    """인용된 조문이 등록 규정에 있는지: [{raw, no, found, why?, articles?}] (규정이 하나도 없으면 빈 목록)
+    found: True 있음(articles 에 본문) / False 그 규정에 없거나 삭제된 조문 / None 판단하지 않음.
+    규정 이름이 없거나 등록되지 않은 규정이면 None 이다. "형법 제30조"를 등록 규정의 제30조로 확인해 주면 없는 근거가 통과한다."""
     arts = articles()
     if not arts:
         return []
+    text = unicodedata.normalize('NFC', text)
+    regs = list({r['id']: r for r, _ in arts}.values())
     out = []
-    for name, no, raw in cited(text):
-        regs_named = [r for r, _ in arts if name and _match_reg(r, name)]
-        if name and not regs_named:
-            out.append({'raw': raw, 'no': no, 'found': None})  # 등록되지 않은 규정 — 판단하지 않음
-            continue
-        found = any(a['no'] == no and _match_reg(r, name) for r, a in arts)
-        out.append({'raw': raw, 'no': no, 'found': found})
+    for m, hit, no in _resolve_cites(text, regs):
+        c = {'raw': m.group(0).strip(), 'no': no, 'found': None}
+        if hit:
+            ids = {r['id'] for r in hit}
+            same = [(r, a) for r, a in arts if r['id'] in ids and a['no'] == no]
+            live = [(r, a) for r, a in same if not _dead(a)]
+            c['found'] = bool(live)
+            if live:
+                c['articles'] = [{'reg': r['name'], 'text': a['text']} for r, a in live]
+            else:
+                c['why'] = '삭제된 조문' if same else '등록 규정에 없는 조문'
+        out.append(c)
     return out
