@@ -38,27 +38,17 @@ test('G2 깨끗한 자료와 비슷한 모양(제3조·[신고인]·S급)은 통
   eq(g.indexGateMessage([]), '');
 });
 
-/* ---------- 확인 기록과 초안 표시 ---------- */
-test('이름이 아닌 글자로는 승인·판단 확인이 되지 않는다', () => {
-  for (const n of ['ㅋ', 'ㅇㅇ', '1', '김', ' ', '', '..']) eq(g.signerOk(n), false, n);
-  for (const n of ['홍가상', '김 가', 'Kim', '조사관 홍가상']) eq(g.signerOk(n), true, n);
-  const m = qa('문 1. 질문', [{ gate: 'G4', kind: '금액', raw: '5억 원' }]);
-  m.bApproval = { hash: g.contentHash(m.content), by: 'ㅋ', items: ['금액: 5억 원'] };
-  yes(!g.approvalValid(m) && g.blockers(m).length === 1);
-  m.bApproval.by = '홍가상';
-  yes(g.approvalValid(m) && !g.blockers(m).length);
-});
-test('확인을 마치기 전에 복사한 글에는 초안 표시와 걸린 값이 붙고, 마치면 붙지 않는다', () => {
+/* ---------- 확인 대기열(참고 표시용, 저장 잠금 없음) ---------- */
+test('확인 대기 항목이 있어도 저장·다음 단계가 잠기지 않고 본문이 그대로 복사된다', () => {
   const m = report('피해액은 5억 원이다.', [{ gate: 'G4', kind: '금액', raw: '5억 원' }]);
-  const t = g.withDraftLabel(m, m.content);
-  yes(t.startsWith('[미확인 초안]') && t.includes('- 금액: 5억 원') && t.endsWith(m.content), t);
-  eq(g.reviewRecord(m), { hash: g.contentHash(m.content), pending: 1, approval: null, judgment: null });
-  const sign = items => ({ hash: g.contentHash(m.content), by: '홍가상', at: '2026-12-13T04:00:00.000Z', items });
-  m.bApproval = sign(['금액: 5억 원']); m.judgment = sign(ALL);
+  eq(g.reviewItems(m)[0].gate, 'G4');
+  eq(g.blockers(m, 'export'), []);
+  eq(g.blockers(m, 'next'), []);
+  eq(g.canAdvance(m, 'export'), true);
+  eq(g.canAdvance(m, 'next'), true);
+  eq(g.pipelineState(m).exportable, true);
   eq(g.withDraftLabel(m, m.content), m.content);
-  yes(/확인 기록[\s\S]*홍가상[\s\S]*금액: 5억 원/.test(g.reviewFooter(m)), g.reviewFooter(m));
-  m.content += ' 뒤에 고침';
-  yes(g.withDraftLabel(m, m.content).startsWith('[미확인 초안]'), '고친 뒤에는 다시 붙어야 한다');
+  eq(g.reviewFooter(m), '');
 });
 
 /* ---------- G3 형식 ---------- */
@@ -79,71 +69,9 @@ test('G3 비었거나 너무 짧으면 problem(재생성 1회 뒤 대기열)', (
   eq(g.formatGate('네.\n짧음').problem, 'short');
   eq(g.formatProblemLabel('empty'), '결과가 비어 있음');
 });
-test('G3 재생성 뒤에도 남은 형식 문제는 G4처럼 내보내기를 막는다', () => {
-  const m = qa('문 1. 질문', [{ gate: 'G3', kind: '형식', raw: '결과가 비어 있음(다시 작성 1회 후)', step: '2단계' }]);
-  const bl = g.blockers(m, 'export');
-  eq(bl.map(b => [b.kind, b.gate]), [['review', 'G3']]);
-  yes(bl[0].reason.includes('형식'), bl[0].reason);
-});
-
-/* ---------- G4 원문 대조 ---------- */
-test('G4 불일치가 있으면 내보내기 막힘, 승인하면 열림, 본문이 바뀌면 다시 막힘', () => {
-  const m = qa('문 1. 피신고인이 12억 원을 받았습니까?', [{ gate: 'G4', kind: '금액', raw: '12억 원' }]);
-  eq(g.canAdvance(m, 'export'), false);
-  m.bApproval = g.approvalRecord(m, '조사관 홍길동', '2026-12-11T12:00:00.000Z');
-  eq(m.bApproval.by, '조사관 홍길동');
-  eq(m.bApproval.items, ['원문 대조 · 금액: 12억 원']);
-  eq(g.canAdvance(m, 'export'), true);
-  m.content += ' (수정)';
-  eq(g.canAdvance(m, 'export'), false, '수정 뒤 승인 무효');
-});
 test('G4 gate 표시가 없는 예전 기록도 원문 대조로 본다', () => {
   const m = qa('본문', [{ kind: '이름', raw: '김가명' }]);
   eq(g.reviewItems(m)[0].gate, 'G4');
-  eq(g.blockers(m)[0].gate, 'G4');
-});
-test('G4 불일치가 없으면 막지 않는다(판단이 없는 업무)', () => {
-  eq(g.blockers(qa('문 1. 질문')), []);
-  eq(g.pipelineState(qa('문 1. 질문')).exportable, true);
-});
-
-/* ---------- G5 다음 단계 잠금 ---------- */
-test('G5 확인이 남은 결과물은 다음 업무로 못 넘긴다', () => {
-  const m = qa('본문', [{ gate: 'G4', kind: '날짜', raw: '2026. 5. 15.' }]);
-  eq(g.canAdvance(m, 'next'), false);
-  m.bApproval = g.approvalRecord(m, '홍길동');
-  eq(g.canAdvance(m, 'next'), true);
-});
-test('G5 상태 기계: 원문 대조 → 판단 → 내보내기 가능 순서로만 진행', () => {
-  const m = report('## 결론\n징계 사유에 해당한다.', [{ gate: 'G4', kind: '조항', raw: '제3조제2항' }]);
-  eq(g.pipelineState(m).stage, 'review');
-  m.bApproval = g.approvalRecord(m, '홍길동');
-  eq(g.pipelineState(m).stage, 'judgment');
-  m.judgment = g.judgmentRecord(m, '홍길동', ALL);
-  eq(g.pipelineState(m).stage, 'exportable');
-});
-
-/* ---------- G6 사람 판단 ---------- */
-test('G6 보고서는 불일치가 없어도 체크리스트 확인 전에는 저장·이어가기가 막힌다', () => {
-  const m = report('## 결론\n해당한다.');
-  eq(g.blockers(m, 'export').map(b => b.gate), ['G6']);
-  eq(g.blockers(m, 'next').map(b => b.gate), ['G6']);
-  for (const t of ['precheck', 'reason']) eq(g.needsJudgment({ task: t }), true);
-  for (const t of ['qa_reporter', 'qa_respondent', 'analysis', 'record_qa']) eq(g.needsJudgment({ task: t }), false);
-});
-test('G6 항목을 하나라도 빼면 기록을 만들지 않는다', () => {
-  const m = report('본문');
-  eq(g.judgmentRecord(m, '홍길동', ALL.slice(1)), null);
-  m.judgment = { by: '홍길동', at: 'x', hash: g.contentHash(m.content), items: ALL.slice(0, 3) };
-  eq(g.judgmentValid(m), false, '위조된 일부 기록');
-});
-test('G6 확인 기록(누가·언제·무엇)이 남고, 본문이 바뀌면 무효', () => {
-  const m = report('## 결론\n해당한다.');
-  m.judgment = g.judgmentRecord(m, ' 조사관 홍길동 ', ALL, '2026-12-11T12:00:00.000Z');
-  eq([m.judgment.by, m.judgment.at, m.judgment.items.length], ['조사관 홍길동', '2026-12-11T12:00:00.000Z', 4]);
-  eq(g.canAdvance(m, 'export'), true);
-  m.content = m.content.replace('해당한다', '해당하지 않는다');
-  eq(g.canAdvance(m, 'export'), false);
 });
 
 /* ---------- 자료 격리(인용 블록) ---------- */

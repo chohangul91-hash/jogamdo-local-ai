@@ -1548,18 +1548,11 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({'error': str(e)})
             if url.path == '/api/export':
                 try:
-                    check_review(req.get('kind'), req.get('review'))
                     files = export_docs(req)
                     empty = hwpx.missing_slots(req.get('kind'), req.get('slots') or {})
-                    warnings, record = ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else [], None
-                    try:
-                        record = write_review(files, req.get('meta') or {}, req['review'])
-                    except (OSError, IndexError) as e:
-                        warnings.append('확인 기록 파일을 남기지 못했습니다: %s' % e)
-                    note_outputs(files + ([record] if record else []), req.get('owner'))
-                    return self._json({'files': files, 'record': record, 'warnings': warnings})
-                except ReviewError as e:
-                    return self._json({'error': str(e)})
+                    warnings = ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else []
+                    note_outputs(files, req.get('owner'))
+                    return self._json({'files': files, 'warnings': warnings})
                 except (hwpx.FillError, KeyError, ValueError) as e:
                     return self._json({'error': '한글 파일을 만들지 못했습니다: %s' % e})
             if url.path == '/api/dismiss/export-covers':  # 표지 1~50건 개별 hwpx 일괄 저장

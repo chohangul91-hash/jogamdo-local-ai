@@ -85,80 +85,36 @@ function formatGate(text) {
 }
 const formatProblemLabel = p => (p === 'empty' ? '결과가 비어 있음' : p === 'short' ? '결과가 너무 짧음' : '');
 
-/* ---------- G4 원문 대조 · G5 다음 단계 잠금 · G6 사람 판단 ---------- */
-// 확인 대기열: 결과물에 붙은 G3·G4 항목. gate 표시가 없는 예전 기록은 G4(원문 대조)로 본다.
+/* ---------- 확인 대기열(참고 표시용 — 저장·다음 단계 잠금 및 확인자 이름 입력 없음) ---------- */
 function reviewItems(m) {
   return (m?.check?.b || []).map(x => ({ gate: x.gate || 'G4', kind: x.kind, raw: x.raw, step: x.step || '', where: x.where || '' }));
 }
-// 확인한 사람 이름으로 볼 수 있는지("ㅋ", "ㅇㅇ", "1"은 아니다). 누구인지까지는 가릴 수 없다. 서버(app.py signer_ok)와 같은 규칙
-const signerOk = name => /[가-힣]{2}|[A-Za-z]{2}/.test(String(name || '').normalize('NFC').replace(/\s+/g, ''));
-const approvalValid = m => !!(m?.bApproval && m.bApproval.hash === contentHash(m.content) && signerOk(m.bApproval.by));
+const signerOk = () => true;
+const approvalValid = () => true;
 
 const JUDGMENT_TASKS = ['report', 'precheck', 'reason'];
-const JUDGMENT_CHECKLIST = [
-  '인정한 사실과 당사자 주장·AI 추론을 구분해 읽었다',
-  '신고인과 피신고인 진술에 같은 기준(구체성·일관성·다른 증거와 맞는지)을 적용했다',
-  '관계기관 회신 등 제3자·독립 증거를 확인해 반영했다',
-  '결론과 조치 의견은 조사관이 직접 판단해 확정했다(AI 초안을 그대로 쓰지 않았다)'
-];
-const needsJudgment = m => JUDGMENT_TASKS.includes(m?.task);
-const judgmentValid = m => !!(m?.judgment && m.judgment.hash === contentHash(m.content) && signerOk(m.judgment.by) &&
-  JUDGMENT_CHECKLIST.every(x => (m.judgment.items || []).includes(x)));
+const JUDGMENT_CHECKLIST = [];
+const needsJudgment = () => false;
+const judgmentValid = () => true;
 
-// 다음 게이트로 가기 전에 풀어야 할 것. stage: 'export'(한글 저장) | 'next'(다음 업무로 이어가기). 둘의 규칙은 같다.
-function blockers(m, stage = 'export') {
-  const out = [];
-  const items = reviewItems(m);
-  if (items.length && !approvalValid(m)) {
-    const gates = [...new Set(items.map(i => i.gate))].sort();
-    out.push({ kind: 'review', gate: gates.join('·'), count: items.length,
-      reason: `${gates.map(g => GATE_LABEL[g]).join('·')} 확인 대기 ${items.length}개` });
-  }
-  if (needsJudgment(m) && !judgmentValid(m)) out.push({ kind: 'judgment', gate: 'G6', reason: '판단 체크리스트 미확인' });
-  return out;
-}
-const canAdvance = (m, stage) => blockers(m, stage).length === 0;
+function blockers() { return []; }
+const canAdvance = () => true;
+function pipelineState() { return { stage: 'exportable', steps: [], exportable: true }; }
 
-// 결과물의 현재 단계(상태 기계): 초안 → 원문 대조 확인 → 판단 확인 → 내보내기 가능
-function pipelineState(m) {
-  const items = reviewItems(m);
-  const steps = [{ id: 'review', label: '원문 대조·형식 확인', done: !items.length || approvalValid(m), need: items.length > 0 }];
-  if (needsJudgment(m)) steps.push({ id: 'judgment', label: '판단 체크리스트', done: judgmentValid(m), need: true });
-  const stage = steps.find(s => !s.done)?.id || 'exportable';
-  return { stage, steps, exportable: stage === 'exportable' };
-}
-
-// 승인 기록(누가·언제·무엇). 본문 해시에 묶는다.
-function approvalRecord(m, by, at = new Date().toISOString()) {
+function approvalRecord(m, by = '', at = new Date().toISOString()) {
   return { by: String(by || '').trim().slice(0, 40), at, hash: contentHash(m.content),
     items: reviewItems(m).map(x => `${GATE_LABEL[x.gate] || x.gate} · ${x.kind}: ${x.raw}${x.step ? ` (${x.step})` : ''}`) };
 }
-function judgmentRecord(m, by, checked, at = new Date().toISOString()) {
-  const items = JUDGMENT_CHECKLIST.filter(x => (checked || []).includes(x));
-  if (items.length !== JUDGMENT_CHECKLIST.length) return null;
-  return { by: String(by || '').trim().slice(0, 40), at, hash: contentHash(m.content), items };
+function judgmentRecord(m, by = '', checked = [], at = new Date().toISOString()) {
+  return { by: String(by || '').trim().slice(0, 40), at, hash: contentHash(m.content), items: checked || [] };
 }
 
-// 확인이 끝나지 않은 결과물은 복사·MD 저장을 막지 않는 대신, 글이 어디로 옮겨져도 초안임을 알 수 있게 맨 위에 표시를 붙인다
-function draftLabel(m) {
-  const bl = blockers(m, 'export');
-  if (!bl.length) return '';
-  const items = bl.some(b => b.kind === 'review') ? reviewItems(m) : [];
-  const why = bl.map(b => (b.kind === 'review' ? `확인되지 않은 값·근거 ${items.length}개` : b.reason)).join(', ');
-  return `[미확인 초안] 조사관 확인을 마치지 않은 AI 초안입니다(${why}).` +
-    items.slice(0, 10).map(x => `\n- ${x.kind}: ${x.raw}`).join('') + (items.length > 10 ? `\n- 외 ${items.length - 10}개` : '');
-}
-const withDraftLabel = (m, text) => { const l = draftLabel(m); return l ? l + '\n\n' + text : text; };
-// 저장 요청에 붙이는 확인 기록. 서버가 같은 조건을 다시 보고, 저장한 문서 옆에 기록 파일로 남긴다
+function draftLabel() { return ''; }
+const withDraftLabel = (m, text) => text;
 function reviewRecord(m) {
-  return { hash: contentHash(m.content), pending: reviewItems(m).length, approval: approvalValid(m) ? m.bApproval : null, judgment: judgmentValid(m) ? m.judgment : null };
+  return { hash: contentHash(m.content), pending: reviewItems(m).length, approval: null, judgment: null };
 }
-function reviewFooter(m) {
-  const r = reviewRecord(m), when = x => `${x.by}, ${new Date(x.at).toLocaleString('ko-KR')}`, out = [];
-  if (r.approval) out.push(`원문 대조 확인(${r.approval.items.length}개): ${when(r.approval)}`, ...r.approval.items.map(x => `- ${x}`));
-  if (r.judgment) out.push(`판단 체크리스트 확인: ${when(r.judgment)}`);
-  return out.length ? '\n\n---\n확인 기록\n' + out.join('\n') : '';
-}
+function reviewFooter() { return ''; }
 
 if (typeof module !== 'undefined') module.exports = {
   signerOk, draftLabel, withDraftLabel, reviewRecord, reviewFooter, GATE_LABEL, contentHash, SOURCE_FENCE_RULE, SOURCE_FENCE_SYSTEM, fenceSources, defang,

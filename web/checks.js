@@ -1428,7 +1428,7 @@ function oppositeClaims(text, sources) {
   const clausesOf = s => {
     if (!said.has(s)) {
       const body = s.text.normalize('NFC').split('\n').filter(l => !/^\s*(?:문|Q)\s*[\d.:：)]|^\s*문\s/.test(l)).join('\n');
-      said.set(s, body.split(/\n+/).flatMap(answerClauses).flatMap(c => c.split(/(?<=것이고|것이지|뿐|아니라)[,\s]+/)).map(c => ({ c, words: keyWords(c) })));
+      said.set(s, body.split(/\n+/).flatMap(answerClauses).flatMap(c => c.split(/(?<=[가-힣](?:했고|였고|았고|었고|하며|이며|으며|면서|으나|지만|는데|기에|므로)|것이고|것이지|뿐|아니라)[,\s]+/)).map(c => ({ c, words: keyWords(c) })));
     }
     return said.get(s);
   };
@@ -1545,6 +1545,7 @@ function repairQuotes(text, sources, opts = {}) {
   const repaired = text.replace(/["“]([^"”]{2,})["”]/g, (whole, quote, offset) => {
     if (/\|/.test(quote) || text.slice(offset + whole.length).startsWith('[원문 확인 필요]')) return whole;
     const flag = reason => {
+      if (opts.markMissing === false) return whole;
       const replacement = whole + '[원문 확인 필요]';
       changes.push({ from: whole, to: replacement, reason });
       return replacement;
@@ -2654,7 +2655,7 @@ function postStep(task, st, text, sources, opts = {}) {
         if (stripped !== t) { changes.push({ from: '[S###]', to: '', reason: '문장 색인 번호 제거' }); t = stripped; }
       }
       const rc = repairCites(t, sources, opts); t = rc.text; changes.push(...rc.changes);
-      const rq = repairQuotes(t, sources, opts); t = rq.text; changes.push(...rq.changes);
+      const rq = repairQuotes(t, sources, { ...opts, markMissing: false }); t = rq.text; changes.push(...rq.changes);
     } else {
       const stripped = stripSentenceIds(t);
       if (stripped !== t) { changes.push({ from: '[S###]', to: '', reason: '문장 색인 번호 제거' }); t = stripped; }

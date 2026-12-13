@@ -1320,10 +1320,8 @@ function addMessage(m) {
   col.appendChild(el);
   if (!m.typing) {
     decorate(el, m);
-    if (m.check) col.appendChild(checkBox(m.check));
-    const an = approvalNote(m); if (an) col.appendChild(an);
-    const jb = judgmentBox(m); if (jb) col.appendChild(jb);
-    (m.notes || []).forEach(n => col.appendChild(renderNoteEl(n)));
+    const rev = reviewSummaryBox(m);
+    if (rev) col.appendChild(rev);
     if (m.regs?.length) {
       const regText = m.regs.map(a => `「${a.reg}」 ${a.no}${a.title ? `(${a.title})` : ''}`).join(' · ');
       if (m.regs.length > 4) {
@@ -1342,7 +1340,31 @@ function addMessage(m) {
   $('msgs').appendChild(row);
   return el;
 }
-// 코드블록 복사 버튼 + 자료에서 못 찾은 값 빨간 표시
+// 코드블록 복사 버튼 + 확인이 필요한 본문 구간 밑줄 강조(마우스 오버 시 간략 설명)
+function inlineHints(m) {
+  const out = [], seen = new Set();
+  const add = (raw, tip, cls = '') => {
+    const r = String(raw || '').trim();
+    if (r.length < 2 || seen.has(r)) return;
+    seen.add(r);
+    out.push({ raw: r, tip, cls });
+  };
+  (m.check?.missing || []).forEach(f => add(f.raw, `${f.kind}: 첨부 자료에서 찾지 못했어요. 원문을 확인해 주세요`));
+  (m.check?.b || []).forEach(x => {
+    if (x.kind === '원문에 없는 따온 말') add(x.raw, '인용 확인: 근거 자료에서 그대로 찾지 못한 표현이에요', 'warn');
+    else if (x.kind === '진술 주체 불일치') {
+      const mRole = String(x.raw || '').match(/^([^:]+):\s*(.+)$/);
+      const q = mRole ? mRole[2] : x.raw;
+      add(q, `주체 확인: ${mRole ? mRole[1] + ' ' : ''}다른 당사자 자료에 있는 말이에요`, 'warn');
+    } else if (x.kind === '답에서 찾지 못한 인정') add(x.raw, '인정 확인: 피신고인 답에서 이 인정 표현을 찾지 못했어요');
+    else if (x.kind === '근거와 반대로 쓴 문장') add(x.raw, '극성 확인: 근거 원문과 했다·안 했다가 다르게 보여요', 'warn');
+    else if (x.kind === '없는 근거 이름') add(x.raw, '근거 확인: 첨부 자료 목록에 없는 이름이에요');
+  });
+  (m.check?.table || []).filter(r => r.problems?.length).forEach(r => {
+    add(r.fact, `대조표 확인: ${r.problems.join('; ')}`, 'warn');
+  });
+  return out;
+}
 function decorate(el, m) {
   el.querySelectorAll('pre').forEach(pre => {
     const b = document.createElement('button');
@@ -1350,89 +1372,75 @@ function decorate(el, m) {
     b.onclick = () => copyText(withDraftLabel(m, (pre.querySelector('code') || pre).textContent.trim()), b);
     pre.appendChild(b);
   });
-  if (m.check?.missing?.length) highlight(el, m.check.missing);
+  const hints = inlineHints(m);
+  if (hints.length) highlight(el, hints);
 }
 function highlight(root, items) {
+  const sorted = [...items].sort((a, b) => b.raw.length - a.raw.length);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
-  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('button')) nodes.push(walker.currentNode);
+  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('button, mark')) nodes.push(walker.currentNode);
   for (const node of nodes) {
     let html = esc(node.nodeValue), hit = false;
-    for (const f of items) {
+    for (const f of sorted) {
       const r = esc(f.raw);
       if (r && html.includes(r)) {
-        html = html.split(r).join(`<mark class="unver" title="${esc(f.kind)}: 첨부 자료에서 찾지 못했어요. 원문을 확인하세요">${r}</mark>`);
+        const cls = f.cls ? `unver ${f.cls}` : 'unver';
+        html = html.split(r).join(`<mark class="${cls}" data-tip="${esc(f.tip)}" title="${esc(f.tip)}">${r}</mark>`);
         hit = true;
       }
     }
     if (hit) { const s = document.createElement('span'); s.innerHTML = html; node.replaceWith(s); }
   }
 }
-function renderNoteEl(n) {
-  const text = String(n || '');
-  const lines = text.split('\n');
-  const isWarn = /^⚠/.test(text.trim());
-  if (!isWarn && lines.length >= 3) {
-    const dt = document.createElement('details');
-    dt.className = 'verify verify-details';
-    dt.innerHTML = `<summary><span>${esc(lines[0])}</span><span class="vd-toggle">세부 ${lines.length - 1}줄</span></summary><div class="vd-body">${esc(lines.slice(1).join('\n'))}</div>`;
-    return dt;
+function reviewSummaryBox(m) {
+  const ch = m.check;
+  const notes = (m.notes || []).filter(Boolean);
+  const lines = [];
+  let warnCount = 0;
+  if (ch) {
+    if (ch.missing?.length) {
+      warnCount += ch.missing.length;
+      lines.push(`⚠ 자료에서 찾지 못한 값 ${ch.missing.length}개: ${ch.missing.map(f => `${f.kind} ${f.raw}`).join(' · ')}`);
+    }
+    if (ch.order) {
+      ch.order.results.forEach(r => {
+        if (r.score < 0.85) warnCount++;
+        lines.push(`${r.score >= 0.85 ? '✓' : '⚠'} ${r.label} 주문 일치도 ${Math.round(r.score * 100)}%`);
+      });
+      if (!ch.order.results.length) { warnCount++; lines.push('⚠ 결과물에서 "Ⅱ. 결정(주문)" 부분을 찾지 못했어요.'); }
+    }
+    if (ch.table) {
+      const bad = ch.table.filter(r => r.problems.length);
+      warnCount += bad.length;
+      if (bad.length) {
+        lines.push(`⚠ 대조표 검토: ${ch.table.length}줄 중 ${bad.length}줄 확인 필요`);
+        bad.forEach(r => lines.push(`· ${r.fact}: ${r.problems.join('; ')}`));
+      }
+    }
   }
-  const d = document.createElement('div');
-  d.className = 'verify' + (isWarn ? ' bad' : '');
-  d.textContent = text;
-  return d;
-}
-function checkBox(ch) {
-  const d = document.createElement('div');
-  const orderBad = ch.order?.results.some(r => r.score < 0.85);
-  const tableBad = ch.table?.some(r => r.problems.length);
-  d.className = 'verify' + (ch.missing.length || orderBad || tableBad ? ' bad' : (ch.checked ? ' ok' : ''));
-  let h = ch.missing.length
-    ? `⚠ <b>첨부 자료에서 찾지 못한 값 ${ch.missing.length}개</b> (빨간 표시) — 지어냈거나 표기가 다를 수 있어요. 원문과 꼭 대조하세요.<br>${ch.missing.map(f => `${esc(f.kind)} ${esc(f.raw)}`).join(' · ')}`
-    : ch.checked ? `✓ 원문 대조: 찾아낸 값 ${ch.checked}개(날짜·이름·금액·조항·인용 등)는 첨부 자료에 있어요. 이름·수량 일부와 문장의 뜻(누가 했는지, 했는지 안 했는지)은 검사하지 못하니 원문과 함께 읽어 주세요.` : '원문 대조: 검사할 값이 없어요.';
-  if (ch.order) ch.order.results.forEach(r => {
-    h += `<br>${r.score >= 0.85 ? '✓' : '⚠'} ${esc(r.label)} 주문 일치도 ${Math.round(r.score * 100)}%` +
-      (r.score < 0.85 ? `<pre>결정문 주문:\n${esc(ch.order.original)}</pre>` : '');
+  notes.forEach(n => {
+    const s = String(n).trim();
+    if (/^⚠/.test(s)) warnCount++;
+    lines.push(s);
   });
-  if (ch.order && !ch.order.results.length) h += '<br>⚠ 결과물에서 "Ⅱ. 결정(주문)" 부분을 찾지 못했어요.';
-  if (ch.table) {
-    const bad = ch.table.filter(r => r.problems.length);
-    if (bad.length) d.className = 'verify bad';
-    h += `<br>${bad.length ? '⚠' : '✓'} 대조표 검토(원문 대조${ch.table.some(r => r.second) ? ' + 검토 AI 재판정' : ''}): ${ch.table.length}줄 중 ` +
-      (bad.length ? `${bad.length}줄에 ⚠ 표시했어요 — 이 줄만 확인하세요.<br>${bad.map(r => `· ${esc(r.fact)}: ${esc(r.problems.join('; '))}`).join('<br>')}` : '모두 통과했어요.');
-  }
-  d.innerHTML = h;
-  return d;
-}
-// G6 사람 판단: 판단이 들어가는 결과물(보고서·사전조사·결정 이유서)은 조사관이 체크리스트를 확인해야 저장·이어가기가 열린다
-function judgmentBox(m) {
-  if (!needsJudgment(m) || !canExport(m)) return null;
-  const d = document.createElement('div');
-  if (judgmentValid(m)) {
-    d.className = 'verify ok';
-    d.textContent = `✓ 판단 체크리스트: ${m.judgment.by}님이 ${JUDGMENT_CHECKLIST.length}개 항목을 확인함 (${new Date(m.judgment.at).toLocaleString()})`;
+  if (!lines.length) {
+    if (!ch) return null;
+    const d = document.createElement('div');
+    d.className = 'verify' + (ch.checked ? ' ok' : '');
+    d.textContent = ch.checked ? `✓ 원문 대조 통과 (${ch.checked}개 값 확인)` : '원문 대조: 검사할 값이 없어요.';
     return d;
   }
-  d.className = 'verify bad judgment';
-  const stale = m.judgment ? `<br><small>${esc(m.judgment.by)}님의 확인(${esc(new Date(m.judgment.at).toLocaleString())}) 뒤에 결과물이 바뀌어 다시 확인해야 해요.</small>` : '';
-  d.innerHTML = `⚠ <b>판단 체크리스트</b> — 사실 인정과 결론은 AI가 아니라 조사관이 정해요. 아래를 모두 확인해야 한글 저장과 다음 업무가 열려요.${stale}` +
-    JUDGMENT_CHECKLIST.map((x, i) => `<label class="check"><input type="checkbox" value="${esc(x)}" id="jc${i}"> <span>${esc(x)}</span></label>`).join('') +
-    `<div class="judgment-sign"><input type="text" maxlength="40" placeholder="확인한 사람 이름" value="${esc(state.settings.investigator?.name || '')}"> <button type="button" class="strong">확인 기록 남기기</button></div>`;
-  d.querySelector('button').onclick = () => confirmJudgment(m, d);
-  return d;
+  const hints = inlineHints(m).length;
+  const dt = document.createElement('details');
+  dt.className = 'verify verify-details' + (warnCount ? ' bad' : '');
+  const head = warnCount
+    ? `확인 참고 ${warnCount}건${hints ? ' — 본문 밑줄 부분에 마우스를 올리면 이유를 볼 수 있어요' : ''}`
+    : `검토 메모 ${lines.length}건`;
+  dt.innerHTML = `<summary><span>${esc(head)}</span><span class="vd-toggle">목록</span></summary><div class="vd-body">${esc(lines.join('\n'))}</div>`;
+  return dt;
 }
-function approvalNote(m) {
-  if (!m.bApproval) return null;
-  const d = document.createElement('div');
-  const valid = approvalValid(m);
-  d.className = 'verify' + (valid ? ' ok' : ' bad');
-  const at = new Date(m.bApproval.at).toLocaleString();
-  d.textContent = valid
-    ? `✓ 원문 대조 불일치 ${m.bApproval.items.length}개를 ${m.bApproval.by}님이 원문 확인 후 승인함 (${at})`
-    : `⚠ ${m.bApproval.by}님의 승인(${at}) 뒤에 결과물이 바뀌어 승인이 무효가 됐어요. 다시 확인해 주세요.`;
-  return d;
-}
+
 function downloadMd(m) {
   const c = current();
   const stem = (c?.title || '로컬AI_결과').replace(/[\\/:*?"<>|\n]/g, '_').slice(0, 60);
@@ -1557,19 +1565,6 @@ function actionsBar(m) {
     x.type = 'button'; x.className = 'strong';
     x.textContent = m.files?.length ? '한글(.hwpx) 다시 저장' : '한글(.hwpx) 저장';
     x.onclick = () => openExport(m);
-    const bl = blockers(m, 'export');
-    if (bl.length) {
-      x.disabled = true;
-      x.title = '저장하려면 먼저 확인해야 해요: ' + bl.map(b => b.reason).join(', ');
-      const rv = bl.find(b => b.kind === 'review');
-      if (rv) {
-        const ap = document.createElement('button');
-        ap.type = 'button'; ap.className = 'strong';
-        ap.textContent = `원문 확인 후 승인 (${rv.count}개)`;
-        ap.onclick = () => approveB(m);
-        d.appendChild(ap);
-      }
-    }
     d.appendChild(x);
   }
   const next = taskById(m.task)?.next;
@@ -1579,8 +1574,6 @@ function actionsBar(m) {
     n.textContent = `${taskById(next).label.replace(/^\S+\s/, '')} 이어가기 →`;
     n.title = '이 결과와 원래 첨부 자료를 붙여서 새 업무 대화를 열어요';
     n.onclick = () => continueTask(m, next);
-    const nb = blockers(m, 'next');
-    if (nb.length) { n.disabled = true; n.title = '확인이 남아 있어 다음 업무로 넘길 수 없어요: ' + nb.map(b => b.reason).join(', '); }
     d.appendChild(n);
   }
   wrap.appendChild(d);
@@ -3962,33 +3955,8 @@ function guessCase(c, m) {
   };
 }
 
-// 원문 대조(B) 게이트: 불일치는 화면 경고로 끝내지 않는다. 사람이 원문을 보고 승인한 기록(누가·언제·무엇)을 남겨야 내보낼 수 있다.
-// 승인 뒤 결과물을 고치면(내용이 바뀌면) 승인은 무효가 된다.
-// 판정 규칙(확인 대기열·승인 해시·판단 체크리스트)은 gates.js 에 있다(노드 시험 scripts/test_gates.mjs).
 const bItems = m => reviewItems(m);
-function approveB(m) {
-  const items = bItems(m);
-  const list = items.slice(0, 15).map(x => `- [${GATE_LABEL[x.gate] || x.gate}] ${x.kind}: ${x.raw}${x.step ? ` (${x.step})` : ''}`).join('\n') + (items.length > 15 ? `\n… 외 ${items.length - 15}개` : '');
-  const who = prompt(`첨부 자료에서 확인되지 않은 값·근거가 ${items.length}개 있어요.\n\n${list}\n\n`
-    + '각 항목을 원문과 대조해 맞게 고쳤거나 문제없음을 확인했으면, 확인한 사람의 이름을 적고 [확인]을 누르세요.\n'
-    + '(승인 기록: 이름·시각·항목이 이 대화에 남습니다)', state.settings.investigator?.name || '');
-  if (who === null) return;
-  if (!signerOk(who)) return alert('확인한 사람의 이름을 두 글자 이상 적어야 승인할 수 있어요.');
-  m.bApproval = approvalRecord(m, who);
-  save(); renderMsgs();
-}
-function confirmJudgment(m, box) {
-  const checked = [...box.querySelectorAll('input[type=checkbox]:checked')].map(x => x.value);
-  const who = box.querySelector('input[type=text]').value.trim();
-  if (checked.length !== JUDGMENT_CHECKLIST.length) return alert('네 항목을 모두 확인해야 해요. 확인하지 못한 항목이 있으면 결론을 확정하지 말고 원문을 다시 보세요.');
-  if (!signerOk(who)) return alert('확인한 사람의 이름을 두 글자 이상 적어 주세요.');
-  m.judgment = judgmentRecord(m, who, checked);
-  save(); renderMsgs();
-}
 function openExport(m) {
-  const bl = blockers(m, 'export');
-  if (bl.some(b => b.kind === 'review')) return approveB(m);
-  if (bl.length) return alert('판단 체크리스트를 먼저 확인해 주세요. 결과물 아래 "판단 체크리스트"의 네 항목을 확인하면 저장할 수 있어요.');
   exporting = m;
   const c = current(), tk = taskById(m.task), ci = caseHolder(c)?.caseInfo || {};
   const inv = state.settings.investigator || {}, last = ci.qa?.[tk.export] || {};

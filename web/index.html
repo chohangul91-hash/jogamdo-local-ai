@@ -856,8 +856,20 @@
 
   /* ---------- 결과물: 쟁점 확정, 사전조사 결론, 원문 대조, 저장 카드 ---------- */
   mark.unver {
-    background: color-mix(in srgb, var(--danger) 15%, transparent); color: inherit;
+    position: relative;
+    background: color-mix(in srgb, var(--danger) 12%, transparent); color: inherit;
     border-bottom: 1.5px solid var(--danger); border-radius: 2px; padding: 0 2px; cursor: help;
+  }
+  mark.unver.warn {
+    background: color-mix(in srgb, #d97706 12%, transparent);
+    border-bottom-color: #d97706;
+  }
+  mark.unver[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 40;
+    width: max-content; max-width: 320px; padding: 7px 10px; border-radius: 8px;
+    background: #1f242c; color: #f6f8fa; font-size: 12px; font-weight: 450; line-height: 1.5;
+    white-space: normal; box-shadow: 0 6px 20px rgba(0, 0, 0, .24); pointer-events: none;
   }
   .verify {
     white-space: pre-line; font-size: 12.5px; border-radius: 10px; padding: 9px 13px; margin: 2px 0 0;
