@@ -273,6 +273,88 @@ t('맞는 문장과 부인·남의 진술·조사관 판단은 잡지 않는다'
   ]) assert.deepEqual(C.unsupportedAdmissions(s, src), [], s);
 });
 
+t('날짜의 마침표와 소제목 아래 문장에서도 답에 없는 인정을 잡는다', () => {
+  for (const s of ['피신고인은 2026. 4. 1. 회의에서 욕설을 한 사실을 인정하였다. [피신고인_문답조서.txt]', '나. 피신고인 (정다온)\n(욕설 관련) 2026. 4. 1. 회의에서 욕설을 한 사실을 인정하였다.'])
+    assert.equal(C.unsupportedAdmissions(s, DENY).length, 1, s);
+  for (const s of ['나. 참고인 (한가람)\n(욕설 관련) 피신고인이 욕설을 한 것이 맞다고 진술하였다.', '가. 욕설을 한 사실 관련\n피신고인이 욕설을 한 사실이 인정된다.'])
+    assert.deepEqual(C.unsupportedAdmissions(s, DENY), [], s);
+});
+
+/* ---------- 지어낸 말 ---------- */
+const SAID = [{ name: '신고서.txt', role: '신고인', text: '피신고인은 2026. 5. 7. 창고에서 제 어깨를 손으로 두 번 밀쳤습니다. 그리고 "그만두고 나가라"고 소리쳤습니다.' },
+  { name: '피신고인_문답조서.txt', role: '피신고인', text: '진술인: 정다온 (피신고인)\n문 신고인을 밀친 사실이 있습니까?\n답 어깨에 손이 닿은 것은 맞지만 밀친 것은 아닙니다.' }];
+t('작은따옴표로 따온 말도 큰따옴표와 똑같이 원문과 맞춰 본다', () => {
+  const quote = s => C.verifyFacts(s, SAID).missing.filter(f => f.kind === '인용').length;
+  for (const q of ['"죽여 버리겠다"', "'죽여 버리겠다'", '‘죽여 버리겠다’', '『죽여 버리겠다』']) {
+    assert.equal(quote(`피신고인은 신고인에게 ${q}고 말하였다 [신고서.txt].`), 1, q);
+    assert.equal(C.citeCheck(`피신고인은 신고인에게 ${q}고 말하였다 [신고서.txt].`, SAID).quotes.length, 1, q);
+  }
+  assert.equal(quote("피신고인은 신고인에게 '그만두고 나가라'라고 말하였다 [신고서.txt]."), 0);
+  for (const s of ["이하 '이 사건 창고'라고 한다.", "(이하 '주간 회의'라고 하였다)", "이는 '신체적 폭력'이라고 판단된다.", "피신고인은 '직장 내 괴롭힘'에 해당한다."]) assert.equal(quote(s), 0, s);
+});
+t('문답조서: 지어낸 말은 따옴표를 벗겨 숨기지 않고 [원문 확인 필요]를 붙인다(바꿔 쓴 말은 전처럼 벗긴다)', () => {
+  const fix = s => C.fixExactQuotes(C.fixExactQuotes(s, SAID, { stripUnmatchedQuotes: true }), SAID, { stripUnmatchedQuotes: true });
+  for (const s of ['귀하는 "너 같은 건 죽어야 해"라고 말하였습니까?', "귀하는 '너 같은 건 죽어야 해'라고 말하였습니까?"]) {
+    const r = fix(s);
+    assert.equal(r, '귀하는 "너 같은 건 죽어야 해"[원문 확인 필요]라고 말하였습니까?');
+    assert.equal(C.verifyFacts(r, SAID).missing.filter(f => f.kind === '인용').length, 1, '저장을 잠그는 목록에 없음');
+  }
+  assert.equal(fix('귀하는 "그만두고 당장 나가"라고 말하였습니까?'), '귀하는 그만두고 당장 나가라고 말하였습니까?');
+  assert.equal(fix('"업무 분장"은 어떻게 정하였습니까?'), '업무 분장은 어떻게 정하였습니까?');
+  assert.equal(fix('귀하는 "그만두고 나가라"라고 말하였습니까?'), '귀하는 "그만두고 나가라"라고 말하였습니까?');
+});
+t('문답조서: 원문 안에 따옴표가 있어도 제시 질문이 토막 나지 않고, 맞는 인용을 확인 대기로 올리지 않는다', () => {
+  const docs = [{ name: '04_참고인_확인서.txt', role: '참고인', text: '작성자: 한가람\n2. 정다온 팀장이 서류를 책상에 던졌고, "당장 나가라"라고 말하는 것을 직접 들었습니다.' },
+    { name: '03_피신고인_문답조서.txt', role: '피신고인', text: '진술인: 정다온 (피신고인)\n문 업무에서 뺀 이유가 무엇입니까?\n답 일정이 촉박했습니다. 사전 면담 없이 알린 점은 미흡했습니다.' }];
+  const ix = C.buildSentenceIndex(docs), id = re => [...ix.byId.values()].find(e => re.test(e.text)).id;
+  const fix = s => C.resolveSentenceIds(s, ix, { citeBrackets: false }).text;
+  const line = fix(`04_참고인_확인서.txt: "[${id(/던졌고/)}] 정다온 팀장이 서류를 책상에 던졌고, \\"당장 나가라\\"라고 말하는 것을 직접 들었습니다."`);
+  assert.equal(line, `04_참고인_확인서.txt: "2. 정다온 팀장이 서류를 책상에 던졌고, '당장 나가라'라고 말하는 것을 직접 들었습니다."`);
+  const shown = C.parseShowLines(line);
+  assert.equal(shown.length, 1);
+  assert.equal(C.showQuestion(shown[0], docs), `제출된 참고인 확인서에는 "정다온 팀장이 서류를 책상에 던졌고, '당장 나가라'라고 말하는 것을 직접 들었습니다"라고 기재되어 있습니다. 이에 대해 설명해 주십시오.`);
+  assert.deepEqual(C.parseShowLines('자료: "첫 문장입니다", "둘째 문장입니다"').map(x => x.quote), ['첫 문장입니다', '둘째 문장입니다']);
+  assert.deepEqual(C.parseShowLines('자료: "첫 문장입니다" 그리고 "둘째 문장입니다"').map(x => x.quote), ['첫 문장입니다', '둘째 문장입니다']);
+  assert.equal(fix(`촉박했다는 점(03_피신고인_문답조서.txt: [${id(/이유가/)}], [${id(/촉박/)}])`), '촉박했다는 점(03_피신고인_문답조서.txt: "일정이 촉박했습니다. 사전 면담 없이 알린 점은 미흡했습니다.")', '질문과 답을 이어 붙여 원문에 없는 글이 됨');
+  assert.equal(fix(`자료: "[${id(/촉박/)}] 다른 글을 길게 덧붙여 쓴 줄이라 번호만 떼어야 합니다."`), '자료: "다른 글을 길게 덧붙여 쓴 줄이라 번호만 떼어야 합니다."');
+  const both = fix(`자료: "[${id(/촉박/)}] 일정이 촉박했습니다. [${id(/던졌고/)}] 서류를 던졌고"`);
+  assert.ok(both.includes('촉박했습니다') && both.includes('당장 나가라'), both);
+  for (const s of [line, fix(`[${id(/촉박/)}]`)]) assert.deepEqual(C.verifyFacts(s, docs).missing, [], s);
+  assert.match(C.showQuestion({ src: '03_피신고인_문답조서.txt', quote: '일정이 촉박했습니다.' }, docs), /^제출된 피신고인 문답조서에는/, '피신고인의 말을 신고 내용이라고 내보임');
+  assert.match(C.showQuestion({ src: '02_신고인_문답조서.txt', quote: '들었습니다.' }, []), /^접수된 신고 내용에는/);
+});
+t('따옴표 없이 옮긴 말: 자료에 없는 말은 찾고, 풀어 쓴 말은 찾지 않는다', () => {
+  for (const s of ['피신고인은 신고인에게 죽여 버리겠다고 협박하였다.', '신고인은 피신고인이 휴대전화를 빼앗아 던졌다고 진술하였다.', '피신고인은 술에 취해 실수한 것이라고 해명하였다.'])
+    assert.equal(C.unsupportedSpeech(s, SAID).length, 1, s);
+  for (const s of ['신고인은 피신고인이 자신의 어깨를 두 차례 밀었다고 진술하였다.', '피신고인은 어깨에 손이 닿은 것은 맞다고 진술하였다.', '신고인은 피신고인이 그만두고 나가라고 소리쳤다고 주장하였다.', '피신고인은 밀친 사실이 없다고 진술하였다.', '신고인은 폭행을 당하였다고 주장하였다.'])
+    assert.deepEqual(C.unsupportedSpeech(s, SAID), [], s);
+});
+t('근거로 단 문장과 했다·안 했다가 반대인 주장을 잡는다', () => {
+  const ix = C.buildSentenceIndex(SAID), id = [...ix.byId.values()].find(e => /닿은/.test(e.text)).id, hit = s => C.resolveSentenceIds(s.replace('#', id), ix).opposite.length;
+  assert.equal(hit('피신고인은 신고인을 밀친 사실을 시인하였다 [#].'), 1);
+  for (const s of ['피신고인은 신고인을 밀친 것은 아니라고 진술하였다 [#].', '피신고인은 어깨에 손이 닿은 사실은 인정하였으나 밀친 사실은 부인하였다. [#]', '피신고인은 신고인을 밀친 사실을 부인하였다 [#].', '밀친 사실은 확인되지 않는다 [#].'])
+    assert.equal(hit(s), 0, s);
+  // 실제 모델은 문장 번호 대신 파일 이름을 근거로 다는 일이 많다
+  const CARD = [{ name: '신고인_문답조서.txt', role: '신고인', text: '문: 카드는 누가 썼습니까?\n답: 피신고인이 주말에 식당에서 썼습니다. 저는 카드를 만진 적이 없습니다.' },
+    { name: '피신고인_문답조서.txt', role: '피신고인', text: '문: 법인카드를 사용했습니까?\n답: 네, 두 번 사용했습니다. 거래처 직원과 식사한 것이고 개인 용도는 아니었습니다. 보복 의도는 전혀 없었습니다.\n문: 영수증을 냈습니까?\n답: 영수증은 총무팀에 냈습니다. 사전 결재 없이 쓴 점은 미흡했습니다.' }];
+  for (const s of ['피신고인은 보복 의도가 있었다고 진술하였다. [피신고인_문답조서.txt]', '나. 피신고인 (정다온)\n(제출 관련) 영수증을 총무팀에 내지 않았다고 진술하였다. [피신고인_문답조서.txt]', '신고인은 자신이 카드를 만진 적이 있다고 진술하였다. [신고인_문답조서.txt]'])
+    assert.equal(C.oppositeClaims(s, CARD).length, 1, s);
+  for (const s of ['피신고인은 개인 용도가 아니라 거래처 직원과 식사한 것이라고 진술하였다. [피신고인_문답조서.txt]', '피신고인은 보복 의도는 없었다고 진술하였다. [피신고인_문답조서.txt]', '피신고인은 사전 결재를 받지 않고 사용하였다고 진술하였다. [피신고인_문답조서.txt]',
+    '신고인은 카드를 만진 적이 없다고 진술하였다. [신고인_문답조서.txt]', '피신고인은 영수증을 총무팀에 냈다고 진술하였다. [피신고인_문답조서.txt]'])
+    assert.deepEqual(C.oppositeClaims(s, CARD), [], s);
+});
+
+t('소제목이 여럿이면 문장마다 바로 위 소제목의 사람 말로 본다(마지막 소제목이 아니라)', () => {
+  const S = [{ name: '신고인_문답조서.txt', role: '신고인', text: '문: 들은 사람이 더 있습니까.\n답: 한가람 사원이 함께 있었습니다.' },
+    { name: '피신고인_문답조서.txt', role: '피신고인', text: '진술인: 정다온 (피신고인)\n문: 욕설을 한 사실이 있습니까.\n답: 욕설을 한 적이 없습니다.' },
+    { name: '참고인_확인서.txt', role: '참고인', text: '큰 소리를 들었습니다.' }];
+  const said = (a, b, c) => `가. 신고인 (이나래)\n(목격자 관련) ${a} [신고인_문답조서.txt]\n\n나. 피신고인 (정다온)\n(욕설 관련) ${b} [피신고인_문답조서.txt]\n\n다. 참고인 (한가람)\n${c} [참고인_확인서.txt]`;
+  const right = said('당시 한가람 사원이 함께 있었다고 진술하였다.', '욕설을 한 적이 없다고 진술하였다.', '큰 소리를 들었다고 확인하였다.');
+  for (const f of ['unsupportedAdmissions', 'unsupportedSpeech', 'oppositeClaims']) assert.equal(C[f](right, S).length, 0, f);
+  const wrong = said('당시 한가람 사원이 함께 있었다고 진술하였다.', '욕설을 한 사실을 인정하였다.', '큰 소리를 들었다고 확인하였다.');
+  assert.equal(C.unsupportedAdmissions(wrong, S).length, 1);
+});
+
 let pass = 0;
 for (const [name, fn] of tests) {
   try { fn(); pass++; console.log(`[ok] ${name}`); } catch (e) { console.log(`[실패] ${name}: ${String(e.message).replace(/\n+/g, ' ').slice(0, 500)}`); }

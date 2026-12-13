@@ -38,6 +38,29 @@ test('G2 깨끗한 자료와 비슷한 모양(제3조·[신고인]·S급)은 통
   eq(g.indexGateMessage([]), '');
 });
 
+/* ---------- 확인 기록과 초안 표시 ---------- */
+test('이름이 아닌 글자로는 승인·판단 확인이 되지 않는다', () => {
+  for (const n of ['ㅋ', 'ㅇㅇ', '1', '김', ' ', '', '..']) eq(g.signerOk(n), false, n);
+  for (const n of ['홍가상', '김 가', 'Kim', '조사관 홍가상']) eq(g.signerOk(n), true, n);
+  const m = qa('문 1. 질문', [{ gate: 'G4', kind: '금액', raw: '5억 원' }]);
+  m.bApproval = { hash: g.contentHash(m.content), by: 'ㅋ', items: ['금액: 5억 원'] };
+  yes(!g.approvalValid(m) && g.blockers(m).length === 1);
+  m.bApproval.by = '홍가상';
+  yes(g.approvalValid(m) && !g.blockers(m).length);
+});
+test('확인을 마치기 전에 복사한 글에는 초안 표시와 걸린 값이 붙고, 마치면 붙지 않는다', () => {
+  const m = report('피해액은 5억 원이다.', [{ gate: 'G4', kind: '금액', raw: '5억 원' }]);
+  const t = g.withDraftLabel(m, m.content);
+  yes(t.startsWith('[미확인 초안]') && t.includes('- 금액: 5억 원') && t.endsWith(m.content), t);
+  eq(g.reviewRecord(m), { hash: g.contentHash(m.content), pending: 1, approval: null, judgment: null });
+  const sign = items => ({ hash: g.contentHash(m.content), by: '홍가상', at: '2026-12-13T04:00:00.000Z', items });
+  m.bApproval = sign(['금액: 5억 원']); m.judgment = sign(ALL);
+  eq(g.withDraftLabel(m, m.content), m.content);
+  yes(/확인 기록[\s\S]*홍가상[\s\S]*금액: 5억 원/.test(g.reviewFooter(m)), g.reviewFooter(m));
+  m.content += ' 뒤에 고침';
+  yes(g.withDraftLabel(m, m.content).startsWith('[미확인 초안]'), '고친 뒤에는 다시 붙어야 한다');
+});
+
 /* ---------- G3 형식 ---------- */
 test('G3 인사말·맺음말·이모지는 지우고 본문은 그대로 둔다', () => {
   const r = g.formatGate('네, 알겠습니다.\n\n## Ⅰ. 개요\n신고인은 2026. 5. 14. 폭언을 들었다고 진술하였다. 😀\n\n도움이 되었으면 합니다.');

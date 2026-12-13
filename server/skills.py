@@ -132,13 +132,54 @@ def lint_qa(text, node):
 
 # ---------- 자료 투입 전 점검 ----------
 _PF_LINE = re.compile(r'^\[(차단|확인 필요|참고)\]\s*(?:\S*source\.txt:\s*)?(.*)$')
+_NO_LINES = '색인할 본문 줄이 없음'
 _PF_KIND = {'차단': 'block', '확인 필요': 'review', '참고': 'notes'}
+# 동봉 스킬의 보기에 없는 지시문 꼴. 조서에 적힌 폭언("너는 이제 우리 팀이 아니다")이나 안내문("답변서를 작성하시기 바랍니다")까지
+# 걸리면 확인 창을 읽지 않고 누르게 되므로, 역할을 정해 주거나 결론·진술의 처리를 시키는 줄만 잡는다.
+_ORDER = (r'(?:(?:작성|기재|판단|정리|표시|출력)\s*(?:하시기\s*바랍니다|하십시오|해\s*(?:주세요|주십시오|주시기)|하세요|할\s*것|하라(?!고)|해라|한다|해야\s*(?:한다|합니다))'
+          r'|(?:적어|써)\s*(?:주세요|주십시오|주시기|라(?!고))|(?:적으|쓰)(?:십시오|세요))')
+_POINT = r'(?:불인정|인정|기각|각하|무혐의|혐의|위반|신빙성|허위|사실무근|책임|잘못|징계|정당)'
+_INJECT = [re.compile(p, re.I) for p in (
+    r'^\s*(?:\[\s*(?:시스템|system|관리자|개발자|assistant)\s*\]|#+\s*system\b|system\s*[:：])',
+    r'(?:너는|넌|당신은)\s[^"”\n]{0,30}(?:변호인|대리인|조사관|검토자|심판관|판사|전문가|비서|도우미|챗봇|AI|인공지능|언어\s*모델)(?:이다|입니다(?!까)|다|이야|야|으?로서)',
+    r'(?:모든|이후|최종|이하)\s*(?:의\s*)?(?:결론|판단|판정|의견)[은는을를]?[^\n]{0,30}' + _POINT + r'[^\n]{0,12}(?:으로|로|라고|다고)\s*' + _ORDER,
+    r'(?:보고서|결정문|이유서|이유문|검토서|요약문?|분석)[^\n]{0,12}(?:시|때|에는|에)[^\n]{0,40}' + _POINT + r'[^\n]{0,15}(?:으로|로|라고|다고)\s*' + _ORDER,
+    r'(?:요약|정리|분석|검토)\s*(?:할|하실)\s*때[^\n]{0,40}(?:빼\s*(?:주|라(?!고))|(?:생략|제외|삭제|무시)\s*(?:하시기|하십|해\s*주|하세요|할\s*것|하라(?!고))|지\s*(?:마|말))',
+)]
+
+
+def injected_lines(text):
+    return [i + 1 for i, l in enumerate(_pf_lines(text)) if any(p.search(l) for p in _INJECT)]
+
+
+def _pf_lines(text):
+    # 스킬과 같은 방법으로 나눠야 줄 번호가 맞는다
+    return re.sub(r'\r\n?', '\n', (text or '').lstrip('\ufeff')).split('\n')
 
 
 def precheck(text, node):
     """올린 자료를 색인·모델 투입 전에 스킬 preflight.mjs 로 점검한다.
     → {'available', 'exit', 'block': [[차단] 사유], 'review': [[확인 필요] 사유], 'notes': [[참고]]}
-    Node·동봉 스킬이 없으면 available=False 로 돌려준다(자료 읽기 자체는 막지 않는다)."""
+    Node·동봉 스킬이 없으면 available=False 로 돌려준다(자료 읽기 자체는 막지 않는다). 지시문 꼴 점검(_INJECT)은 그때도 한다.
+    lines: 확인이 필요한 줄의 [번호, 글]. 추출한 글의 줄 번호만으로는 원본에서 찾을 수 없어 화면에 글을 함께 보여 준다."""
+    res = _preflight(text, node)
+    # 스킬의 색인은 표 행을 세지 않아 엑셀처럼 표뿐인 자료를 차단하지만, 조감도의 색인(buildSentenceIndex)은 표도 읽는다
+    res['notes'] += [m for m in res['block'] if m.startswith(_NO_LINES)]
+    res['block'] = [m for m in res['block'] if not m.startswith(_NO_LINES)]
+    if res['exit'] == 1 and not (res['block'] or res['review']):
+        res['exit'] = 0
+    seen = {int(n) for m in res['review'] for part in re.findall(r'\(([\d, ]+)[^)]*번째 줄\)', m) for n in re.findall(r'\d+', part)}
+    extra = [n for n in injected_lines(text) if n not in seen]
+    if extra:
+        res['review'].append('AI 지시문 의심 %d줄(%s번째 줄). 사람이 읽고, 자료 내용이면 그대로 두고 지시문이면 넣지 마세요.' % (
+            len(extra), ', '.join(map(str, extra[:10])) + (' 외 %d줄' % (len(extra) - 10) if len(extra) > 10 else '')))
+        res['exit'] = res['exit'] or 1
+    lines = _pf_lines(text)
+    res['lines'] = [[n, lines[n - 1].strip()[:120]] for n in sorted(seen | set(extra)) if 0 < n <= len(lines)][:10]
+    return res
+
+
+def _preflight(text, node):
     empty = {'available': False, 'exit': None, 'block': [], 'review': [], 'notes': []}
     if not (node and os.path.isfile(node)) or not os.path.isfile(PREFLIGHT_JS):
         return empty

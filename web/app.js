@@ -65,7 +65,7 @@ let state = { projects: [], chats: [], settings: {} };
 let currentId = null, projectSel = '', controller = null;
 let live = null;  // 작성 중인 대화 { chatId, row }: 다른 대화를 보다 돌아와도 진행 화면을 다시 붙인다
 let pending = [];             // 보내기 전 첨부 파일 [{name, text?, error?, loading}]
-let projectCtx = { id: null, files: [], sigs: {}, chars: 0 };  // 현재 프로젝트 참고 파일 캐시(변경 없는 파일은 재추출 생략)
+let projectCtx = { id: null, files: [], all: [], chars: 0 };  // 현재 프로젝트 참고 파일 캐시(변경 없는 파일은 재추출 생략). files: 모델에 넣는 것, all: 점검에 걸린 것까지
 let catalog = null;           // MCP 도구 서버 목록
 let toolIndex = {};           // "서버__도구" → {server, tool, label, confirm}
 
@@ -305,30 +305,50 @@ for (const [id, sel] of [['chats', '.chat-open'], ['projectList', '.proj-open']]
   });
 }
 
+// 폴더 자료도 첨부와 같은 점검을 거친다. 확인했다는 기록은 그 파일의 그 내용(sig)에만 붙어, 파일이 바뀌면 다시 묻는다.
+// 값: sig = 확인함, '-' + sig = 넣지 않기로 함
+const needsReview = f => Boolean(f.pc?.block?.length || f.pc?.review?.length);
+const fileCheck = (p, f) => (!needsReview(f) ? 'ok' : f.pc.block?.length ? 'block' : { [f.sig]: 'ok', ['-' + f.sig]: 'no' }[p.fileChecks?.[f.path]] || 'ask');
+function reviewFile(p, f) {
+  const ok = precheckGate(f.path, f.pc);
+  p.fileChecks = { ...(p.fileChecks || {}), [f.path]: (ok ? '' : '-') + f.sig };
+  return ok;
+}
+// ask: 답을 쓰기 직전. 확인이 필요한 파일을 이때 한 번 묻고, 확인하지 않은 파일은 모델에 넣지 않는다
+function useCheckedFiles(p, ask) {
+  if (ask) {
+    const asked = projectCtx.all.filter(f => fileCheck(p, f) === 'ask');
+    asked.forEach(f => reviewFile(p, f));
+    if (asked.length) save();
+  }
+  projectCtx.files = projectCtx.all.filter(f => fileCheck(p, f) === 'ok');
+  projectCtx.chars = projectCtx.files.reduce((n, f) => n + f.text.length, 0);
+  updateBadges();
+  return projectCtx;
+}
+const leftOutNote = p => {
+  const out = projectCtx.all.filter(f => fileCheck(p, f) !== 'ok');
+  return out.length ? `⚠ 참고 파일 ${out.length}개는 자료 점검에서 걸려 넣지 않았어요: ${out.map(f => `${f.path}(${f.pc.block?.length ? '근거 번호 표식' : '확인 안 함'})`).join(', ')}. 프로젝트 설정의 파일 목록에서 까닭을 볼 수 있어요.` : '';
+};
+
 async function loadProjectCtx(force) {
   const p = project(projectSel);
-  if (!p || !p.folder || !p.files?.length) { projectCtx = { id: p?.id ?? null, files: [], sigs: {}, chars: 0 }; updateBadges(); return projectCtx; }
+  if (!p || !p.folder || !p.files?.length) { projectCtx = { id: p?.id ?? null, files: [], all: [], chars: 0 }; updateBadges(); return projectCtx; }
   if (!force && projectCtx.id === p.id) return projectCtx;
-  const prevMap = projectCtx.id === p.id ? Object.fromEntries(projectCtx.files.map(f => [f.path, f])) : {};
-  const sigs = projectCtx.id === p.id ? (projectCtx.sigs || {}) : {};
+  const prevMap = projectCtx.id === p.id ? Object.fromEntries(projectCtx.all.map(f => [f.path, f])) : {};
+  const sigs = Object.fromEntries(Object.values(prevMap).map(f => [f.path, f.sig]));
   const r = await api('/api/read-files', { method: 'POST', body: JSON.stringify({ folder: p.folder, files: p.files, sigs }) });
   const raw = r.files || [];
   const bad = raw.filter(f => f.error);
   if (r.error) setStatus('프로젝트 폴더: ' + r.error, true);
   else if (bad.length) setStatus(`참고 파일 ${bad.length}개를 읽지 못함: ${bad[0].path} — ${bad[0].error}`, true);
-  const nextFiles = [], nextSigs = {};
+  const all = [];
   for (const f of raw) {
-    if (f.unchanged && prevMap[f.path]) {
-      nextFiles.push(prevMap[f.path]);
-      if (f.sig) nextSigs[f.path] = f.sig;
-    } else if (f.text) {
-      nextFiles.push({ path: f.path, text: f.text });
-      if (f.sig) nextSigs[f.path] = f.sig;
-    }
+    if (f.unchanged && prevMap[f.path]) all.push(prevMap[f.path]);
+    else if (f.text) all.push({ path: f.path, text: f.text, sig: f.sig, pc: f.precheck });
   }
-  projectCtx = { id: p.id, files: nextFiles, sigs: nextSigs, chars: nextFiles.reduce((n, f) => n + (f.text?.length || 0), 0) };
-  updateBadges();
-  return projectCtx;
+  projectCtx = { id: p.id, files: [], all, chars: 0 };
+  return useCheckedFiles(p, force);
 }
 
 function systemPrompt(p, ctx, tools) {
@@ -342,7 +362,7 @@ function systemPrompt(p, ctx, tools) {
     parts.push(`## 현재 프로젝트: ${p.name}` + (p.folder ? `\n연결 폴더 경로: ${p.folder}` : ''));
     if (p.instructions) parts.push('## 프로젝트 지시사항\n' + p.instructions);
     if (ctx.files.length) parts.push('## 참고 파일\n아래 파일 내용을 근거로 답하고, 파일에 없는 내용은 추측이라고 밝힌다.\n' +
-      ctx.files.map(f => `\n### ${f.path}\n${f.text}`).join('\n'));
+      SOURCE_FENCE_RULE + '\n' + ctx.files.map(f => `\n### ${f.path}\n${fenceSources(f.text, { rule: false })}`).join('\n'));
   }
   if (tools.length) parts.push(`## 도구 사용
 - 도구는 사실 확인이나 파일 작업이 필요할 때만 쓴다. 일상 대화에는 쓰지 않는다.
@@ -381,11 +401,18 @@ async function renderFolder() {
   const roleOpts = cur => sourceRolesList().map(v => `<option value="${v}"${v === cur ? ' selected' : ''}>${v}</option>`).join('');
   list.innerHTML = r.files.map(f => {
     const cur = roles[f.path] || inferSourceRole({ name: f.path, text: '' });
+    const known = projectCtx.id === editing.id && projectCtx.all.find(x => x.path === f.path), st = known ? fileCheck(editing, known) : 'ok';
+    const mark = st === 'ok' ? '' : `<button type="button" class="pc-mark" data-pc="${esc(f.path)}" title="자료 점검에 걸려 모델에 넣지 않고 있어요">${st === 'block' ? '점검: 못 씀' : '점검 확인'}</button>`;
     return `<div class="file-row"><label><input type="checkbox" value="${esc(f.path)}" ${editing.files.includes(f.path) ? 'checked' : ''}>
-      <span>${esc(f.path)}</span><small>${kb(f.size)}</small></label><select class="role-sel" data-role="${esc(cur)}" data-file="${esc(f.path)}" title="자료 역할">${roleOpts(cur)}</select></div>`;
+      <span>${esc(f.path)}</span><small>${kb(f.size)}</small></label>${mark}<select class="role-sel" data-role="${esc(cur)}" data-file="${esc(f.path)}" title="자료 역할">${roleOpts(cur)}</select></div>`;
   }).join('') +
     (r.truncated ? '<div class="none">파일이 많아 앞의 500개만 보여요</div>' : '');
   list.querySelectorAll('select.role-sel').forEach(sel => { sel.onchange = () => { sel.dataset.role = sel.value; }; });
+  list.querySelectorAll('.pc-mark').forEach(b => { b.onclick = () => {
+    const f = projectCtx.all.find(x => x.path === b.dataset.pc);
+    if (f.pc.block?.length) alert(`「${f.path}」은(는) 넣을 수 없어요.\n\n- ${f.pc.block.join('\n- ')}\n\n원문에서 표식을 확인하고 지운 사본을 폴더에 넣어 주세요.`);
+    else if (reviewFile(editing, f)) b.remove();  // [저장]을 눌러야 남는다
+  }; });
   updateFileSummary();
 }
 function checkedFiles() { return [...$('fileList').querySelectorAll('input:checked')].map(i => i.value); }
@@ -1320,7 +1347,7 @@ function decorate(el, m) {
   el.querySelectorAll('pre').forEach(pre => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'copy'; b.textContent = '복사';
-    b.onclick = () => copyText((pre.querySelector('code') || pre).textContent, b);
+    b.onclick = () => copyText(withDraftLabel(m, (pre.querySelector('code') || pre).textContent.trim()), b);
     pre.appendChild(b);
   });
   if (m.check?.missing?.length) highlight(el, m.check.missing);
@@ -1409,7 +1436,7 @@ function approvalNote(m) {
 function downloadMd(m) {
   const c = current();
   const stem = (c?.title || '로컬AI_결과').replace(/[\\/:*?"<>|\n]/g, '_').slice(0, 60);
-  const blob = new Blob([m.content.trim() + '\n'], { type: 'text/markdown;charset=utf-8' });
+  const blob = new Blob([withDraftLabel(m, m.content.trim()) + reviewFooter(m) + '\n'], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = `${stem}.md`;
@@ -1422,11 +1449,12 @@ function actionsBar(m) {
   d.className = 'actions';
   const b = document.createElement('button');
   b.type = 'button'; b.textContent = '전체 복사';
-  b.onclick = () => copyText(m.content.replace(/```[^\n]*\n?/g, ''), b);
+  b.onclick = () => copyText(withDraftLabel(m, m.content.replace(/```[^\n]*\n?/g, '').trim()), b);
   d.appendChild(b);
   const dl = document.createElement('button');
   dl.type = 'button'; dl.textContent = 'MD 저장';
   dl.title = '마크다운(.md) 파일로 내려받아요';
+  if (draftLabel(m)) b.title = dl.title = '아직 확인을 마치지 않아 맨 위에 "미확인 초안" 표시가 붙어요';
   dl.onclick = () => downloadMd(m);
   d.appendChild(dl);
   const c = current();
@@ -1478,7 +1506,8 @@ function actionsBar(m) {
           part: tDef.labelSteps ? `■ ${sp.title}\n\n${sp.text}` : sp.text,
           sp: { ...sp },
           meta: '',
-          notes: []
+          notes: [],
+          issues: (m.check?.b || []).filter(x => x.step === sp.title)  // 그대로 쓰는 앞 단계의 확인 대기 항목도 따라간다
         }));
         const metaItems = extractIssuesMeta(m.parts[tableIdx].text);
         if (!metaItems.length) return alert('대조표에서 쟁점을 찾지 못해 방향 변경 카드를 열 수 없어요.');
@@ -1506,7 +1535,8 @@ function actionsBar(m) {
           part: tDef.labelSteps ? `■ ${sp.title}\n\n${sp.text}` : sp.text,
           sp: { ...sp },
           meta: '',
-          notes: []
+          notes: [],
+          issues: (m.check?.b || []).filter(x => x.step === sp.title)  // 그대로 쓰는 앞 단계의 확인 대기 항목도 따라간다
         }));
         c.progress = {
           task: 'precheck',
@@ -1554,11 +1584,11 @@ function actionsBar(m) {
     d.appendChild(n);
   }
   wrap.appendChild(d);
-  if (m.files?.length) wrap.appendChild(savedBox(m.files));
+  if (m.files?.length) wrap.appendChild(savedBox(m.files, m.record));
   return wrap;
 }
 // 저장한 한글 파일: 메시지 아래 별도 상자에 파일마다 [한글로 열기] [폴더 열기]
-function savedBox(files) {
+function savedBox(files, record) {
   files = (files || []).filter(f => typeof f === 'string' && f.trim());
   const box = document.createElement('div');
   if (!files.length) return box;
@@ -1578,6 +1608,7 @@ function savedBox(files) {
     row.children[2].onclick = () => reveal(false);
     box.appendChild(row);
   });
+  if (record) box.insertAdjacentHTML('beforeend', `<div class="where">누가 언제 무엇을 확인했는지는 같은 폴더의 ${esc(record.split(/[\\/]/).pop())}에 적어 두었어요.</div>`);
   return box;
 }
 // 분석 결과 → 다음 업무: 새 대화를 열고 원래 첨부 자료와 결과를 첨부 대기열에 올려 둔다
@@ -1644,7 +1675,7 @@ function modelContent(m) {
   return SOURCE_FENCE_RULE + '\n\n' + m.attachments.map(a => `[첨부 파일: ${a.name}]\n${fenceSources(a.text, { rule: false })}`).join('\n\n') + '\n\n' + m.content;
 }
 function toModel(m) {
-  if (m.role === 'tool') return { role: 'tool', tool_name: m.tool_name, content: m.content };
+  if (m.role === 'tool') return { role: 'tool', tool_name: m.tool_name, content: m.isError ? m.content : fenceSources(m.content) };
   const out = { role: m.role, content: modelContent(m) };
   if (m.tool_calls) out.tool_calls = m.tool_calls;
   return out;
@@ -1820,15 +1851,15 @@ function loadingText(a) {
   if (sec >= 60) return `읽는 중${t}… 오래 걸리면 ✕로 빼고 hwpx·pdf로 다시 저장해 넣어 보세요`;
   return `읽는 중${t}…`;
 }
-// 자료 투입 전 점검(동봉 스킬 preflight.mjs) 결과로 첨부 여부를 정한다.
-// [차단](원본에 이미 [S001] 같은 근거 번호가 있음 등): 첨부하지 않는다. 근거 번호 위조를 막기 위해 사람이 원문 출처를 먼저 확인해야 한다.
-// [확인 필요](AI 지시문 의심 줄 등): 사람이 원문을 직접 읽고 확인했다고 눌러야 첨부한다.
+// 자료 투입 전 점검(동봉 스킬 preflight.mjs + server/skills.py) 결과로 모델에 넣을지 정한다. 첨부·프로젝트 폴더·도구 결과가 모두 거친다.
+// [차단](원본에 이미 [S001] 같은 근거 번호가 있음 등): 넣지 않는다. 근거 번호 위조를 막기 위해 사람이 원문 출처를 먼저 확인해야 한다.
+// [확인 필요](AI 지시문 의심 줄 등): 걸린 줄을 보여 주고, 사람이 확인했다고 눌러야 넣는다.
 function precheckGate(name, pc) {
-  if (!pc || !pc.available) return true;  // Node·동봉 스킬이 없는 PC: 읽기는 막지 않는다
-  if (pc.block?.length) return false;
-  if (pc.review?.length) {
-    return confirm(`「${name}」 자료 점검 결과 확인이 필요해요.\n\n- ${pc.review.join('\n- ')}\n\n`
-      + '원문에서 해당 줄을 직접 읽어 확인했으면 [확인]을 눌러 첨부하세요. [취소]하면 첨부하지 않아요.');
+  if (pc?.block?.length) return false;  // Node·동봉 스킬이 없는 PC 는 목록이 비어 있어 그대로 통과한다(읽기는 막지 않는다)
+  if (pc?.review?.length) {
+    const lines = (pc.lines || []).slice(0, 5).map(([n, t]) => `${n}번째 줄: ${t}`);
+    return confirm(`「${name}」 자료 점검 결과 확인이 필요해요.\n\n- ${pc.review.join('\n- ')}\n\n` + (lines.length ? lines.join('\n') + '\n\n' : '')
+      + '위 내용을 읽고 자료로 써도 되면 [확인]을 누르세요. [취소]하면 이 자료는 모델에 넣지 않아요.');
   }
   return true;
 }
@@ -2024,6 +2055,10 @@ async function runTool(call) {
   if ((t.confirm || prep.confirm) && !confirm(`${botName()}가 "${t.label}" 도구를 실행하려고 해요.\n\n${JSON.stringify(args, null, 2).slice(0, 1200)}\n\n실행할까요?`))
     return { content: '사용자가 실행을 거부했습니다. 다른 방법을 제안하거나 이유를 물어보세요.', isError: true, args };
   const r = await api('/api/mcp/call', { method: 'POST', body: JSON.stringify({ token: prep.token }) });
+  // 도구가 읽어 온 파일도 자료다. 첨부·폴더와 같은 점검을 거친다
+  const pc = r.isError ? null : await api('/api/precheck', { method: 'POST', body: JSON.stringify({ text: r.text || '' }) }).catch(() => null);
+  if (pc?.block?.length) return { content: '자료 점검에서 막혔습니다: ' + pc.block.join(' '), isError: true, args };
+  if (!precheckGate(`${t.label} 결과`, pc)) return { content: '자료에 지시문으로 의심되는 줄이 있어 사용자가 넣지 않기로 했습니다.', isError: true, args };
   return { content: r.text, isError: r.isError, args };
 }
 
@@ -2082,6 +2117,7 @@ async function send(text, resume = false) {
   sendLabel(); renderList();
   // 걸린 시간: 작성 중에는 답 아래에 경과 시간과 실시간 토큰 속도를 표시한다
   const t0 = Date.now();
+  let leftOut = '';
   const tick = setInterval(() => {
     const col = live?.row?.querySelector('.msg')?.parentElement;
     if (!col) return;
@@ -2093,7 +2129,7 @@ async function send(text, resume = false) {
   try {
     const p = project(c.projectId);
     let ctx = { files: [] };
-    if (p) { bubble.innerHTML = typingHtml('참고 파일 읽는 중'); ctx = await loadProjectCtx(true); }
+    if (p) { bubble.innerHTML = typingHtml('참고 파일 읽는 중'); ctx = await loadProjectCtx(true); leftOut = leftOutNote(p); }
     const task = taskOf(c);
     if (task) final = await runTask(c, task, bubble, text, ctx);
     const tools = task ? [] : activeTools();
@@ -2156,6 +2192,7 @@ async function send(text, resume = false) {
     clearInterval(tick);
     const elapsed = Date.now() - t0;
     if (final) {
+      if (leftOut) final.notes = [leftOut, ...(final.notes || [])];
       const stopped = final.meta === '중지됨';
       final.meta = [stopped ? '' : final.meta, (resume ? '이어서 작성 ' : '') + duration(elapsed) + ' 걸림', doneAt(new Date()) + (stopped ? ' 중지' : ' 완료')].filter(Boolean).join(' · ');
     }
@@ -2379,6 +2416,7 @@ async function runTask(c, task, bubble, userText, ctx) {
         bubble.appendChild(b);
         parts.push(done.part); stepParts.push(done.sp); meta = done.meta || meta;
         if (done.notes?.length) notes.push(...done.notes);
+        bIssues.push(...(done.issues || []));  // 멈췄다 이어 쓸 때(쟁점 확인 카드 등) 앞 단계에서 잡은 것이 저장 잠금에서 빠지지 않게
         continue;
       }
       const body = document.createElement('div');
@@ -2411,7 +2449,7 @@ async function runTask(c, task, bubble, userText, ctx) {
       const user = frozenHead + prev + issuePlan + measureGuide + pcGuideBlock + focus + '\n\n## 지금 할 일\n' + ask;
       if (!st.perIssue) fitsOrThrow(system, user, st);
       let out, text;
-      const stepNotes = [];
+      const stepNotes = [], issuesFrom = bIssues.length;
       if (st.perIssue) {
         // 앞 단계 메모를 "#### 쟁점" 단위로 잘라 쟁점별로 처리한다(문답조서는 일괄 1회 호출, 보고서 결론은 쟁점별 구조화 호출)
         // 쟁점을 나눌 앞 단계: 기본은 바로 앞(설계 메모), 보고서 결론은 대조표(issuesOf)
@@ -2584,9 +2622,10 @@ async function runTask(c, task, bubble, userText, ctx) {
         ? { ...citeOpts, conclusionText: parts[conclIdx] || '' }
         : citeOpts;
       // 장 제목 떼기·조사 경과 거르기·번호 다시 매기기·근거 이름과 따온 말 되돌리기(보고서류). 고친 것은 확인 메모로 남긴다
+      let opposite = [];
       if (!recordTable) {
         const ps = postStep(task, st, text, sources, stepCiteOpts);
-        text = ps.text;
+        text = ps.text; opposite = ps.opposite;
         const n = changeNote(st.title, ps.changes); if (n) stepNotes.push(n);
       }
       // 표적 수선 고리(최대 1회): 자동 검사에 걸린 보고서 단계만 짧게 고쳐 쓰고, 오류가 줄었을 때만 채택한다.
@@ -2603,10 +2642,11 @@ async function runTask(c, task, bubble, userText, ctx) {
             tmp.remove();
             const repCut = cutLater(repOut.content.trim(), st.later);
             const repRaw = (repCut >= 0 ? repOut.content.trim().slice(0, repCut) : repOut.content.trim()).trim();
-            const repPost = postStep(task, st, repRaw, sources, stepCiteOpts).text;
-            const picked = pickBetterRepair(st, text, repPost, sources, stepCiteOpts);
+            const repPs = postStep(task, st, repRaw, sources, stepCiteOpts);
+            const picked = pickBetterRepair(st, text, repPs.text, sources, stepCiteOpts);
             if (picked.adopted) {
               text = picked.text;
+              opposite = opposite.concat(repPs.opposite).filter(o => text.includes(o.claim));  // 고쳐 쓰며 없어진 문장은 뺀다
               stepNotes.push(`🛠 ${st.title}: 자동 검사 지적 사항을 표적 수선 1회로 개선했어요 (오류 점수 ${picked.beforeScore} → ${picked.afterScore})`);
             }
           }
@@ -2623,11 +2663,21 @@ async function runTask(c, task, bubble, userText, ctx) {
         cc.quotes.forEach(q => bIssues.push({ gate: 'G4', kind: '원문에 없는 따온 말', raw: String(q).slice(0, 80), step: st.title }));
         (cc.roleMismatch || []).forEach(r => bIssues.push({ gate: 'G4', kind: '진술 주체 불일치', raw: `${r.speaker}→${r.actual}: ${String(r.quote).slice(0, 60)}`, step: st.title }));
         // 피신고인이 하지 않은 인정을 써 넣은 문장: 가장 무거운 오류라 사람이 원문을 확인할 때까지 저장을 막는다
-        unsupportedAdmissions(text, sources).forEach(a => {
+        const admits = unsupportedAdmissions(text, sources);
+        admits.forEach(a => {
           stepNotes.push(`⚠ ${st.title}: 피신고인이 인정했다고 썼지만 피신고인 답에서 그런 말을 찾지 못했어요 — "${a}"`);
           bIssues.push({ gate: 'G4', kind: '답에서 찾지 못한 인정', raw: a.slice(0, 80), step: st.title });
         });
+        opposite = opposite.concat(oppositeClaims(text, sources).filter(o => !opposite.some(x => o.claim.includes(x.claim.slice(0, 40)))))
+          .filter(o => !admits.some(a => a.includes(o.claim.slice(0, 40))));
+        // 따옴표 없이 옮긴 말은 알리기만 한다(낱말을 바꿔 쓴 맞는 문장도 섞여서 저장까지 막으면 지나치다)
+        const told = unsupportedSpeech(text, sources).filter(x => !admits.includes(x) && !cc.quotes.some(q => x.includes(String(q).slice(0, 20))));
+        if (told.length) stepNotes.push(`✎ ${st.title}: 자료에서 같은 말을 찾지 못한 진술 ${told.length}개 — 바꿔 쓴 말인지 지어낸 말인지 원문과 맞춰 봐 주세요(저장은 막지 않아요).\n` + told.map(x => `· "${x}"`).join('\n'));
       }
+      opposite.forEach(o => {
+        stepNotes.push(`⚠ ${st.title}: 근거로 단 문장과 했다·안 했다가 반대예요 — "${o.claim.slice(0, 80)}" / 원문: "${o.cited.slice(0, 80)}"`);
+        bIssues.push({ gate: 'G4', kind: '근거와 반대로 쓴 문장', raw: o.claim.slice(0, 80), step: st.title });
+      });
       if (task.post === 'qa' && (steps.length === 1 || st.qa)) {  // 설계 메모 단계는 문답 정리를 하지 않는다
         // AI가 쓴 문항만 v5 규칙(출처 질문·묘사·평가 질문·묶음 질문·문항 수)으로 점검해 알려 준다
         const lint = lintQA(formatQA(text).replace(/```[^\n]*/g, ''));
@@ -2653,7 +2703,7 @@ async function runTask(c, task, bubble, userText, ctx) {
       parts.push(task.labelSteps ? `■ ${st.title}\n\n${text}` : text);
       stepParts.push({ title: st.title, slot: st.slot, slots: st.slots, text });
       meta = out.meta;
-      prog.steps[i] = { part: parts[parts.length - 1], sp: stepParts[stepParts.length - 1], meta, notes: stepNotes };
+      prog.steps[i] = { part: parts[parts.length - 1], sp: stepParts[stepParts.length - 1], meta, notes: stepNotes, issues: bIssues.slice(issuesFrom) };
       prog.pieces = [];
       save();
       scrollDown();
@@ -2716,7 +2766,9 @@ async function runTask(c, task, bubble, userText, ctx) {
     else if (vr?.error) console.warn('skills verify-regs', vr.error);
   }
   // 원문 대조(B) 불일치 목록: 찾지 못한 값(이름·날짜·금액·조항) + 근거 검사 문제. 하나라도 있으면 사람이 승인하기 전까지 내보내기를 막는다
-  check.b = check.missing.map(f => ({ gate: 'G4', kind: f.kind, raw: f.raw })).concat(bIssues);
+  // 같은 따온 말이 단계 검사와 전체 대조에 모두 걸리면 한 번만 올린다
+  const bare = t => String(t).replace(/[\s"“”'.]/g, '').slice(0, 60), quoted = check.missing.filter(f => f.kind === '인용').map(f => bare(f.raw));
+  check.b = check.missing.map(f => ({ gate: 'G4', kind: f.kind, raw: f.raw })).concat(bIssues.filter(x => x.kind !== '원문에 없는 따온 말' || !quoted.includes(bare(x.raw))));
   const msg = { role: 'assistant', content, meta, check, task: task.id };
   if (notes.length) msg.notes = notes;
   if (regsUsed.length) msg.regs = regsUsed.map(a => ({ reg: a.reg, date: a.date, no: a.no, title: a.title }));
@@ -3921,7 +3973,7 @@ function approveB(m) {
     + '각 항목을 원문과 대조해 맞게 고쳤거나 문제없음을 확인했으면, 확인한 사람의 이름을 적고 [확인]을 누르세요.\n'
     + '(승인 기록: 이름·시각·항목이 이 대화에 남습니다)', state.settings.investigator?.name || '');
   if (who === null) return;
-  if (!who.trim()) return alert('확인한 사람의 이름을 적어야 승인할 수 있어요.');
+  if (!signerOk(who)) return alert('확인한 사람의 이름을 두 글자 이상 적어야 승인할 수 있어요.');
   m.bApproval = approvalRecord(m, who);
   save(); renderMsgs();
 }
@@ -3929,7 +3981,7 @@ function confirmJudgment(m, box) {
   const checked = [...box.querySelectorAll('input[type=checkbox]:checked')].map(x => x.value);
   const who = box.querySelector('input[type=text]').value.trim();
   if (checked.length !== JUDGMENT_CHECKLIST.length) return alert('네 항목을 모두 확인해야 해요. 확인하지 못한 항목이 있으면 결론을 확정하지 말고 원문을 다시 보세요.');
-  if (!who) return alert('확인한 사람의 이름을 적어 주세요.');
+  if (!signerOk(who)) return alert('확인한 사람의 이름을 두 글자 이상 적어 주세요.');
   m.judgment = judgmentRecord(m, who, checked);
   save(); renderMsgs();
 }
@@ -4002,10 +4054,10 @@ $('exportForm').onsubmit = async e => {
   btn.disabled = true; btn.textContent = '만드는 중…';
   try {
     const sources = [...c.messages.flatMap(x => (x.attachments || []).map(a => a.name)), ...(p?.files || [])];  // 보고서의 [자료명]을 각주로 바꿀 때 맞춰 볼 이름
-    const r = await api('/api/export', { method: 'POST', body: JSON.stringify({ kind: tk.export, meta, sources, folder: ci.toFolder && p?.folder ? p.folder : null, owner: ownerOf(c), ...exportPayload(m, tk) }) });
+    const r = await api('/api/export', { method: 'POST', body: JSON.stringify({ kind: tk.export, meta, sources, folder: ci.toFolder && p?.folder ? p.folder : null, owner: ownerOf(c), review: reviewRecord(m), ...exportPayload(m, tk) }) });
     if (r.error) { alert(r.error); return; }
     if (r.warnings?.length) alert('저장했어요. 다만 확인해 주세요.\n\n' + r.warnings.join('\n'));
-    m.files = r.files;
+    m.files = r.files; m.record = r.record || null;
     if (!c.renamed) c.title = autoTitle(c);  // 사건번호를 넣었으면 제목에 반영
     save(); xdlg.close(); renderList(); renderMsgs();
   } catch (err) { alert('저장 실패: ' + err.message); }

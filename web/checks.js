@@ -223,6 +223,19 @@ function clock(ampm, h, m) {
 
 // 문서에서 검사할 값(날짜·시각·금액·수량·조항·규정명·인용·이름·기관)을 뽑는다.
 // src=true 는 자료 쪽: 대조에 쓸 값이라 관용 표현("한 번")과 단위 없는 표 칸 숫자까지 넓게 모은다. 결과물 쪽은 값이 분명한 것만 본다.
+// 작은따옴표·겹낫표로 따온 말. 강조나 이름에도 쓰는 기호라, 말을 옮기는 토씨와 동사(…'라고 말하였다)가 뒤따르는 것만 본다
+const SINGLE_QUOTE = /(?<![A-Za-z0-9])(?:'([^'"“”‘’\n]{3,})'|‘([^'"“”‘’\n]{3,})’|『([^『』\n]{3,})』)\s?(?:이?라고|이?라며|이?라는|하고|고|며)(?=\s)([^.!?\n]{0,24})/g;
+const SPEECH_VERB = /말|발언|진술|소리|외[쳤치]|욕|폭언|답|지시|요구|통보|기재|적[혔었힌]|언급|주장|고함|물었|했|하였|하며|하면서|들[었은]|협박|신고/;
+const NAMING_VERB = /^\s*(?:한다|하고|부르|칭|정의|규정|분류|판단|보[았인]|평가|이름)/;
+function singleQuotes(text) {
+  const line = text.replace(/["“][^"”\n]*["”]/g, m => ' '.repeat(m.length));  // 큰따옴표 안의 작은따옴표는 원문의 것이다
+  return [...line.matchAll(SINGLE_QUOTE)].filter(m => squash(m[1] || m[2] || m[3]).length >= 4 && SPEECH_VERB.test(m[4]) && !NAMING_VERB.test(m[4]) && !/이하\s*$/.test(line.slice(Math.max(0, m.index - 5), m.index)))
+    .map(m => ({ quote: m[1] || m[2] || m[3], raw: m[0].match(/^(?:'[^']*'|‘[^’]*’|『[^』]*』)/)[0] }));
+}
+// 말을 옮긴 작은따옴표는 큰따옴표로 바꿔, 원문 대조·복원을 큰따옴표와 똑같이 받게 한다
+function spokenToDouble(text) {
+  return String(text || '').split('\n').map(l => singleQuotes(l).reduce((s, q) => s.replace(q.raw, () => `"${q.quote}"`), l)).join('\n');
+}
 function extractFacts(text, src = false) {
   const facts = [];
   const add = (kind, raw, key, extra) => facts.push({ kind, raw: raw.trim(), key, ...extra });
@@ -269,6 +282,7 @@ function extractFacts(text, src = false) {
     if (/^\s*(?:고|라고|이라고|며|면서|와|과)\s/.test(m[1]) || /\s\S*(?:는|은|이|가|를|을|에서|에게)\s*$/.test(m[1]) && /,/.test(m[1])) continue;
     add('인용', m[0], 's:' + squash(m[1]));
   }
+  if (!src) for (const q of singleQuotes(whole)) add('인용', q.raw, 's:' + squash(q.quote));
   for (const m of whole.matchAll(/(?:주식회사\s*)?[가-힣A-Za-z0-9]{2,}(?:연맹|협회|체육회|센터|위원회|재단|공사|구청|시청|학교|주식회사)(?![가-힣])/g)) add('기관', m[0], 's:' + squash(m[0]));
   return facts;
 }
@@ -516,6 +530,11 @@ function parseShowLines(raw) {
   // 바깥 중첩 따옴표('""원문""')를 한 겹으로 정리한 뒤, 나란히 붙은 따옴표 덩어리('"A" "B"' · '"A", "B"')를 각각 나눈다.
   const unwrapped = rest.replace(/^["“]{2,}/, '"').replace(/["”]{2,}$/, '"');
   const chunks = [];
+  // "…던졌고, "나가라"라고 말하는 것을 들었습니다"처럼 따옴표가 안에 든 줄은 나누지 않는다
+  const parts = unwrapped.slice(1, -1).split(/["”]\s*[,，·]?\s*["“]/);
+  if (parts.some(p => /(?:^|[\s,(])["“]\S/.test(p) && p.search(/["“”]/) === p.search(/(?<=^|[\s,(])["“]\S/))) {
+    return parts.map(p => ({ src, quote: p.replace(/["“”]/g, "'").trim() })).filter(p => p.quote);
+  }
   const re = /["“]([^"“”]{2,})["”]/g;
   let hit;
   while ((hit = re.exec(unwrapped)) !== null) {
@@ -629,9 +648,11 @@ function findEllipsisSpan(srcList, parts, maxLen = 220) {
 // 문답조서·이유문의 따옴표 인용이 원문과 1~2글자 다르거나 중략("...")으로 줄였으면 가장 가까운 원문 문구로 조용히 복원한다.
 // 보고서용 repairQuotes와 달리 못 찾았을 때 [원문 확인 필요] 꼬리표를 달지 않는다(질문지·통지문 오염 방지).
 // opts: { sentIdx: 문장 인덱스(먼저 [S001] 복원), stripUnmatchedQuotes: true이면 복원 후에도 원문에 없는 큰따옴표를 벗겨 간접 인용으로 전환 }
+// 다만 낱말까지 자료에 없는 말을 "…라고 말하였습니까"로 물으면 하지 않은 말을 들이대는 질문이 된다. 벗기면 지어낸 흔적이 사라지므로 따옴표를 둔 채 [원문 확인 필요]를 붙인다
+const QUOTED_SPEECH = /^\s?(?:이?라고|이?라는|이?라며|이?란|하고|고|며|는|[와과] 같은|등의?)(?=\s)([^.!?\n]{0,24})/;
 function fixExactQuotes(text, sources = [], opts = {}) {
   const options = opts && typeof opts === 'object' ? opts : {};
-  let work = String(text || '');
+  let work = spokenToDouble(String(text || ''));
   if (options.sentIdx) {
     work = resolveSentenceIds(work, options.sentIdx, { citeBrackets: false }).text;
   }
@@ -648,8 +669,8 @@ function fixExactQuotes(text, sources = [], opts = {}) {
       if (t.length >= 4 && t.length <= 180) pool.push(t);
     }
   }
-  const uniqPool = [...new Set(pool)];
-  return work.replace(/["“]([^"”\n]{4,220})["”]/g, (whole, inner) => {
+  const uniqPool = [...new Set(pool)], words = wordPool(srcList);
+  return work.replace(/["“]([^"”\n]{4,220})["”]/g, (whole, inner, offset, str) => {
     const cleanInner = inner.replace(/^["“]+|["”]+$/g, '').trim();
     const sq = squash(cleanInner);
     if (!sq) return whole[0] + cleanInner + whole[whole.length - 1];
@@ -673,7 +694,13 @@ function fixExactQuotes(text, sources = [], opts = {}) {
     }
     if (best >= 0.75 && to) return whole[0] + to + whole[whole.length - 1];
     // 3) 문답조서 등 엄격 모드: 원문에 글자 그대로 없는 요약·간접화법 변형은 따옴표를 벗겨 오인용(F4)을 막는다.
-    if (options.stripUnmatchedQuotes) return cleanInner;
+    if (options.stripUnmatchedQuotes) {
+      const after = str.slice(offset + whole.length);
+      if (after.startsWith('[원문 확인 필요]')) return whole;
+      const said = after.match(QUOTED_SPEECH), seen = lostWords(cleanInner, words);
+      if (said && SPEECH_VERB.test(said[1]) && seen.lost.length * 2 > seen.words.length) return whole + '[원문 확인 필요]';
+      return cleanInner;
+    }
     return whole[0] + cleanInner + whole[whole.length - 1];
   });
 }
@@ -682,7 +709,7 @@ function fixExactQuotes(text, sources = [], opts = {}) {
 // 역할 태그([기타] 등)·[자료: …]·앞쪽 파일번호(09_)·확장자를 깨끗이 떼어 공식 조서 문체로 만든다.
 function showQuestion(it, sources = []) {
   const rawSrc = String(it.src || '').trim();
-  const isReporter = /\[신고인\]|신고서|진정서|신고인/.test(rawSrc);
+  const isReporter = /신고서|진정서|(?<!피)신고인/.test(rawSrc);
   const cleanSrc = rawSrc
     .replace(/^\[(?:신고인|피신고인|참고인|기관\s*회신|규정|기타)\]\s*/g, '')
     .replace(/^(?:자료|첨부\s*\d*)\s*[:：]\s*/g, '')
@@ -693,7 +720,7 @@ function showQuestion(it, sources = []) {
     .replace(/\s+/g, ' ')
     .trim();
   const where = isReporter || !cleanSrc ? '접수된 신고 내용에는' : `제출된 ${cleanSrc}에는`;
-  let quote = String(it.quote || '').replace(/^["“]+|["”]+$/g, '').replace(/[.。]\s*$/, '').trim();
+  let quote = String(it.quote || '').replace(/^["“]+|["”]+$/g, '').replace(/^(?:[-•*·]|\d{1,2}[.)](?!\s*\d))\s+/, '').replace(/[.。]\s*$/, '').trim();
   if (sources && sources.length) {
     const fixed = fixExactQuotes(`"${quote}"`, sources);
     quote = fixed.replace(/^["“]+|["”]+$/g, '').replace(/[.。]\s*$/, '').trim();
@@ -993,8 +1020,8 @@ function citeCheck(text, sources, opts = {}) {
     }
     if (files.length || allowed) out.cited++;
     if (files.length) {
-      for (const q of quotesOf(l).filter(q => /["“]/.test(l) && q.length >= 4)) {
-        const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”]/, '');
+      for (const q of quotesOf(l).filter(q => /["“]/.test(l) && q.length >= 4).concat(singleQuotes(l).map(x => x.quote))) {
+        const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
         if (!files.some(f => findQuote(q, [f]).some(h => !h.ask))) { if (!mentionOnly(q, after, files)) out.quotes.push(q); continue; }
         // 따온 말은 있으나 말한 사람이 뒤바뀐 경우(신고인 진술로 쓴 말이 피신고인 자료에만 있음)
         const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after);
@@ -1298,6 +1325,29 @@ function mitigationsOf(sources, max = 15) {
   return statementMatches(sources, b => answerClauses(b.text).some(c => MITIGATE.test(c) && !BLAME.test(c) && !DENY_WORD.test(c.replace(SOFT_NEG, ' ')) && !aboutOther(c)), max);
 }
 
+// 문장으로 나눈다. "2026. 4. 1. 회의에서"나 "나. 피신고인"의 마침표에서는 끊지 않고, 문장 뒤에 붙은 [자료명]은 그 문장에 남긴다
+const sentencesOf = text => String(text || '').normalize('NFC').split('\n')
+  .flatMap(l => l.replace(/([^\s.][^\d\s.][.!?。])((?:\s*\[[^\[\]\n]*\])*)\s+(?=[^\s\[])/g, '$1$2\u0001').split('\u0001')).map(s => s.trim()).filter(Boolean);
+const PARTY = '피신고인|신고인|참고인|피해자|관계인|목격자|기관';
+const respondentNames = sources => [...new Set(sources.filter(s => sourceRole(s, sources) === '피신고인').flatMap(s => [...s.text.matchAll(/(?:진술인|피신고인|성\s*명)\s*[:：]?\s*([가-힣]{2,4})(?=[\s(,]|$)/gm)].map(m => m[1])))];
+// 문장마다 누구의 말로 적혔는지 함께 준다. 문장에 주어가 없으면 "나. 피신고인 (정다온)" 같은 바로 위 소제목의 사람으로 본다
+function attributed(text, sources) {
+  const names = respondentNames(sources);
+  const who = new RegExp(`(${PARTY}${names.length ? '|' + names.join('|') : ''})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(은|는|도|이|가)(?=\\s)`, 'g');
+  const head = new RegExp(`^(?:[가-하]|\\d{1,2}|[①-⑮])\\s*[.)]?\\s*(${PARTY})\\s*(?:\\(|[가-힣]{2,4}\\)?\\s*$|$)`);
+  let under = '';
+  return sentencesOf(text).map(raw => {
+    if (/^(?:[가-하]\.|\(\d+\)|#|■|=|[ⅠⅡⅢⅣⅤⅥ])/.test(raw)) under = (raw.match(head) || [])[1] || '';
+    const above = under;  // speaker 는 글을 다 나눈 뒤에 불리므로 이 문장의 소제목을 잡아 둔다
+    const line = raw.replace(/\[[^\[\]\n]*\]/g, '').replace(/["“]([^"”\n]*)["”]/g, '$1').trim();
+    const speaker = at => {
+      const subj = [...line.slice(0, at).matchAll(who)], main = subj.filter(x => /[은는도]/.test(x[2])).at(-1) || (above ? null : subj.at(-1));  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
+      return main ? { who: names.includes(main[1]) ? '피신고인' : main[1], from: main.index + main[0].length, sure: /[은는도]/.test(main[2]) } : { who: above, from: 0, sure: true };  // sure: '이/가'는 말 속의 주어일 수 있다
+    };
+    return { raw, line, speaker };
+  });
+}
+
 // 결과물이 "피신고인은 …을 인정하였다"(또는 "맞다고 진술하였다")라고 썼는데 피신고인 답에서 그런 말을 찾지 못한 문장을 고른다.
 // 부인한 사람을 인정한 사람으로 적는 것이 가장 무거운 오류라, 하나라도 있으면 사람이 원문을 확인할 때까지 저장을 막는다(부르는 쪽).
 function unsupportedAdmissions(text, sources) {
@@ -1307,16 +1357,12 @@ function unsupportedAdmissions(text, sources) {
   const admitted = pick(b => admittedClauses(b.text, b.question));
   const denied = pick(b => answerClauses(b.text).filter(deniesAct));
   const stated = pick(b => answerClauses(b.text).filter(c => !deniesAct(c) && !aboutOther(c)));  // 다툼 없는 설명("업무 지시 발언은 했습니다")
-  const names = sources.filter(s => sourceRole(s, sources) === '피신고인').flatMap(s => [...s.text.matchAll(/(?:진술인|피신고인|성\s*명)\s*[:：]?\s*([가-힣]{2,4})(?=[\s(,]|$)/gm)].map(m => m[1]));
-  const WHO = new RegExp(`(피신고인|신고인|참고인|피해자|관계인|목격자|기관${names.length ? '|' + [...new Set(names)].join('|') : ''})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(은|는|도|이|가)(?=\\s)`, 'g');
   const out = [];
-  for (const raw of String(text || '').normalize('NFC').split(/(?<=[.!?。])\s+|\n+/)) {
-    const line = raw.replace(/\[[^\[\]\n]*\]/g, '').replace(/["“]([^"”\n]*)["”]/g, '$1').trim();
+  for (const { line, speaker } of attributed(text, sources)) {
     for (const m of line.matchAll(/(?<![불미])(?:인정|시인|자인|자백)(?:하였|했|하고|하며|하면서|하나|하지만|한다|한\s*(?:바|점|사실)|하는\s*(?:취지|진술|답)|함)|(?:맞다|사실이라)고\s*(?:진술|답|인정)/g)) {
-      const before = line.slice(0, m.index), subj = [...before.matchAll(WHO)];
-      const main = subj.filter(x => /[은는도]/.test(x[2])).at(-1) || subj.at(-1);  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
-      if (!main || !(main[1] === '피신고인' || names.includes(main[1]))) continue;
-      const claim = before.slice(main.index + main[0].length);
+      const s = speaker(m.index);
+      if (s.who !== '피신고인') continue;
+      const claim = line.slice(s.from, m.index);
       const near = list => list.some(c => sharesWord(claim, c));
       const negative = DENY_WORD.test(claim.replace(SOFT_NEG, ' ')) && !NOT_ACT.test(claim);  // "알리지 않은 사실을 인정하였다"
       const ok = negative ? near(denied) || near(admitted) : near(admitted) || (!near(denied) && (admitted.length > 0 || near(stated)));
@@ -1324,6 +1370,83 @@ function unsupportedAdmissions(text, sources) {
     }
   }
   return [...new Set(out)];
+}
+
+// 따옴표 없이 옮긴 말("…겠다고 말하였다", "…다고 진술하였다")의 낱말이 자료에 거의 없으면 지어낸 말로 보고 알린다.
+// 말끝과 조사는 옮기면서 바뀌므로 글자 그대로가 아니라 낱말 앞 두 글자로 본다. 셋 중 둘 이상이 없을 때만 알린다.
+// 뜻은 같고 낱말만 바꾼 문장("부끄러웠다" → "수치심을 느꼈다")도 걸리므로, 저장을 막지 않고 원문을 보라고 알리기만 한다.
+const TOLD = /(?:다|자|라|냐)고\s*(?:[가-힣]{1,6}에게\s*|[가-힣]{1,4}\s)?(진술|주장|답|설명|해명|확인|신고|말|발언|협박|소리|통보|지시|언급|위협|폭언)/g;
+const TOLD_IN_PROBE = /진술|주장|답|설명|해명|확인/;  // 조사에서 한 말: 그 사람의 자료에서만 찾는다. 나머지(말·협박 …)는 남이 전할 수 있어 자료 전체에서 찾는다
+const THIN_WORD = /^(?:이렇|그렇|저렇|사실|관련|당시|대하|대해|관하|관한|이에|이를|그리|다만|또한|위와|경우|때문|정도|이후|이전|이하|이라|것은|것이|맞다|맞는|있었|있다|있는|없었|없다|없는|하였|했다|하지|않았|않는|않은|되었|된다|신고인|피신고|참고인|자신|본인|해당|여부|사항|내용|따라|통해|같은|같다|말한|말을|말하|의해|위해|모두|함께|직접|전혀|과정|차례|당하|당한|당했|받았|받은|받지|받고|부당|대우|피해|행위|행동|발언|혐의|전부|일부|부인|인정|시인|목격|장면|사용|공정|정당)/;
+const BENT = new RegExp(`${PAST}|[아어여려은는을지고며게겠]`);  // 밀었·닿은·깎겠: 둘째 글자가 어미라 첫 글자만 남는 낱말
+const wordPool = texts => { const t = texts.join('\n').normalize('NFC'); return { text: squash(t), heads: new Set(t.match(/(?<![가-힣])[가-힣]/g) || []) }; };
+// 글의 뜻이 담긴 낱말(앞 두 글자)과 그중 자료에 없는 것
+const keyWords = text => [...new Set((text.normalize('NFC').match(/[가-힣]{2,}/g) || []).filter(w => !THIN_WORD.test(w) && !/^[가-힣](?:을|를|은|는|이|가|에|도|로|의|과|와)$/.test(w)).map(w => w.slice(0, 2)))];
+function lostWords(clause, pool) {
+  const words = keyWords(clause);
+  return { words, lost: words.filter(w => !pool.text.includes(w) && !(BENT.test(w[1]) && pool.heads.has(w[0]))) };
+}
+function unsupportedSpeech(text, sources) {
+  const flat = list => wordPool(list.map(s => s.text));
+  const all = flat(sources), byRole = {};
+  const out = [];
+  if (!all.text) return out;
+  for (const { line, speaker } of attributed(text, sources)) {
+    let from = 0;
+    for (const m of line.matchAll(TOLD)) {
+      const s = speaker(m.index), own = TOLD_IN_PROBE.test(m[1]) && s.sure && /^피?신고인$/.test(s.who) ? (byRole[s.who] ??= flat(sources.filter(x => sourceRole(x, sources) === s.who))) : null;
+      const clause = line.slice(Math.max(from, s.from), m.index + 1).replace(/^\([^)]*\)\s*/, '');
+      from = m.index + m[0].length;
+      const { words, lost } = lostWords(clause, own?.text ? own : all);
+      if (lost.length >= 2 && lost.length * 3 >= words.length * 2) { out.push(line.slice(0, 120)); break; }
+    }
+  }
+  return [...new Set(out)];
+}
+
+// 근거로 단 문장과 했다/안 했다가 반대인 주장인지: "시인하였다 [S004]"인데 S004 는 "한 적이 없습니다"인 경우.
+// 조사관의 판단("확인되지 않는다")은 보지 않고, 누가 어떻게 말했는지 옮긴 마디만 본다
+const TOLD_CLAUSE = /(?:다|라)고\s*(?:진술|주장|답|확인|설명|해명|말)|(?:부인|인정|시인)(?:하(?!지|기)|한|했)/;
+// 두 마디의 했다·안 했다를 견줄 때 쓴다. deniesAct 와 달리 "의도는 없었다"도 부정으로 본다(같은 일을 두고 견주므로). 기억에 관한 말은 견주지 않는다
+const UNSURE_WORD = /기억|생각나|떠오르|모르|모릅|몰랐/;
+// "면담 없이"·"정당한 사유 없는"처럼 애매한 부정이 든 마디는 반대로 치지 않는다
+const firmNo = c => DENY_WORD.test(c.replace(SOFT_NEG, ' ')), noNo = c => !DENY_WORD.test(c);
+const opposed = (a, b) => !UNSURE_WORD.test(a) && !UNSURE_WORD.test(b) && ((firmNo(a) && noNo(b)) || (firmNo(b) && noNo(a)));
+function saysOpposite(claim, citedTexts) {
+  const said = citedTexts.flatMap(answerClauses).filter(c => !bareAnswer(c));
+  return answerClauses(claim).some(c => {
+    if (!TOLD_CLAUSE.test(c)) return false;
+    const near = said.filter(x => sharesWord(c, x));
+    return near.length > 0 && near.every(x => opposed(x, c));
+  });
+}
+
+// 근거를 파일 이름으로 단 문장("보복 의도가 있었다고 진술하였다. [피신고인_문답조서.txt]")도 같은 것을 본다. 실제 모델은 대부분 이렇게 쓴다.
+// 파일 하나에는 여러 이야기가 있으므로, 그 사람의 답 가운데 낱말이 가장 많이 겹치는 마디들이 모두 반대일 때만 잡는다
+function oppositeClaims(text, sources) {
+  const said = new Map(), out = [];
+  const clausesOf = s => {
+    if (!said.has(s)) {
+      const body = s.text.normalize('NFC').split('\n').filter(l => !/^\s*(?:문|Q)\s*[\d.:：)]|^\s*문\s/.test(l)).join('\n');
+      said.set(s, body.split(/\n+/).flatMap(answerClauses).flatMap(c => c.split(/(?<=것이고|것이지|뿐|아니라)[,\s]+/)).map(c => ({ c, words: keyWords(c) })));
+    }
+    return said.get(s);
+  };
+  for (const { raw, line, speaker } of attributed(text, sources)) {
+    const files = [...raw.matchAll(/\[([^\[\]\n]{2,160})\]/g)].flatMap(m => m[1].split(/\s*[,，;]\s*/)).map(p => citeMatch(p, sources)).filter(Boolean);
+    if (!files.length) continue;
+    const told = line.match(TOLD_CLAUSE), who = told && speaker(told.index);
+    if (!told || !who.sure || !/^피?신고인$|^참고인$/.test(who.who)) continue;
+    const own = files.filter(f => (f.role || sourceRole(f, sources)) === who.who);
+    for (const whole of own.length ? answerClauses(line.slice(who.from)).filter(c => TOLD_CLAUSE.test(c)) : []) {
+      const c = whole.replace(/^\([^)]*\)\s*/, '').split(/(?<=[가-힣](?:하며|이며|으며|면서|하고|으나|지만)|것이지|뿐|아니라)[,\s]+/).at(-1);  // "A 하며 B가 아니다"의 부정은 B에만 걸린다
+      const want = keyWords(c.replace(TOLD_CLAUSE, ' '));
+      const near = own.flatMap(clausesOf).map(x => ({ ...x, n: want.filter(w => x.words.includes(w)).length })), best = Math.max(0, ...near.map(x => x.n));
+      const top = near.filter(x => x.n * 2 > best);
+      if (best >= 2 && best * 3 >= want.length && top.every(x => opposed(x.c, c))) { out.push({ claim: line.slice(0, 120), cited: top[0].c }); break; }
+    }
+  }
+  return out;
 }
 
 const VERDICTS = ['확인(양측 일치)', '확인(독립 자료)', '확인(본인 인정)', '진술 충돌', '한쪽 진술뿐', '자료 없음'];
@@ -1418,6 +1541,7 @@ function repairQuotes(text, sources, opts = {}) {
   const changes = [], blocks = new Map();
   // 긴 자료·여러 인용에서도 한 번의 수선 작업량을 예측할 수 있게 호출 전체에 상한을 둔다.
   let candidates = 512, comparisons = 256, spans = 4096, comparedChars = 65536, quotes = 64;
+  text = spokenToDouble(text);
   const repaired = text.replace(/["“]([^"”]{2,})["”]/g, (whole, quote, offset) => {
     if (/\|/.test(quote) || text.slice(offset + whole.length).startsWith('[원문 확인 필요]')) return whole;
     const flag = reason => {
@@ -2148,19 +2272,24 @@ function formatIndexedDoc(doc, sentIdx) {
 }
 // 주장 문장(직전 대괄호·문장 끝까지)의 금액·날짜·조항이 인용한 문장들에 하나라도 없으면 true.
 // 숫자 없이 풀어 쓴 주장은 대조할 값이 없으므로 false(정상 통과).
-function claimUnsupported(before, citedTexts) {
+function claimBefore(before) {
   // 근거는 문장 끝 마침표 뒤에 붙는 일이 많으므로(「…횡령하였다. [S003]」) 끝의 마침표·공백을 먼저 뗀다.
-  let claim = before.replace(/["“][^"”\n]*["”]/g, ' ').replace(/[\s.!?。]+$/, '');
+  const claim = before.replace(/[\s.!?。]+$/, '');
   const cut = Math.max(claim.lastIndexOf(']'), ...[...claim.matchAll(/(?<!\d)[.!?。]\s/g)].map(m => m.index + 1));  // "2026. 3. 4."의 마침표는 문장 끝이 아니다
-  claim = claim.slice(cut + 1);
+  return claim.slice(cut + 1);
+}
+function claimUnsupported(before, citedTexts) {
+  const claim = claimBefore(before.replace(/["“][^"”\n]*["”]/g, ' '));
   if (!/\d/.test(claim)) return false;
   const { missing } = verifyFacts(claim, citedTexts, '', { looseLaw: true });
   return missing.some(f => f.kind === '금액' || f.kind === '날짜' || f.kind === '조항');
 }
+// 원문 문장을 따옴표로 감쌀 때, 문장 안에 든 따옴표는 작은따옴표로 바꾼다. 그대로 두면 바깥 따옴표가 거기서 끊겨 인용이 토막 난다
+const asQuote = s => `"${String(s).replace(/["“”]/g, "'")}"`;
 function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = true } = {}) {
-  const changes = [], invalid = [], askRefs = [];
+  const changes = [], invalid = [], askRefs = [], opposite = [];  // opposite: 근거로 단 문장과 반대로 쓴 주장
   let resolved = 0;
-  if (!sentIdx || !sentIdx.byId || !sentIdx.byId.size) return { text, changes, resolved, invalid, askRefs };
+  if (!sentIdx || !sentIdx.byId || !sentIdx.byId.size) return { text, changes, resolved, invalid, askRefs, opposite };
   const byId = sentIdx.byId;
   const lookup = id => {
     const entry = byId.get(id);
@@ -2176,8 +2305,14 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
     const entries = [];
     for (const id of ids) { const e = lookup(id); if (e) entries.push(e); }
     if (!entries.length) return null;
-    const joined = entries.map(e => e.text).join(' ');
-    return { entries, joined, source: entries[0].source };
+    // 질문 줄과 답을 함께 달았으면 답만 쓴다. 원문에서 이어진 문장만 한 따옴표로 묶는다(떨어진 문장을 묶으면 원문에 없는 글이 된다)
+    const said = entries.some(e => !e.ask) ? entries.filter(e => !e.ask) : entries;
+    const runs = [];
+    said.forEach((e, i) => {
+      const p = said[i - 1];
+      if (p && p.source === e.source && +e.id.slice(1) === +p.id.slice(1) + 1) runs.at(-1).push(e.text); else runs.push([e.text]);
+    });
+    return { entries, joined: runs.map(r => asQuote(r.join(' '))).join(', '), source: said[0].source };
   };
   if (tableMode) {
     const out = String(text || '').normalize('NFC').split('\n').map(line => {
@@ -2193,35 +2328,45 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
     }).join('\n');
     return { text: out, changes, resolved, invalid: [...new Set(invalid)], askRefs: [...new Set(askRefs)] };
   }
+  text = String(text || '').replace(/\\(["“”])/g, '$1');  // 모델이 안쪽 따옴표를 \"로 쓰는 일이 있다
   const ID_TOKEN = '\\[S\\d{3,5}(?:·질문)?(?:\\s*[,，;]\\s*S\\d{3,5}(?:·질문)?)*\\]';
   const QUOTED_IDS_RE = new RegExp(`["“]\\s*(${ID_TOKEN}(?:\\s*[,，;]?\\s*${ID_TOKEN})*)\\s*["”]`, 'g');
   const ADJ_IDS_RE = new RegExp(`(${ID_TOKEN}(?:\\s*[,，;]?\\s*${ID_TOKEN})+)`, 'g');
   const SOLO_IDS_RE = new RegExp(`^(\\s*(?:(?:[-•*·]\\s*)?(?:제시할\\s*(?:핵심\\s*)?자료[^:：]{0,15}[:：]\\s*)?|(?:[-•*·]|\\d{1,2}\\s*[.)])\\s*))["“]?\\s*(${ID_TOKEN}(?:\\s*[,，;]?\\s*${ID_TOKEN})*)\\s*["”]?\\s*$`);
+  const SHOWN_ID_RE = /^(\s*(?:[-•*·]\s*)?[^:："“\n]{1,60}[:：]\s*)["“]\s*\[(S\d{3,5})(?:·질문)?\]\s*([^\n]*\S)\s*["”]\s*$/;
   const out = String(text || '').normalize('NFC').split('\n').map(line => {
     const inlineSources = [];
     // citeBrackets: false (문답조서·설계메모·이유문 용도):
     // 보고서식 줄 끝 [파일명] 각주를 붙이지 않고, 단독 제시자료 줄 "[S005]"는 `${source}: "${text}"`로,
     // 한 따옴표 안에 번호가 여럿('"[S003] [S004]"'·'"[S003, S004]"')이어도 따옴표 한 겹으로 깔끔히 복원한다.
     if (!citeBrackets) {
+      // 자료명: "[S035] 원문을 다시 옮겨 쓴 글" → 번호가 가리키는 원문 하나만 남긴다
+      const again = line.match(SHOWN_ID_RE);
+      if (again && byId.has(again[2]) && !/\[S\d{3,5}/.test(again[3])) {
+        const e = byId.get(again[2]), copy = squash(again[3]), orig = squash(e.text);
+        const to = again[1] + asQuote(orig.includes(copy) || (copy.includes(orig) && orig.length * 2 >= copy.length) || similarity(again[3], e.text) >= 0.6 ? lookup(again[2]).text : again[3].trim());
+        changes.push({ from: line, to, reason: 'ID 인용을 원문 그대로 복원' });
+        return to;
+      }
       const solo = line.match(SOLO_IDS_RE);
       if (solo) {
         const g = resolveIdGroup(solo[2]);
         if (!g) return line;
-        const to = `${solo[1]}${g.source}: "${g.joined}"`;
+        const to = `${solo[1]}${g.source}: ${g.joined}`;
         changes.push({ from: line, to, reason: '단독 ID 제시자료를 출처와 원문으로 복원' });
         return to;
       }
       let cur = line.replace(QUOTED_IDS_RE, (whole, group) => {
         const g = resolveIdGroup(group);
         if (!g) return whole;
-        const to = `"${g.joined}"`;
+        const to = g.joined;
         changes.push({ from: whole, to, reason: 'ID 인용을 원문 그대로 복원' });
         return to;
       });
       cur = cur.replace(ADJ_IDS_RE, (whole, group) => {
         const g = resolveIdGroup(group);
         if (!g) return whole;
-        const to = `"${g.joined}"`;
+        const to = g.joined;
         changes.push({ from: whole, to, reason: '연속 ID 인용을 원문 그대로 복원' });
         return to;
       });
@@ -2232,7 +2377,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
         if (allIds) {
           const g = resolveIdGroup(whole);
           if (!g) return whole;
-          const to = `"${g.joined}"`;
+          const to = g.joined;
           changes.push({ from: whole, to, reason: 'ID 인용을 원문 그대로 복원' });
           return to;
         }
@@ -2243,7 +2388,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
           if (!m) { mapped.push(p); continue; }
           const entry = lookup(m[1]);
           if (!entry) { mapped.push(`[${m[1]}]`); continue; }
-          mapped.push(`"${entry.text}"`);
+          mapped.push(asQuote(entry.text));
           changed = true;
         }
         if (!changed) return whole;
@@ -2259,7 +2404,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
       const entry = lookup(id);
       if (!entry) return whole;
       inlineSources.push(entry.source);
-      const to = `"${entry.text}"`;
+      const to = asQuote(entry.text);
       changes.push({ from: whole, to, reason: 'ID 인용을 원문 그대로 복원' });
       return to;
     });
@@ -2268,7 +2413,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
       const entry = lookup(id);
       if (!entry) return `[${id} · 근거 확인 필요]`;
       inlineSources.push(entry.source);
-      const to = `"${entry.text}"`;
+      const to = asQuote(entry.text);
       changes.push({ from: whole, to, reason: 'ID 인용을 원문 그대로 복원' });
       return to;
     });
@@ -2280,6 +2425,8 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
       // 실재하는 ID라도 그 앞 주장의 금액·날짜·조항이 인용한 문장에 없으면 무관한 근거이므로 무효로 둔다.
       const cited = parts.map(p => (p.match(/^(S\d{3,5})(?:·질문)?$/) || [])[1]).filter(Boolean).map(id => byId.get(id)).filter(Boolean);
       const unrelated = cited.length && claimUnsupported(str.slice(0, offset), cited.map(e => e.text));
+      const claim = claimBefore(str.slice(0, offset)), answers = cited.filter(e => !e.ask).map(e => e.text);
+      if (answers.length && saysOpposite(claim.replace(/["“”]/g, ''), answers)) opposite.push({ claim: claim.trim(), cited: answers.join(' ') });
       for (const p of parts) {
         const m = p.match(/^(S\d{3,5})(?:·질문)?$/);
         if (!m) { kept.push(p); continue; }
@@ -2301,7 +2448,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
     }
     return cur;
   }).join('\n');
-  return { text: out, changes, resolved, invalid: [...new Set(invalid)], askRefs: [...new Set(askRefs)] };
+  return { text: out, changes, resolved, invalid: [...new Set(invalid)], askRefs: [...new Set(askRefs)], opposite };
 }
 // ---------- 3단계 3-2: 단계별 입력 고르기(쟁점 id·역할 등록부 기준) ----------
 // 보고서 단계마다 꼭 필요한 자료만 골라 넣어 12B CPU 입력 토큰을 줄이고 단계 집중도를 높인다.
@@ -2477,8 +2624,8 @@ function stripSentenceIds(t) {
 }
 
 function postStep(task, st, text, sources, opts = {}) {
-  const changes = [];
-  if (!/^(report|precheck)$/.test(task.id) || st.review || st.qa) return { text, changes };
+  const changes = [], opposite = [];
+  if (!/^(report|precheck)$/.test(task.id) || st.review || st.qa) return { text, changes, opposite };
   const fix = (key, body) => {
     let t = stripLeadingHeading(body);
     // "5월 15.부터"처럼 '월'과 마침표가 섞인 소형 모델 날짜 오타를 표준 점 표기("5. 15.부터")로 맞춘다.
@@ -2501,7 +2648,7 @@ function postStep(task, st, text, sources, opts = {}) {
     }
     if (task.id === 'report' && /^(purpose|basic|statements|facts|conclusion|measures)$/.test(key)) {
       if (opts.sentenceIndex) {
-        const rs = resolveSentenceIds(t, opts.sentenceIndex); t = rs.text; changes.push(...rs.changes);
+        const rs = resolveSentenceIds(t, opts.sentenceIndex); t = rs.text; changes.push(...rs.changes); opposite.push(...rs.opposite);
       } else {
         const stripped = stripSentenceIds(t);
         if (stripped !== t) { changes.push({ from: '[S###]', to: '', reason: '문장 색인 번호 제거' }); t = stripped; }
@@ -2514,7 +2661,7 @@ function postStep(task, st, text, sources, opts = {}) {
     }
     return t;
   };
-  if (!st.slots) return { text: fix(st.slot || '', text).trim(), changes };
+  if (!st.slots) return { text: fix(st.slot || '', text).trim(), changes, opposite };
   const chunks = text.split(/^\s*(=+\s*.+?\s*=+)\s*$/m);  // [앞, 제목줄1, 내용1, …]
   let out = chunks[0].trim() ? chunks[0].trimEnd() + '\n' : '';
   for (let i = 1; i < chunks.length; i += 2) {
@@ -2522,7 +2669,7 @@ function postStep(task, st, text, sources, opts = {}) {
     const hit = st.slots.find(([, l]) => label.replace(/\s/g, '').includes(l.replace(/\s/g, '')));
     out += chunks[i].trim() + '\n' + fix(hit ? hit[0] : '', chunks[i + 1] || '').trim() + '\n\n';
   }
-  return { text: out.trim(), changes };
+  return { text: out.trim(), changes, opposite };
 }
 
 // ---------- 결론 분기·서식 조립(화면 web/index.html·지시문 web/tasks.js·하네스 samples/harness/run.mjs 공통) ----------
@@ -3411,4 +3558,4 @@ function buildFollowupMessages({ system = '', messages = [], savedDocs = [], sou
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages };
+if (typeof module !== 'undefined') module.exports = { extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages };

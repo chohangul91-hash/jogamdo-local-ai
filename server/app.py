@@ -1,6 +1,7 @@
 # 로컬 AI 대화창 서버: 웹 화면 제공, 대화 저장, 파일 텍스트 추출, 프로젝트 폴더 읽기
 # 127.0.0.1 에서만 동작하며 외부 패키지 없이 macOS 기본 Python 으로 실행된다.
 import base64
+import datetime
 import json
 import os
 import urllib.request
@@ -219,7 +220,7 @@ _RF_FF = '\ue000쪽나눔\ue000'  # 쪽 나눔 문자(\x0c)는 strip() 에 지�
 
 
 def extract_with_precheck(name, data):
-    """자료 올리기 경로: 글자를 뽑고, 색인·모델 투입 전에 스킬 점검(색인 표식 위조·AI 지시문 의심 줄)을 붙여 돌려준다.
+    """파일 첨부·프로젝트 폴더가 함께 쓰는 자료 읽기: 글자를 뽑고, 색인·모델 투입 전에 스킬 점검(색인 표식 위조·AI 지시문 의심 줄)을 붙여 돌려준다.
     원문 글자는 바꾸지 않는다. 막을지(차단)·사람 확인을 받을지(확인 필요)는 화면이 정한다."""
     text = extract(name, data)
     return {'text': text, 'precheck': skills.precheck(text, NODE)}
@@ -625,6 +626,51 @@ def export_docs(req):
             return [templates_mgr.fill_custom('reason', pt['text'], meta, path(label + '_' + pt.get('title', '').replace(' 이유문', ''))) for pt in req.get('parts', [])]
         return [hwpx.fill_reason(pt['text'], meta, path(label + '_' + pt.get('title', '').replace(' 이유문', ''))) for pt in req.get('parts', [])]
     raise ValueError('알 수 없는 문서 종류: %s' % kind)
+
+
+class ReviewError(Exception):
+    pass
+
+
+JUDGED_KINDS = ('report', 'precheck', 'reason')  # 판단이 들어가는 문서(gates.js JUDGMENT_TASKS)
+JUDGMENT_ITEMS = 4  # gates.js JUDGMENT_CHECKLIST 의 항목 수
+
+
+def signer_ok(name):
+    return bool(re.search('[가-힣]{2}|[A-Za-z]{2}', re.sub(r'\s+', '', unicodedata.normalize('NFC', str(name or '')))))
+
+
+def check_review(kind, rv):
+    """저장 잠금은 화면(gates.js)이 판정한다. 화면의 실수나 다른 길로 들어온 요청이 확인 없이 파일이 되지 않게 서버도 같은 조건을 본다."""
+    if not isinstance(rv, dict) or not rv.get('hash') or not isinstance(rv.get('pending'), int):
+        raise ReviewError('확인 기록이 없어 저장하지 않았습니다. 화면을 새로 고친 뒤 다시 저장해 주세요.')
+
+    def signed(r):
+        return isinstance(r, dict) and r.get('hash') == rv['hash'] and signer_ok(r.get('by')) and isinstance(r.get('items'), list)
+    if rv['pending'] and not (signed(rv.get('approval')) and rv['approval']['items']):
+        raise ReviewError('원문 대조에서 걸린 %d개를 확인한 기록이 없어 저장하지 않았습니다.' % rv['pending'])
+    if kind in JUDGED_KINDS and not (signed(rv.get('judgment')) and len(rv['judgment']['items']) >= JUDGMENT_ITEMS):
+        raise ReviewError('판단 체크리스트를 확인한 기록이 없어 저장하지 않았습니다.')
+
+
+def write_review(files, meta, rv):
+    """문서 옆에 누가·언제·무엇을 확인했는지 남긴다. 당사자에게 나가는 양식 안에는 넣지 않는다."""
+    def when(r):
+        try:
+            return datetime.datetime.fromisoformat(str(r.get('at')).replace('Z', '+00:00')).astimezone().strftime('%Y-%m-%d %H:%M')
+        except ValueError:
+            return '시각 모름'
+    a, j = rv.get('approval') if rv['pending'] else None, rv.get('judgment')
+    out = ['확인 기록', '', '조감도(AI)가 쓴 초안을 조사관이 확인한 뒤 저장한 문서입니다.', '',
+           '저장한 때: ' + time.strftime('%Y-%m-%d %H:%M'), '사건번호: ' + (meta.get('caseNo') or '미입력'),
+           '문서: ' + ', '.join(os.path.basename(f) for f in files), '본문 지문: ' + str(rv['hash']), '']
+    out += ['[원문 대조] 걸린 항목 %d개 · %s · %s' % (len(a['items']), a['by'], when(a))] + ['- %s' % x for x in a['items']] if a else ['[원문 대조] 걸린 항목 없음']
+    if j:
+        out += ['', '[판단 체크리스트] %s · %s' % (j['by'], when(j))] + ['- %s' % x for x in j['items']]
+    path = os.path.splitext(files[0])[0] + '_확인기록.txt'
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(out) + '\n')
+    return path
 
 
 STATE_LOCK = threading.Lock()
@@ -1502,10 +1548,18 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({'error': str(e)})
             if url.path == '/api/export':
                 try:
+                    check_review(req.get('kind'), req.get('review'))
                     files = export_docs(req)
-                    note_outputs(files, req.get('owner'))
                     empty = hwpx.missing_slots(req.get('kind'), req.get('slots') or {})
-                    return self._json({'files': files, 'warnings': ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else []})
+                    warnings, record = ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else [], None
+                    try:
+                        record = write_review(files, req.get('meta') or {}, req['review'])
+                    except (OSError, IndexError) as e:
+                        warnings.append('확인 기록 파일을 남기지 못했습니다: %s' % e)
+                    note_outputs(files + ([record] if record else []), req.get('owner'))
+                    return self._json({'files': files, 'record': record, 'warnings': warnings})
+                except ReviewError as e:
+                    return self._json({'error': str(e)})
                 except (hwpx.FillError, KeyError, ValueError) as e:
                     return self._json({'error': '한글 파일을 만들지 못했습니다: %s' % e})
             if url.path == '/api/dismiss/export-covers':  # 표지 1~50건 개별 hwpx 일괄 저장
@@ -1638,7 +1692,7 @@ class Handler(SimpleHTTPRequestHandler):
                             out.append({'path': rel, 'unchanged': True, 'sig': sig})
                             continue
                         with open(path, 'rb') as f:
-                            out.append({'path': rel, 'text': extract(path, f.read()), 'sig': sig})
+                            out.append({'path': rel, 'sig': sig, **extract_with_precheck(path, f.read())})
                     except ExtractError as e:
                         out.append({'path': rel, 'error': str(e)})
                 return self._json({'files': out})
