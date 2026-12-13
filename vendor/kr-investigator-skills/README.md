@@ -3,15 +3,15 @@
 **지어내는 AI는 조사 보고서에 쓸 수 없습니다.**
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Version](https://img.shields.io/badge/release-v0.2.0-green.svg)
+![Version](https://img.shields.io/badge/release-v0.2.1-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 [![tests](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml/badge.svg)](https://github.com/chohangul91-hash/kr-investigator-skills/actions/workflows/tests.yml)
 
 > 민감한 사건 기록과 진술서, 사내 규정집 사이에서 직접 조사 업무를 하는 현직 공공기관 조사관이 만들었습니다.
 
-조사·감사 실무에 AI를 써보려 하면 두 곳에서 막힙니다. 개인정보와 사건 기록은 외부 클라우드 AI에 올릴 수 없고, 내 PC 로컬 AI에 맡기면 없는 사실을 지어내거나 존재하지 않는 사내 규정 조항을 태연히 인용합니다.
+두서없는 신고서와 진술서를 두고 맨땅에서 문답서와 조사보고서를 쓰는 일은 늘 시간이 많이 듭니다. 그렇다고 AI를 써보자니 사건 기록은 외부 클라우드 AI에 올릴 수 없고, 로컬 AI에 맡기면 없는 사실이나 존재하지 않는 사내 규정 조항을 태연히 지어냅니다.
 
-`kr-investigator-skills`는 이 두 문제를 줄이기 위해 만든 **한국어 조사·감사 AI 스킬 4종과 오프라인 자동 검증 도구**입니다. 외부 패키지 설치 없이 Node.js와 Python 기본 기능만으로 인터넷 없는 폐쇄망 PC에서도 바로 돌아갑니다.
+`kr-investigator-skills`는 **신고서 정리부터 문답조서·진술 대조표·조사결과보고서 초안 작성**을 실무 양식에 맞게 도와주고, 초안에 섞일 수 있는 **사실·인용·규정 조항 할루시네이션까지 오프라인 코드로 점검**하는 한국어 조사·감사 AI 스킬 4종과 검증 도구입니다. 외부 패키지 설치 없이 Node.js와 Python 기본 기능만으로 인터넷 없는 폐쇄망 PC에서도 바로 돌아갑니다.
 
 > 쓸모 있었다면 GitHub ⭐ 하나 눌러주세요. 다른 조사·감사 실무자가 이 도구를 찾는 데 도움이 됩니다.
 
@@ -30,7 +30,7 @@ AI에게 보고서를 통째로 맡기지 않습니다. 실제 조사 순서대�
    ↓
 3. 보고서 작성      진술·증거 대조표 작성 → [필수 멈춤: 조사관 결정 파일 작성·게이트 검사] → 보고서 초안 완성
    ↓
-[제출 전] 초안의 근거 번호·인용문·날짜·판정 원문 대조 · 사내 규정 조항 실존·제목 대조 · [S001] 번호 일괄 제거
+[제출 전] 초안의 근거 번호·인용문·날짜·판정 원문 대조 · 사내 규정 조·항·호 실존·제목 대조 · [S001] 번호 일괄 제거
 ```
 
 ## 포함 스킬
@@ -102,7 +102,7 @@ node $G/check_draft.mjs --src tmp/신고서.indexed.md --src tmp/진술.indexed.
 `skills/evidence-matrix-report/references/org-profile.example.md`를 복사해 소속 기관명, 보고서 명칭, 조치 기준, 문체를 채워 함께 첨부하면 됩니다.
 
 **Q. AI가 사실관계를 잘못 판단하면 어떡하나요?**  
-이 도구는 조사관을 대신해 결론을 내리지 않습니다. 대조표 작성 후 반드시 멈춰 조사관의 판단 방향을 결정 파일로 받고(빈칸이 있으면 게이트가 3단계 입력을 만들지 않음), 초안의 근거 번호·인용문·날짜·판정을 원문·조사관 결정과 코드로 대조합니다. 요건 판단과 인용의 문맥은 사람이 확인합니다.
+이 도구는 조사관을 대신해 결론을 내리지 않습니다. 대조표 작성 후 반드시 멈춰 조사관의 판단 방향을 결정 파일로 받고(빈칸이 있으면 게이트가 3단계 입력을 만들지 않음), 초안의 근거 번호·인용문·날짜·판정을 원문·조사관 결정과 코드로 대조합니다. 인원·금액·시각·이름, 요건 판단과 인용의 문맥은 사람이 확인합니다.
 
 ## 보안 원칙 및 라이선스
 
