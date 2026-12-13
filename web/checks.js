@@ -2814,11 +2814,11 @@ function buildPrecheckGuideBlock(guide, slot = '') {
   const rationale = String(guide.rationale || '').trim();
   if (ct === 'auto' && !rationale) return '';
   const clauseMap = {
-    '1': '「조사규정」 제14조 제1항 제1호(조사대상에 해당하지 않는 경우)',
-    '2': '「조사규정」 제14조 제1항 제2호(신고기간 도과)',
-    '3': '「조사규정」 제14조 제1항 제3호(익명·허위 신고 등)',
-    '4': '「조사규정」 제14조 제1항 제4호(타 기관 절차 진행 또는 종결)',
-    '5': '「조사규정」 제14조 제1항 제5호(구체성 결여 또는 보완 불응)',
+    '1': '조사대상에 해당하지 않는 경우 (적용 조항은 규정 보관함·사건 자료 기준으로 기재)',
+    '2': '신고기간 도과 (적용 조항은 규정 보관함·사건 자료 기준으로 기재)',
+    '3': '익명·허위 신고 등 (적용 조항은 규정 보관함·사건 자료 기준으로 기재)',
+    '4': '타 기관 절차 진행 또는 종결 (적용 조항은 규정 보관함·사건 자료 기준으로 기재)',
+    '5': '구체성 결여 또는 보완 불응 (적용 조항은 규정 보관함·사건 자료 기준으로 기재)',
   };
   const lines = ['\n\n## 조사관 지정 사전조사 결론 방향 (최우선 반영)'];
   if (ct === 'dismiss') {
@@ -2826,9 +2826,9 @@ function buildPrecheckGuideBlock(guide, slot = '') {
     const cl = guide.dismissClause === 'custom'
       ? String(guide.dismissCustom || '').trim()
       : (clauseMap[guide.dismissClause] || '');
-    if (cl) lines.push(`- 지정 각하 사유 조항: ${cl}`);
+    if (cl) lines.push(`- 지정 각하 사유: ${cl}`);
   } else if (ct === 'withdraw') {
-    lines.push('- 지정 종결 구분: 신고취하에 따른 종결 (「조사규정」 제15조 제3항)');
+    lines.push('- 지정 종결 구분: 신고취하에 따른 종결 (적용 조항은 규정 보관함·사건 자료에 있을 때만 기재)');
   }
   if (rationale) lines.push(`- 핵심 판단 요지: ${rationale}`);
   if (slot === 'result') lines.push('- 이번 단계(조사결과)에서는 위 결론 방향의 판단 근거가 되는 사실과 자료를 빠짐없이 정리한다.');

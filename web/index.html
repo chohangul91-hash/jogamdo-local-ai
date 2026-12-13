@@ -1538,15 +1538,15 @@
             <option value="withdraw">신고취하에 따른 종결</option>
           </select>
           <select id="pcDismissClause" hidden>
-            <option value="auto">각하 사유 조항 · 자동 판별</option>
-            <option value="1">제14조 제1항 제1호 (조사대상 비해당)</option>
-            <option value="2">제14조 제1항 제2호 (신고기간 도과)</option>
-            <option value="3">제14조 제1항 제3호 (익명·허위 등)</option>
-            <option value="4">제14조 제1항 제4호 (타 기관 절차 진행/종결)</option>
-            <option value="5">제14조 제1항 제5호 (구체성 결여/보완 불응)</option>
-            <option value="custom">직접 입력…</option>
+            <option value="auto">각하 사유 · 자동 판별</option>
+            <option value="1">조사대상 비해당</option>
+            <option value="2">신고기간 도과</option>
+            <option value="3">익명·허위 신고 등</option>
+            <option value="4">타 기관 절차 진행/종결</option>
+            <option value="5">구체성 결여·보완 불응</option>
+            <option value="custom">조항·사유 직접 입력…</option>
           </select>
-          <input type="text" id="pcDismissCustom" placeholder="예: 「조사규정」 제14조 제1항 제○호 (사유)" hidden>
+          <input type="text" id="pcDismissCustom" placeholder="예: 「기관 규정명」 제○조 제○항 (사유)" hidden>
           <button type="button" class="mini" id="pcReset">초기화</button>
         </div>
         <div class="precheck-guide-row">
@@ -1622,7 +1622,7 @@
     </div>
     <h3>조문 찾아보기</h3>
     <div class="folder-row">
-      <input type="text" id="rgQuery" class="grow" placeholder="예: 조사규정 제14조 / 각하 / 신고기한">
+      <input type="text" id="rgQuery" class="grow" placeholder="예: 제○조 / 각하 / 신고기한">
       <button type="button" id="rgSearch">찾기</button>
     </div>
     <div id="rgResults"></div>

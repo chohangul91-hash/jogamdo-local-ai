@@ -366,7 +366,7 @@ function systemPrompt(p, ctx, tools) {
   }
   if (tools.length) parts.push(`## 도구 사용
 - 도구는 사실 확인이나 파일 작업이 필요할 때만 쓴다. 일상 대화에는 쓰지 않는다.
-- 파일 도구에는 전체 경로(/Users/... 로 시작)를 넣는다. 사용자의 홈 폴더는 ${HOME}이다. 경로를 모르면 추측하지 말고 사용자에게 묻는다.
+- 파일 도구에는 전체 경로를 넣는다. 사용자의 홈 폴더는 ${HOME}이다. 경로를 모르면 추측하지 말고 사용자에게 묻는다.
 - 법령·판례 질문은 반드시 검색 도구로 확인한 뒤 답하고, 근거 법령명과 조문 번호를 밝힌다. 기억에 의존해 조문을 쓰지 않는다.
 - 도구 결과를 근거로 답할 때는 어느 법령·파일에서 확인했는지 밝힌다. 결과에 없는 내용은 덧붙이지 않는다.
 - 도구가 실패하거나 결과가 비어 있으면 그 사실을 그대로 알리고, 다른 방법을 제안한다.`);
@@ -734,7 +734,8 @@ function updatePrecheckGuideUI() {
   const parts = [];
   if (ct === 'dismiss') {
     const cl = clEl?.value || 'auto';
-    const clLbl = cl === 'auto' ? '조항 자동' : cl === 'custom' ? (customEl?.value.trim() || '직접 입력') : `제14조 제1항 제${cl}호`;
+    const clNames = { '1': '조사대상 비해당', '2': '신고기간 도과', '3': '익명·허위 신고 등', '4': '타 기관 절차 진행/종결', '5': '구체성 결여·보완 불응' };
+    const clLbl = cl === 'auto' ? '사유 자동' : cl === 'custom' ? (customEl?.value.trim() || '직접 입력') : (clNames[cl] || cl);
     parts.push(`각하 (${clLbl})`);
   } else if (ct === 'withdraw') {
     parts.push('신고취하 종결');
@@ -1176,20 +1177,20 @@ function addResumeRow(c) {
     });
     const clSel = document.createElement('select');
     [
-      ['auto', '각하 사유 조항: 자동'],
-      ['1', '제14조 제1항 제1호 (조사대상 비해당)'],
-      ['2', '제14조 제1항 제2호 (신고기간 도과)'],
-      ['3', '제14조 제1항 제3호 (익명·허위 신고 등)'],
-      ['4', '제14조 제1항 제4호 (타 기관 절차 진행/종결)'],
-      ['5', '제14조 제1항 제5호 (구체성 결여·보완 불응)'],
-      ['custom', '직접 입력']
+      ['auto', '각하 사유: 자동'],
+      ['1', '조사대상 비해당'],
+      ['2', '신고기간 도과'],
+      ['3', '익명·허위 신고 등'],
+      ['4', '타 기관 절차 진행/종결'],
+      ['5', '구체성 결여·보완 불응'],
+      ['custom', '조항·사유 직접 입력']
     ].forEach(([v, l]) => {
       const o = document.createElement('option'); o.value = v; o.textContent = l;
       if (v === (prev.dismissClause || 'auto')) o.selected = true;
       clSel.appendChild(o);
     });
     const customInp = document.createElement('input');
-    customInp.type = 'text'; customInp.placeholder = '예: 조사규정 제14조 제1항 제○호';
+    customInp.type = 'text'; customInp.placeholder = '예: 「기관 규정명」 제○조 제○항 (사유)';
     customInp.value = prev.dismissCustom || '';
     const syncPc = () => {
       clSel.disabled = ctSel.value !== 'dismiss';
