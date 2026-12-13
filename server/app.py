@@ -628,51 +628,6 @@ def export_docs(req):
     raise ValueError('알 수 없는 문서 종류: %s' % kind)
 
 
-class ReviewError(Exception):
-    pass
-
-
-JUDGED_KINDS = ('report', 'precheck', 'reason')  # 판단이 들어가는 문서(gates.js JUDGMENT_TASKS)
-JUDGMENT_ITEMS = 4  # gates.js JUDGMENT_CHECKLIST 의 항목 수
-
-
-def signer_ok(name):
-    return bool(re.search('[가-힣]{2}|[A-Za-z]{2}', re.sub(r'\s+', '', unicodedata.normalize('NFC', str(name or '')))))
-
-
-def check_review(kind, rv):
-    """저장 잠금은 화면(gates.js)이 판정한다. 화면의 실수나 다른 길로 들어온 요청이 확인 없이 파일이 되지 않게 서버도 같은 조건을 본다."""
-    if not isinstance(rv, dict) or not rv.get('hash') or not isinstance(rv.get('pending'), int):
-        raise ReviewError('확인 기록이 없어 저장하지 않았습니다. 화면을 새로 고친 뒤 다시 저장해 주세요.')
-
-    def signed(r):
-        return isinstance(r, dict) and r.get('hash') == rv['hash'] and signer_ok(r.get('by')) and isinstance(r.get('items'), list)
-    if rv['pending'] and not (signed(rv.get('approval')) and rv['approval']['items']):
-        raise ReviewError('원문 대조에서 걸린 %d개를 확인한 기록이 없어 저장하지 않았습니다.' % rv['pending'])
-    if kind in JUDGED_KINDS and not (signed(rv.get('judgment')) and len(rv['judgment']['items']) >= JUDGMENT_ITEMS):
-        raise ReviewError('판단 체크리스트를 확인한 기록이 없어 저장하지 않았습니다.')
-
-
-def write_review(files, meta, rv):
-    """문서 옆에 누가·언제·무엇을 확인했는지 남긴다. 당사자에게 나가는 양식 안에는 넣지 않는다."""
-    def when(r):
-        try:
-            return datetime.datetime.fromisoformat(str(r.get('at')).replace('Z', '+00:00')).astimezone().strftime('%Y-%m-%d %H:%M')
-        except ValueError:
-            return '시각 모름'
-    a, j = rv.get('approval') if rv['pending'] else None, rv.get('judgment')
-    out = ['확인 기록', '', '조감도(AI)가 쓴 초안을 조사관이 확인한 뒤 저장한 문서입니다.', '',
-           '저장한 때: ' + time.strftime('%Y-%m-%d %H:%M'), '사건번호: ' + (meta.get('caseNo') or '미입력'),
-           '문서: ' + ', '.join(os.path.basename(f) for f in files), '본문 지문: ' + str(rv['hash']), '']
-    out += ['[원문 대조] 걸린 항목 %d개 · %s · %s' % (len(a['items']), a['by'], when(a))] + ['- %s' % x for x in a['items']] if a else ['[원문 대조] 걸린 항목 없음']
-    if j:
-        out += ['', '[판단 체크리스트] %s · %s' % (j['by'], when(j))] + ['- %s' % x for x in j['items']]
-    path = os.path.splitext(files[0])[0] + '_확인기록.txt'
-    with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        f.write('\n'.join(out) + '\n')
-    return path
-
-
 STATE_LOCK = threading.Lock()
 STATE_ERROR = '대화 기록을 불러오지 못했어요. 기록을 지키려고 저장을 멈췄어요. 저장 장치 연결을 확인한 뒤 다시 시도해 주세요.'
 

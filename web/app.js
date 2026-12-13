@@ -1376,23 +1376,54 @@ function decorate(el, m) {
   if (hints.length) highlight(el, hints);
 }
 function highlight(root, items) {
-  const sorted = [...items].sort((a, b) => b.raw.length - a.raw.length);
+  const byRaw = new Map();
+  items.forEach(f => { if (f.raw && !byRaw.has(f.raw)) byRaw.set(f.raw, f); });
+  const keys = [...byRaw.keys()].sort((a, b) => b.length - a.length);
+  if (!keys.length) return;
+  const re = new RegExp(keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('button, mark')) nodes.push(walker.currentNode);
   for (const node of nodes) {
-    let html = esc(node.nodeValue), hit = false;
-    for (const f of sorted) {
-      const r = esc(f.raw);
-      if (r && html.includes(r)) {
-        const cls = f.cls ? `unver ${f.cls}` : 'unver';
-        html = html.split(r).join(`<mark class="${cls}" data-tip="${esc(f.tip)}" title="${esc(f.tip)}">${r}</mark>`);
-        hit = true;
-      }
+    const rawText = node.nodeValue || '';
+    if (!re.test(rawText)) continue;
+    re.lastIndex = 0;
+    let html = '', last = 0;
+    for (const m of rawText.matchAll(re)) {
+      const f = byRaw.get(m[0]);
+      html += esc(rawText.slice(last, m.index));
+      const cls = f.cls ? `unver ${f.cls}` : 'unver';
+      html += `<mark class="${cls}" data-tip="${esc(f.tip)}">${esc(m[0])}</mark>`;
+      last = m.index + m[0].length;
     }
-    if (hit) { const s = document.createElement('span'); s.innerHTML = html; node.replaceWith(s); }
+    html += esc(rawText.slice(last));
+    const s = document.createElement('span'); s.innerHTML = html; node.replaceWith(s);
   }
 }
+(function initHoverTip() {
+  if (typeof document === 'undefined' || !document.body) return;
+  let tipEl = null;
+  const hide = () => { if (tipEl) tipEl.hidden = true; };
+  document.addEventListener('mouseover', e => {
+    const mk = e.target?.closest?.('mark.unver[data-tip]');
+    if (!mk) return;
+    if (!tipEl) { tipEl = document.createElement('div'); tipEl.id = 'hoverTip'; tipEl.hidden = true; document.body.appendChild(tipEl); }
+    tipEl.textContent = mk.getAttribute('data-tip') || '';
+    tipEl.hidden = false;
+    if (typeof mk.getBoundingClientRect !== 'function' || typeof tipEl.getBoundingClientRect !== 'function') return;
+    const r = mk.getBoundingClientRect(), tr = tipEl.getBoundingClientRect(), pad = 8;
+    const vw = window.innerWidth || 1024;
+    let left = Math.max(pad, Math.min(r.left, vw - tr.width - pad));
+    let top = r.top - tr.height - 6;
+    if (top < pad) top = r.bottom + 6;
+    tipEl.style.left = left + 'px';
+    tipEl.style.top = top + 'px';
+  });
+  document.addEventListener('mouseout', e => {
+    if (e.target?.closest?.('mark.unver[data-tip]')) hide();
+  });
+  document.addEventListener('scroll', hide, true);
+})();
 function reviewSummaryBox(m) {
   const ch = m.check;
   const notes = (m.notes || []).filter(Boolean);
