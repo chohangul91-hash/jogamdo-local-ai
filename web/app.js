@@ -1620,7 +1620,7 @@ function actionsBar(m) {
     const x = document.createElement('button');
     x.type = 'button'; x.className = 'strong';
     x.textContent = m.files?.length ? '한글(.hwpx) 다시 저장' : '한글(.hwpx) 저장';
-    const blk = blockers(m, 'export');
+    const blk = blockerTexts(m, 'export');
     if (blk.length) { x.disabled = true; x.title = blk.join(' · '); }
     x.onclick = () => openExport(m);
     d.appendChild(x);
@@ -1630,7 +1630,7 @@ function actionsBar(m) {
     const n = document.createElement('button');
     n.type = 'button'; n.className = 'strong';
     n.textContent = `${taskById(next).label.replace(/^\S+\s/, '')} 이어가기 →`;
-    const blk = blockers(m, 'next');
+    const blk = blockerTexts(m, 'next');
     if (blk.length) { n.disabled = true; n.title = blk.join(' · '); }
     else n.title = '이 결과와 원래 첨부 자료를 붙여서 새 업무 대화를 열어요';
     n.onclick = () => continueTask(m, next);
@@ -1666,7 +1666,7 @@ function savedBox(files, record) {
 }
 // 분석 결과 → 다음 업무: 새 대화를 열고 원래 첨부 자료와 결과를 첨부 대기열에 올려 둔다
 function continueTask(m, next) {
-  const blk = blockers(m, 'next');
+  const blk = blockerTexts(m, 'next');
   if (blk.length) { alert(blk.join('\n')); return; }
   const c = current();
   const srcs = c.messages.flatMap(x => x.attachments || []).map(a => ({ name: a.name, text: a.text, role: a.role }));
@@ -4059,7 +4059,7 @@ function guessCase(c, m) {
 
 const bItems = m => reviewItems(m);
 function openExport(m) {
-  const blk = blockers(m, 'export');
+  const blk = blockerTexts(m, 'export');
   if (blk.length) { alert(blk.join('\n')); return; }
   exporting = m;
   const c = current(), tk = taskById(m.task), ci = caseHolder(c)?.caseInfo || {};

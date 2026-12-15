@@ -107,6 +107,9 @@ function blockers(m, kind = 'export') {
   const label = kind === 'next' ? '다음 단계로 넘기기 전' : '문서 저장 전';
   return [{ gate: items[0].gate || 'G4', reason: `${label} 원문 확인 대기 항목 ${items.length}건을 확인해 주세요.` }];
 }
+function blockerTexts(m, kind = 'export') {
+  return blockers(m, kind).map(b => (typeof b === 'string' ? b : (b?.reason || b?.gate || ''))).filter(Boolean);
+}
 const canAdvance = (m, kind = 'export') => blockers(m, kind).length === 0;
 function pipelineState(m) {
   const bs = blockers(m, 'export');
@@ -130,7 +133,8 @@ const withDraftLabel = (m, text) => {
   return p && !String(text || '').startsWith(p) ? p + String(text || '') : String(text || '');
 };
 function reviewRecord(m) {
-  return { hash: contentHash(m.content), pending: reviewItems(m).length,
+  const items = reviewItems(m);
+  return { hash: contentHash(m.content), pending: items.length, items,
     approval: approvalValid(m) ? (m?.approval || null) : null, judgment: null };
 }
 function reviewFooter(m) {
@@ -144,5 +148,5 @@ if (typeof module !== 'undefined') module.exports = {
   signerOk, draftLabel, withDraftLabel, reviewRecord, reviewFooter, GATE_LABEL, contentHash, SOURCE_FENCE_RULE, SOURCE_FENCE_SYSTEM, fenceSources, defang,
   sourceMarkerHits, indexGateMessage, formatGate, formatProblemLabel,
   reviewItems, approvalValid, JUDGMENT_TASKS, JUDGMENT_CHECKLIST, needsJudgment, judgmentValid,
-  blockers, canAdvance, pipelineState, approvalRecord, judgmentRecord
+  blockers, blockerTexts, canAdvance, pipelineState, approvalRecord, judgmentRecord
 };

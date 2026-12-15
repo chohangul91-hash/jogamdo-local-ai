@@ -2306,7 +2306,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
   };
   // 여러 문장 ID([S003] [S004], [S003, S004], 중복 [S003] [S003])를 중복 제거 후 공백 하나로 이어 한 겹 따옴표로 복원한다.
   const resolveIdGroup = rawGroup => {
-    const ids = [...new Set((String(rawGroup || '').match(/S\d{2,5}/g) || []))];
+    const ids = [...new Set((String(rawGroup || '').match(/S\d{1,5}/g) || []))];
     if (!ids.length) return null;
     const entries = [];
     for (const id of ids) { const e = lookup(id); if (e) entries.push(e); }
@@ -2323,7 +2323,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
   if (tableMode) {
     const out = String(text || '').normalize('NFC').split('\n').map(line => {
       if (!isRow(line)) return line;
-      return line.replace(/["“]?\s*\[(S\d{2,5})(?:·질문)?\]\s*["”]?/g, (whole, id) => {
+      return line.replace(/["“]?\s*\[(S\d{1,5})(?:·질문)?\]\s*["”]?/g, (whole, id) => {
         const entry = lookup(id);
         if (!entry) return `[${id} · 근거 확인 필요]`;
         const clean = entry.text.replace(/"/g, "'");
@@ -2335,11 +2335,11 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
     return { text: out, changes, resolved, invalid: [...new Set(invalid)], askRefs: [...new Set(askRefs)] };
   }
   text = String(text || '').replace(/\\(["“”])/g, '$1');  // 모델이 안쪽 따옴표를 \"로 쓰는 일이 있다
-  const ID_TOKEN = '\\[S\\d{2,5}(?:·질문)?(?:\\s*[,，;]\\s*S\\d{2,5}(?:·질문)?)*\\]';
+  const ID_TOKEN = '\\[S\\d{1,5}(?:·질문)?(?:\\s*[,，;]\\s*S\\d{1,5}(?:·질문)?)*\\]';
   const QUOTED_IDS_RE = new RegExp(`["“]\\s*(${ID_TOKEN}(?:\\s*[,，;]?\\s*${ID_TOKEN})*)\\s*["”]`, 'g');
   const ADJ_IDS_RE = new RegExp(`(${ID_TOKEN}(?:\\s*[,，;]?\\s*${ID_TOKEN})+)`, 'g');
   const SOLO_IDS_RE = new RegExp(`^(\\s*(?:(?:[-•*·]\\s*)?(?:제시할\\s*(?:핵심\\s*)?자료[^:：]{0,15}[:：]\\s*)?|(?:[-•*·]|\\d{1,2}\\s*[.)])\\s*))["“]?\\s*(${ID_TOKEN}(?:\\s*[,，;]?\\s*${ID_TOKEN})*)\\s*["”]?\\s*$`);
-  const SHOWN_ID_RE = /^(\s*(?:[-•*·]\s*)?[^:："“\n]{1,60}[:：]\s*)["“]\s*\[(S\d{2,5})(?:·질문)?\]\s*([^\n]*\S)\s*["”]\s*$/;
+  const SHOWN_ID_RE = /^(\s*(?:[-•*·]\s*)?[^:："“\n]{1,60}[:：]\s*)["“]\s*\[(S\d{1,5})(?:·질문)?\]\s*([^\n]*\S)\s*["”]\s*$/;
   const out = String(text || '').normalize('NFC').split('\n').map(line => {
     const inlineSources = [];
     // citeBrackets: false (문답조서·설계메모·이유문 용도):
@@ -2348,7 +2348,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
     if (!citeBrackets) {
       // 자료명: "[S035] 원문을 다시 옮겨 쓴 글" → 번호가 가리키는 원문 하나만 남긴다
       const again = line.match(SHOWN_ID_RE);
-      if (again && byId.has(again[2]) && !/\[S\d{2,5}/.test(again[3])) {
+      if (again && byId.has(again[2]) && !/\[S\d{1,5}/.test(again[3])) {
         const e = byId.get(again[2]), copy = squash(again[3]), orig = squash(e.text);
         const to = again[1] + asQuote(orig.includes(copy) || (copy.includes(orig) && orig.length * 2 >= copy.length) || similarity(again[3], e.text) >= 0.6 ? lookup(again[2]).text : again[3].trim());
         changes.push({ from: line, to, reason: 'ID 인용을 원문 그대로 복원' });
@@ -2377,9 +2377,9 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
         return to;
       });
       cur = cur.replace(/\[([^\[\]\n]{2,160})\]/g, (whole, inner) => {
-        if (!/\bS\d{2,5}\b/.test(inner)) return whole;
+        if (!/\bS\d{1,5}\b/.test(inner)) return whole;
         const parts = inner.split(/\s*[,，;]\s*/).map(p => p.trim()).filter(Boolean);
-        const allIds = parts.every(p => /^S\d{2,5}(?:·질문)?$/.test(p));
+        const allIds = parts.every(p => /^S\d{1,5}(?:·질문)?$/.test(p));
         if (allIds) {
           const g = resolveIdGroup(whole);
           if (!g) return whole;
@@ -2390,7 +2390,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
         const mapped = [];
         let changed = false;
         for (const p of parts) {
-          const m = p.match(/^(S\d{2,5})(?:·질문)?$/);
+          const m = p.match(/^(S\d{1,5})(?:·질문)?$/);
           if (!m) { mapped.push(p); continue; }
           const entry = lookup(m[1]);
           if (!entry) { mapped.push(`[${m[1]}]`); continue; }
@@ -2406,7 +2406,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
     }
 
     // 1) 따옴표로 감싼 ID: "[S005]" → "원문 그대로"
-    let cur = line.replace(/["“]\s*\[(S\d{2,5})(?:·질문)?\]\s*["”]/g, (whole, id) => {
+    let cur = line.replace(/["“]\s*\[(S\d{1,5})(?:·질문)?\]\s*["”]/g, (whole, id) => {
       const entry = lookup(id);
       if (!entry) return whole;
       inlineSources.push(entry.source);
@@ -2415,7 +2415,7 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
       return to;
     });
     // 2) 인용 조사 바로 앞의 ID: [S005]라고 진술 → "원문 그대로"라고 진술
-    cur = cur.replace(/\[(S\d{2,5})(?:·질문)?\](?=(?:이?라고|이?라며|이?라는|고\s*(?:말|진술|소리|답|기재)))/g, (whole, id) => {
+    cur = cur.replace(/\[(S\d{1,5})(?:·질문)?\](?=(?:이?라고|이?라며|이?라는|고\s*(?:말|진술|소리|답|기재)))/g, (whole, id) => {
       const entry = lookup(id);
       if (!entry) return `[${id} · 근거 확인 필요]`;
       inlineSources.push(entry.source);
@@ -2425,16 +2425,16 @@ function resolveSentenceIds(text, sentIdx, { tableMode = false, citeBrackets = t
     });
     // 3) 대괄호 근거 안의 ID 목록: [S001, S002] → [1_신고서.txt, 3_피신고인_문답조서_완료본.txt]
     cur = cur.replace(/\[([^\[\]\n]{2,160})\]/g, (whole, inner, offset, str) => {
-      if (!/\bS\d{2,5}\b/.test(inner)) return whole;
+      if (!/\bS\d{1,5}\b/.test(inner)) return whole;
       const parts = inner.split(/\s*[,，;]\s*/).map(p => p.trim()).filter(Boolean);
       const kept = [], miss = [];
       // 실재하는 ID라도 그 앞 주장의 금액·날짜·조항이 인용한 문장에 없으면 무관한 근거이므로 무효로 둔다.
-      const cited = parts.map(p => (p.match(/^(S\d{2,5})(?:·질문)?$/) || [])[1]).filter(Boolean).map(id => byId.get(id)).filter(Boolean);
+      const cited = parts.map(p => (p.match(/^(S\d{1,5})(?:·질문)?$/) || [])[1]).filter(Boolean).map(id => byId.get(id)).filter(Boolean);
       const unrelated = cited.length && claimUnsupported(str.slice(0, offset), cited.map(e => e.text));
       const claim = claimBefore(str.slice(0, offset)), answers = cited.filter(e => !e.ask).map(e => e.text);
       if (answers.length && saysOpposite(claim.replace(/["“”]/g, ''), answers)) opposite.push({ claim: claim.trim(), cited: answers.join(' ') });
       for (const p of parts) {
-        const m = p.match(/^(S\d{2,5})(?:·질문)?$/);
+        const m = p.match(/^(S\d{1,5})(?:·질문)?$/);
         if (!m) { kept.push(p); continue; }
         if (unrelated && byId.has(m[1])) { invalid.push(m[1]); miss.push(m[1]); continue; }
         const entry = lookup(m[1]);
@@ -2617,7 +2617,7 @@ function extractAdmittedViolationName(conclusionText) {
 // - 날짜 혼합 오타("5월 15.") 정규화 및 조치사항의 날것 서식 빈칸("정한 ○○") 치환
 // 장 두 개를 한 단계에 쓰는 경우("=== 사건 개요 ===" 따위)는 장마다 따로 다듬는다. 통째로 다듬으면 첫 "===" 제목이 떨어져 저장(서식 채우기)이 깨진다.
 // opts 는 repairCites·repairQuotes·resolveSentenceIds 로 그대로 넘긴다(화면: { allowNames, sentenceIndex, conclusionText }).
-const _SENT_ID_TOKEN = '\\[S\\d{3,5}(?:·질문)?(?:[ \\t]*[,，;~\\-–][ \\t]*S?\\d{3,5}(?:·질문)?)*(?:[ \\t]*·[ \\t]*근거[ \\t]*확인[ \\t]*필요)?\\]';
+const _SENT_ID_TOKEN = '\\[S\\d{1,5}(?:·질문)?(?:[ \\t]*[,，;~\\-–][ \\t]*S?\\d{1,5}(?:·질문)?)*(?:[ \\t]*·[ \\t]*근거[ \\t]*확인[ \\t]*필요)?\\]';
 // 줄바꿈(\n)을 먹지 않고 수평 공백만 지워 다단 문단·들여쓰기 구조를 보존한다.
 const _SENT_ID_HEAD_RE = new RegExp(`^([ \\t]*)${_SENT_ID_TOKEN}[ \\t]?`, 'gm');
 const _SENT_ID_STRIP_RE = new RegExp(`[ \\t]*${_SENT_ID_TOKEN}`, 'g');

@@ -276,6 +276,10 @@ t('복사: 확인 전에는 [미확인 초안] 표시가 붙고, 원클릭 확�
   const m = show(s, { role: 'assistant', task: 'report', parts: [{ title: 'x', slot: 'facts', text: '가. 피해액은 5억 원이다.' }], content: '가. 피해액은 5억 원이다.',
     check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } });
   const copy = async () => { buttons(s, /^(전체 )?복사/)[0].click(); await until(() => copied.length, '복사되지 않음'); return copied.pop(); };
+  const saveBefore = button(s, SAVE);
+  assert.equal(saveBefore.disabled, true);
+  assert.ok(!String(saveBefore.title || '').includes('[object Object]'), saveBefore.title);
+  assert.match(String(saveBefore.title || ''), /원문 확인 대기 항목 1건/);
   assert.match(await copy(), /^\[미확인 초안\]/);
   button(s, /원문 확인 완료/).click();
   assert.equal(await copy(), '가. 피해액은 5억 원이다.');
@@ -285,6 +289,7 @@ t('복사: 확인 전에는 [미확인 초안] 표시가 붙고, 원클릭 확�
   await until(() => sent.length && m.files, '저장 요청이 가지 않음');
   assert.equal(sent[0].kind, 'report');
   assert.ok(sent[0].review && sent[0].review.approval && sent[0].review.approval.hash === sent[0].review.hash, '확인 기록이 함께 전송되어야 함');
+  assert.ok(Array.isArray(sent[0].review.items) && sent[0].review.items.length === sent[0].review.pending && sent[0].review.items[0].raw === '5억 원', JSON.stringify(sent[0].review));
 });
 
 t('지어낸 말: 따옴표 인용과 근거와 반대인 문장은 확인 대기로 잡고, 따옴표 없이 옮긴 말은 알리기만 한다', async () => {

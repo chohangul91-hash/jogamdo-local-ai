@@ -929,16 +929,32 @@ def _write_out_log(rows):
 
 
 def check_review(review):
-    """저장 전 원문 확인 기록 검증. 확인 대기 항목이 있는데 해시가 일치하는 확인 기록이 없으면 저장을 막는다."""
+    """저장 전 원문 확인 기록 검증. 확인 기록·본문 해시가 없거나 확인 대기 항목에 해시가 일치하는 확인 기록이 없으면 저장을 막는다."""
     if not isinstance(review, dict):
-        return
-    pending = int(review.get('pending') or 0)
-    if pending <= 0:
+        raise ValueError('원문 확인 기록이 없어 한글 파일로 저장할 수 없습니다. 화면에서 다시 저장해 주세요.')
+    review_hash = review.get('hash')
+    if not isinstance(review_hash, str) or not review_hash.strip():
+        raise ValueError('본문 해시가 없어 원문 확인 기록을 검증할 수 없습니다. 화면에서 다시 저장해 주세요.')
+    items = review.get('items')
+    if items is not None and not isinstance(items, list):
+        raise ValueError('원문 확인 항목 형식이 올바르지 않습니다.')
+    pending_raw = review.get('pending', 0)
+    if isinstance(pending_raw, bool):
+        raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
+    try:
+        pending = int(pending_raw if pending_raw is not None else 0)
+    except (TypeError, ValueError):
+        raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
+    if pending < 0:
+        raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
+    effective_pending = max(pending, len(items or []))
+    if effective_pending <= 0:
         return
     ap = review.get('approval')
     if not isinstance(ap, dict) or not str(ap.get('at') or '').strip():
-        raise ValueError('확인하지 않은 원문 대조 항목이 %d건 있어 한글 파일로 저장할 수 없습니다. 화면에서 "원문 확인 완료"를 눌러 주세요.' % pending)
-    if review.get('hash') and ap.get('hash') != review.get('hash'):
+        raise ValueError('확인하지 않은 원문 대조 항목이 %d건 있어 한글 파일로 저장할 수 없습니다. 화면에서 "원문 확인 완료"를 눌러 주세요.' % effective_pending)
+    ap_hash = ap.get('hash')
+    if not isinstance(ap_hash, str) or ap_hash.strip() != review_hash.strip():
         raise ValueError('확인 이후 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
 
 
@@ -959,11 +975,19 @@ def write_review(files, review):
         lines.append('확인자: %s' % str(ap.get('by')))
     if review.get('hash'):
         lines.append('본문 해시: %s' % str(review.get('hash')))
-    items = review.get('items') or []
-    lines.append('확인 대기 항목 수: %d' % len(items))
+    items = review.get('items') if isinstance(review.get('items'), list) else []
+    if not items and isinstance(ap.get('items'), list):
+        items = ap.get('items')
+    pending_raw = review.get('pending', 0)
+    pending = pending_raw if isinstance(pending_raw, int) and not isinstance(pending_raw, bool) and pending_raw >= 0 else 0
+    count = max(len(items), pending)
+    lines.append('확인 대기 항목 수: %d' % count)
     for idx, it in enumerate(items, 1):
         if isinstance(it, dict):
-            lines.append('  %d. [%s] %s' % (idx, it.get('kind', ''), it.get('raw', '')))
+            step = (' (%s)' % it['step']) if it.get('step') else ''
+            lines.append('  %d. [%s] %s%s' % (idx, it.get('kind', ''), it.get('raw', ''), step))
+        elif isinstance(it, str):
+            lines.append('  %d. %s' % (idx, it))
     with open(rec_path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
     return rec_path
@@ -1815,7 +1839,7 @@ def restart_ollama():
                 '--spec-type', 'ngram-mod', '--spec-ngram-size-n', '12',
                 '--draft-min', '4', '--draft-max', '16',
             ]
-            os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
+            _ensure_private_dir(os.path.join(BASE, 'logs'))
             log_path = os.path.join(BASE, 'logs', 'llama.log')
             flags = 0x08000000 if WIN else 0
             with open(log_path, 'ab') as log:
@@ -1848,7 +1872,7 @@ def restart_ollama():
     for k, v in OLLAMA_ENV.items():
         env.setdefault(k, v)  # 켜기 스크립트가 정한 값이 있으면 그대로 쓴다
     env['OLLAMA_NO_CLOUD'] = '1'  # 켜질 때 스스로 ollama.com 에 접속하는 것은 언제나 끈다
-    os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
+    _ensure_private_dir(os.path.join(BASE, 'logs'))
     log_path = os.path.join(BASE, 'logs', 'ollama.log')
     flags = 0x08000000 if WIN else 0  # 윈도우: 검은 창을 띄우지 않는다
     with open(log_path, 'ab') as log:
@@ -1936,8 +1960,7 @@ class _ReusableHTTPServer(ThreadingHTTPServer):
 
 
 if __name__ == '__main__':
-    os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
-    for _priv in (os.path.dirname(STATE), hwpx.OUTPUTS, redact.JOBS):
+    for _priv in (os.path.dirname(STATE), hwpx.OUTPUTS, redact.JOBS, os.path.join(BASE, 'logs')):
         _ensure_private_dir(_priv)
     try:
         prune_corrupt_copies()  # 오래된 깨진 기록 사본을 시작할 때 지운다

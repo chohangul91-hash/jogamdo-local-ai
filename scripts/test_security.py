@@ -430,6 +430,101 @@ class SessionGuard(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class ReviewGateAndRedactionRegression(unittest.TestCase):
+    def test_check_review_rejects_bypass_and_malformed(self):
+        bad_cases = [
+            None,
+            'invalid',
+            {},
+            {'pending': 0},
+            {'pending': 0, 'hash': ''},
+            {'pending': 0, 'hash': '   '},
+            {'pending': 1, 'hash': '', 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': ''}},
+            {'pending': True, 'hash': 'h1'},
+            {'pending': -1, 'hash': 'h1'},
+            {'pending': 'abc', 'hash': 'h1'},
+            {'pending': 0, 'hash': 'h1', 'items': 'not-a-list'},
+            {'pending': 0, 'hash': 'h1', 'items': [{'kind': '금액', 'raw': '5억 원'}]},
+            {'pending': 1, 'hash': 'h1', 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h2'}},
+            {'pending': 1, 'hash': 'h1', 'approval': {'at': '', 'hash': 'h1'}},
+        ]
+        for case in bad_cases:
+            with self.assertRaises(ValueError, msg='should reject: %r' % (case,)):
+                app.check_review(case)
+        # 정상 통과: 대기 0건 + 유효 해시, 또는 대기 1건 + 해시 일치 approval
+        app.check_review({'pending': 0, 'hash': 'h1', 'items': [], 'approval': None})
+        app.check_review({
+            'pending': 1,
+            'hash': 'h1',
+            'items': [{'kind': '금액', 'raw': '5억 원'}],
+            'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h1'},
+        })
+
+    def test_write_review_records_items_and_count(self):
+        tmp = tempfile.mkdtemp(prefix='jogamdo_review_')
+        try:
+            fake_hwpx = os.path.join(tmp, '보고서.hwpx')
+            rec = app.write_review([fake_hwpx], {
+                'hash': 'h1',
+                'pending': 2,
+                'items': [
+                    {'kind': '금액', 'raw': '5억 원', 'step': '확인된 사실'},
+                    {'kind': '날짜', 'raw': '2026. 1. 9.'},
+                ],
+                'approval': {'by': '조사관', 'at': '2026-12-15T00:00:00Z', 'hash': 'h1'},
+            })
+            self.assertTrue(rec and os.path.isfile(rec))
+            with open(rec, encoding='utf-8') as f:
+                text = f.read()
+            self.assertIn('확인 대기 항목 수: 2', text)
+            self.assertIn('1. [금액] 5억 원 (확인된 사실)', text)
+            self.assertIn('2. [날짜] 2026. 1. 9.', text)
+            # review.items 가 비어 있어도 approval.items 문자열 배열로 폴백 기록
+            fake_hwpx2 = os.path.join(tmp, '보고서2.hwpx')
+            rec2 = app.write_review([fake_hwpx2], {
+                'hash': 'h2',
+                'pending': 1,
+                'approval': {'by': '조사관', 'at': '2026-12-15T00:00:00Z', 'hash': 'h2', 'items': ['G4 · 금액: 3억 원']},
+            })
+            with open(rec2, encoding='utf-8') as f:
+                text2 = f.read()
+            self.assertIn('확인 대기 항목 수: 1', text2)
+            self.assertIn('1. G4 · 금액: 3억 원', text2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_redact_korean_particle_titles_and_spaced_rrn(self):
+        import redact  # noqa: E402
+        sample = (
+            '박민수 과장이 김철수 코치에게 보고하고 이영희 감독을 만났다. '
+            '최지훈 부장님께서 한가람 조사관과 정우성 대리로부터 자료를 받았다. '
+            '주민등록번호는 900101 1234567 및 910202 2****** 이다. '
+            '사실이 과장된 표현이나 현장 감독관 확인, 법정 대리인 참석과는 무관하다.'
+        )
+        orig_ai = redact._llm
+        redact._llm = lambda *a, **kw: None
+        try:
+            found = redact.detect({'pages': [{'lines': [{'text': sample}]}]})
+        finally:
+            redact._llm = orig_ai
+        names = {k for k, v in found.items() if v == '이름'}
+        for expected in ('박민수', '김철수', '이영희', '최지훈', '한가람', '정우성'):
+            self.assertIn(expected, names, '누락된 직함+조사 이름: %s (found=%r)' % (expected, names))
+        for fp in ('사실이', '현장', '법정'):
+            self.assertNotIn(fp, names, '오탐: %s (found=%r)' % (fp, names))
+        rrns = {k for k, v in found.items() if v == '주민등록번호'}
+        self.assertIn('900101 1234567', rrns, rrns)
+        self.assertIn('910202 2******', rrns, rrns)
+        leaks = redact.name_leak('참고 번호 900101 1234567 확인', [])
+        self.assertIn('900101 1234567', leaks)
+
+    def test_logs_dir_uses_private_dir_helper(self):
+        with open(os.path.join(ROOT, 'server', 'app.py'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertNotIn("os.makedirs(os.path.join(BASE, 'logs')", src)
+        self.assertIn("_ensure_private_dir(os.path.join(BASE, 'logs'))", src)
+
+
 if __name__ == '__main__':
     r = unittest.main(argv=[sys.argv[0], '-q'], exit=False, verbosity=1).result
     sys.exit(0 if r.wasSuccessful() else 1)

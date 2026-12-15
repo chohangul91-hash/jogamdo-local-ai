@@ -110,5 +110,34 @@ test('평가개선 oppositeClaims 복합절 앞절 반전 탐지', () => {
   assert.ok(res.length > 0, JSON.stringify(res));
 });
 
+test('R01 reviewRecord가 items 배열을 pending과 함께 포함한다', () => {
+  const m = { role: 'assistant', task: 'report', content: '피해액은 5억 원이다.',
+    check: { b: [{ gate: 'G4', kind: '금액', raw: '5억 원', step: '확인된 사실' }] } };
+  const rec = g.reviewRecord(m);
+  assert.equal(rec.pending, 1);
+  assert.ok(Array.isArray(rec.items) && rec.items.length === 1, JSON.stringify(rec));
+  assert.equal(rec.items[0].raw, '5억 원');
+});
+
+test('R02 blockerTexts가 [object Object] 없이 한글 안내 문자열 배열을 돌려준다', () => {
+  const m = { role: 'assistant', task: 'report', content: '피해액은 5억 원이다.',
+    check: { b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } };
+  for (const kind of ['export', 'next']) {
+    const texts = g.blockerTexts(m, kind);
+    assert.equal(texts.length, 1);
+    assert.equal(typeof texts[0], 'string');
+    assert.ok(!texts.join(' · ').includes('[object Object]'), texts.join(' · '));
+    assert.match(texts[0], /원문 확인 대기 항목 1건/);
+  }
+});
+
+test('R04 1자리 미존재 문장 ID [S5] 탐지 및 1~2자리 ID stripSentenceIds 제거', () => {
+  const idx = ctx.buildSentenceIndex([{ name: '1_신고서.txt', text: '신고인은 2026년 5월 1일 피해를 입었다.' }]);
+  const res = ctx.resolveSentenceIds('피신고인은 폭언을 하였다. [S5]', idx);
+  assert.ok(res.invalid.includes('S5'), JSON.stringify(res));
+  const stripped = ctx.stripSentenceIds('[S5] 폭언을 하였다. [S65] [S001] [S5 · 근거 확인 필요] [S65, S001]');
+  assert.equal(stripped.trim(), '폭언을 하였다.');
+});
+
 console.log(`RESULT ok=${ok}/${ok + fail}`);
 process.exit(fail ? 1 : 0);
