@@ -485,16 +485,21 @@ class HttpRules(StateBase):
         self.own(hwpx, 'OUTPUTS', os.path.join(self.tmp, 'outputs'))
         self.own(app, 'FOLDERS', os.path.join(self.tmp, 'folders.json'))
         base = {'kind': 'report', 'meta': {'caseNo': '20269998'}, 'slots': {'overview': '가. 시험'}, 'owner': {'project': 'p1', 'chat': 'c1'}}
+        body_hash = app._fnv1a_js(app.export_body_text(base))
         # 1) 확인 대기 항목이 있는데 approval 이 없으면 서버가 거부
-        bad = dict(base, review={'pending': 1, 'hash': 'h1', 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': None})
+        bad = dict(base, review={'pending': 1, 'hash': 'h1', 'exportHash': body_hash, 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': None})
         r_bad = self.post('/api/export', bad)
         self.assertIn('error', r_bad)
         # 2) 해시가 다른 approval 도 거부
-        stale = dict(base, review={'pending': 1, 'hash': 'h2', 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h1'}})
+        stale = dict(base, review={'pending': 1, 'hash': 'h2', 'exportHash': body_hash, 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h1', 'exportHash': body_hash}})
         r_stale = self.post('/api/export', stale)
         self.assertIn('error', r_stale)
-        # 3) 해시가 일치하는 approval 이 있으면 저장 + _확인기록.txt 생성 + 사건 종결 시 함께 삭제
-        ok = dict(base, review={'pending': 1, 'hash': 'h1', 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h1'}})
+        # 2-b) 실제 전송 본문(slots)과 해시가 다르면 거부(R01 본문 변조 차단)
+        tampered = dict(base, slots={'overview': '가. 변조된 시험'}, review={'pending': 1, 'hash': 'h1', 'exportHash': body_hash, 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h1', 'exportHash': body_hash}})
+        r_tampered = self.post('/api/export', tampered)
+        self.assertIn('error', r_tampered)
+        # 3) 본문 해시와 확인 해시가 모두 일치하는 approval 이 있으면 저장 + _확인기록.txt 생성 + 사건 종결 시 함께 삭제
+        ok = dict(base, review={'pending': 1, 'hash': 'h1', 'exportHash': body_hash, 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h1', 'exportHash': body_hash}})
         r = self.post('/api/export', ok)
         self.assertTrue(r.get('files') and os.path.isfile(r['files'][0]), r)
         self.assertTrue(r.get('record') and os.path.isfile(r['record']), r)

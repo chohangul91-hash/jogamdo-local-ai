@@ -1611,7 +1611,9 @@ function actionsBar(m) {
     okBtn.textContent = '✓ 원문 확인 완료';
     okBtn.title = `원문 대조 확인 대기 ${pendingItems.length}건을 확인하고 저장·이어가기를 엽니다`;
     okBtn.onclick = () => {
-      m.approval = approvalRecord(m);
+      const tk = taskById(m.task);
+      const payload = canExport(m) && tk ? { kind: tk.export, ...exportPayload(m, tk) } : null;
+      m.approval = approvalRecord(m, undefined, undefined, payload);
       save(); renderMsgs();
     };
     d.appendChild(okBtn);
@@ -4126,7 +4128,9 @@ $('exportForm').onsubmit = async e => {
   btn.disabled = true; btn.textContent = '만드는 중…';
   try {
     const sources = [...c.messages.flatMap(x => (x.attachments || []).map(a => a.name)), ...(p?.files || [])];  // 보고서의 [자료명]을 각주로 바꿀 때 맞춰 볼 이름
-    const r = await api('/api/export', { method: 'POST', body: JSON.stringify({ kind: tk.export, meta, sources, folder: ci.toFolder && p?.folder ? p.folder : null, owner: ownerOf(c), review: reviewRecord(m), ...exportPayload(m, tk) }) });
+    const reqBody = { kind: tk.export, meta, sources, folder: ci.toFolder && p?.folder ? p.folder : null, owner: ownerOf(c), ...exportPayload(m, tk) };
+    reqBody.review = reviewRecord(m, reqBody);
+    const r = await api('/api/export', { method: 'POST', body: JSON.stringify(reqBody) });
     if (r.error) { alert(r.error); return; }
     if (r.warnings?.length) alert('저장했어요. 다만 확인해 주세요.\n\n' + r.warnings.join('\n'));
     m.files = r.files; m.record = r.record || null;

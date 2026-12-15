@@ -8,6 +8,7 @@ import urllib.request
 import re
 import secrets
 import shutil
+import struct
 import sys
 import subprocess
 import tempfile
@@ -928,8 +929,31 @@ def _write_out_log(rows):
             os.unlink(tmp)
 
 
-def check_review(review):
-    """저장 전 원문 확인 기록 검증. 확인 기록·본문 해시가 없거나 확인 대기 항목에 해시가 일치하는 확인 기록이 없으면 저장을 막는다."""
+def _fnv1a_js(text):
+    """web/gates.js 의 contentHash(FNV-1a 32비트, UTF-16 코드 단위 기준)와 동일한 해시를 계산한다."""
+    b = str(text or '').encode('utf-16-le')
+    h = 2166136261
+    for code in struct.unpack('<' + 'H' * (len(b) // 2), b):
+        h = ((h ^ code) * 16777619) & 0xFFFFFFFF
+    return format(h, 'x')
+
+
+def export_body_text(req):
+    """내보내기 요청 본문(text·slots·parts)을 gates.js exportBodyText 와 같은 규칙으로 직렬화한다."""
+    if not isinstance(req, dict):
+        return ''
+    kind = req.get('kind')
+    if kind == 'reason' or isinstance(req.get('parts'), list):
+        parts = req.get('parts') or []
+        return '\n\n'.join('%s\n%s' % (p.get('title') or '', p.get('text') or '') for p in parts if isinstance(p, dict))
+    if kind in ('report', 'precheck') or isinstance(req.get('slots'), dict):
+        slots = req.get('slots') or {}
+        return '\n\n'.join('%s\n%s' % (k, slots[k]) for k in sorted(slots.keys()) if slots[k] is not None)
+    return str(req.get('text') or '')
+
+
+def check_review(review, req=None):
+    """저장 전 원문 확인 기록과 실제 전송 본문 해시를 검증한다."""
     if not isinstance(review, dict):
         raise ValueError('원문 확인 기록이 없어 한글 파일로 저장할 수 없습니다. 화면에서 다시 저장해 주세요.')
     review_hash = review.get('hash')
@@ -947,6 +971,14 @@ def check_review(review):
         raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
     if pending < 0:
         raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
+    actual_hash = None
+    has_exp = False
+    if req is not None:
+        actual_hash = _fnv1a_js(export_body_text(req))
+        has_exp = 'exportHash' in review and review.get('exportHash') is not None
+        expected = review.get('exportHash') if has_exp else review_hash
+        if not isinstance(expected, str) or expected.strip() != actual_hash:
+            raise ValueError('전송된 본문과 원문 확인 해시가 일치하지 않습니다. 화면에서 다시 저장해 주세요.')
     effective_pending = max(pending, len(items or []))
     if effective_pending <= 0:
         return
@@ -956,6 +988,14 @@ def check_review(review):
     ap_hash = ap.get('hash')
     if not isinstance(ap_hash, str) or ap_hash.strip() != review_hash.strip():
         raise ValueError('확인 이후 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
+    if req is not None:
+        ap_exp = ap.get('exportHash')
+        if has_exp:
+            if not isinstance(ap_exp, str) or ap_exp.strip() != actual_hash:
+                raise ValueError('확인 이후 내보내기 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
+        elif ap_exp is not None:
+            if not isinstance(ap_exp, str) or ap_exp.strip() != actual_hash:
+                raise ValueError('확인 이후 내보내기 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
 
 
 def write_review(files, review):
@@ -1606,7 +1646,7 @@ class Handler(SimpleHTTPRequestHandler):
             if url.path == '/api/export':
                 try:
                     review = req.get('review')
-                    check_review(review)
+                    check_review(review, req)
                     files = export_docs(req)
                     record = write_review(files, review)
                     empty = hwpx.missing_slots(req.get('kind'), req.get('slots') or {})

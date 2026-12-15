@@ -1006,9 +1006,11 @@ function quoteSpeaker(before, after = '') {
 // opts: { allowNames: [규정 이름…], laws: false(법령 이름 허용 끄기) }. 허용한 이름은 근거로 세되 첨부가 아니므로 따온 말 대조에는 쓰지 않는다.
 function citeCheck(text, sources, opts = {}) {
   const out = { cited: 0, bare: 0, unknown: [], quotes: [] };
+  const PARTY = /^(?:피?신고인|참고인)$/;
   for (const raw of text.normalize('NFC').split('\n')) {
     const l = raw.trim();
-    if (l.length < 25 || /^[가-하]\.\s*\S{0,30}(관련)?$|^\(\d\)|^※|^\[|^=+/.test(l)) continue;  // 소제목·틀 줄은 건너뛴다
+    const hasQuote = /["“'‘『]/.test(l);
+    if ((!hasQuote && l.length < 25) || /^[가-하]\.\s*\S{0,30}(관련)?$|^\(\d\)|^※|^\[|^=+/.test(l)) continue;  // 소제목·틀 줄은 건너뛴다
     const brackets = [...l.matchAll(/\[([^\[\]\n]{2,160})\]|\(근거\s*[:：]([^()\n]+)\)/g)].map(m => m[1] || m[2]);
     const files = [];
     let allowed = 0;
@@ -1019,21 +1021,36 @@ function citeCheck(text, sources, opts = {}) {
         if (hit) files.push(hit); else if (CITE_SKIP.test(part)) continue; else if (allowedCite(part, opts)) allowed++; else if (part.trim()) out.unknown.push(part.trim());
       }
     }
+    const lineQuotes = quotesOf(l).filter(q => /["“]/.test(l) && q.length >= 4).concat(singleQuotes(l).map(x => x.quote));
     if (files.length || allowed) out.cited++;
     if (files.length) {
-      for (const q of quotesOf(l).filter(q => /["“]/.test(l) && q.length >= 4).concat(singleQuotes(l).map(x => x.quote))) {
+      for (const q of lineQuotes) {
         const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
         if (!files.some(f => findQuote(q, [f]).some(h => !h.ask))) { if (!mentionOnly(q, after, files)) out.quotes.push(q); continue; }
         // 따온 말은 있으나 말한 사람이 뒤바뀐 경우(신고인·피신고인·참고인 역할 불일치)
         const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after);
         const hits = files.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) }))).filter(h => !h.ask);
-        const PARTY = /^(?:피?신고인|참고인)$/;
         if (PARTY.test(speaker) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
           out.quotes.push(q);
           (out.roleMismatch = out.roleMismatch || []).push({ quote: q, speaker, actual: hits[0].detailRole });
         }
       }
-    } else if (!allowed && /[다요]\.\s*(\[[^\]]*\]\s*)*$/.test(l)) out.bare++;
+    } else {
+      if (l.length >= 25 && !allowed && /[다요]\.\s*(\[[^\]]*\]\s*)*$/.test(l)) out.bare++;
+      if (sources.length) {
+        // [파일명] 표기 없이 인용한 경우에도 원문 화자와 본문 화자의 역할 불일치를 검출한다
+        for (const q of lineQuotes) {
+          const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
+          const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after);
+          if (!PARTY.test(speaker)) continue;
+          const hits = sources.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) }))).filter(h => !h.ask);
+          if (hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
+            out.quotes.push(q);
+            (out.roleMismatch = out.roleMismatch || []).push({ quote: q, speaker, actual: hits[0].detailRole });
+          }
+        }
+      }
+    }
   }
   out.unknown = [...new Set(out.unknown)];
   out.quotes = [...new Set(out.quotes)];

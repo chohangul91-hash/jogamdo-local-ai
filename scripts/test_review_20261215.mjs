@@ -139,5 +139,50 @@ test('R04 1자리 미존재 문장 ID [S5] 탐지 및 1~2자리 ID stripSentence
   assert.equal(stripped.trim(), '폭언을 하였다.');
 });
 
+test('R01 exportBodyText/exportContentHash가 report·reason·analysis 본문 변조 시 승인을 무효화한다', () => {
+  const cases = [
+    { kind: 'report', slots: { 쟁점: '원본 쟁점', 결론: '원본 결론' }, tampered: { kind: 'report', slots: { 쟁점: '변조 쟁점', 결론: '원본 결론' } } },
+    { kind: 'reason', parts: [{ title: '1. 경위', text: '원본 A' }], tampered: { kind: 'reason', parts: [{ title: '1. 경위', text: '변조 A' }] } },
+    { kind: 'analysis', text: '원본 분석 문장', tampered: { kind: 'analysis', text: '변조 분석 문장' } },
+  ];
+  for (const c of cases) {
+    const m = { role: 'assistant', task: c.kind, content: '피해액은 5억 원이다.',
+      check: { b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } };
+    m.approval = g.approvalRecord(m, '확인자', '2026-12-15T00:00:00Z', c);
+    assert.equal(g.approvalValid(m, c), true);
+    assert.equal(g.approvalValid(m, c.tampered), false);
+    const recOk = g.reviewRecord(m, c);
+    assert.equal(recOk.exportHash, g.exportContentHash(c));
+    assert.ok(recOk.approval);
+    const recBad = g.reviewRecord(m, c.tampered);
+    assert.equal(recBad.approval, null);
+  }
+});
+
+test('R02 [파일명] 표기 없는 인용(큰따옴표·작은따옴표·짧은 줄) 화자 역할 불일치 검출 및 오탐 방지', () => {
+  const sources = [
+    { name: '1_신고인_진술조서.txt', text: '문: 당시 상황을 말하세요.\n답: 내가 직접 확인한 사안이다. 내가 직접 확인했다. 그날 회의에 참석하지 않았다.' },
+    { name: '2_피신고인_진술조서.txt', text: '문: 입장을 말하세요.\n답: 전혀 그런 사실이 없다.' },
+  ];
+  // 1) 대괄호 없는 큰따옴표 역할 불일치
+  const r1 = ctx.citeCheck('피신고인은 "내가 직접 확인한 사안이다"라고 진술하였다.', sources);
+  assert.ok(r1.roleMismatch?.length === 1, JSON.stringify(r1));
+  assert.equal(r1.roleMismatch[0].speaker, '피신고인');
+  assert.equal(r1.roleMismatch[0].actual, '신고인');
+  // 2) 대괄호 없는 작은따옴표 역할 불일치
+  const r2 = ctx.citeCheck("피신고인은 '내가 직접 확인한 사안이다'라고 진술하였다.", sources);
+  assert.ok(r2.roleMismatch?.length === 1, JSON.stringify(r2));
+  // 3) 25자 미만 짧은 줄의 인용 역할 불일치 검출 + bare 오탐 없음
+  const r3 = ctx.citeCheck('피신고인은 "내가 직접 확인했다"고 했다.', sources);
+  assert.ok(r3.roleMismatch?.length === 1, JSON.stringify(r3));
+  assert.equal(r3.bare, 0);
+  // 4) 정확한 화자 귀속은 오탐 없음
+  const r4 = ctx.citeCheck('신고인은 "내가 직접 확인한 사안이다"라고 진술하였다.', sources);
+  assert.ok(!r4.roleMismatch?.length, JSON.stringify(r4));
+  // 5) 전언(RETOLD) 구문은 오탐 없음
+  const r5 = ctx.citeCheck('신고인은 피신고인이 "그날 회의에 참석하지 않았다"라고 말했다고 진술하였다.', sources);
+  assert.ok(!r5.roleMismatch?.length, JSON.stringify(r5));
+});
+
 console.log(`RESULT ok=${ok}/${ok + fail}`);
 process.exit(fail ? 1 : 0);

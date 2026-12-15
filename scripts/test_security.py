@@ -524,6 +524,69 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         self.assertNotIn("os.makedirs(os.path.join(BASE, 'logs')", src)
         self.assertIn("_ensure_private_dir(os.path.join(BASE, 'logs'))", src)
 
+    def test_r01_export_body_hash_verification(self):
+        # text / slots / parts 모든 내보내기 형식에서 실제 본문과 해시가 일치해야 통과한다
+        text_req = {'kind': 'analysis', 'text': '조사 결과 원문 확인 완료 본문입니다.'}
+        text_hash = app._fnv1a_js(app.export_body_text(text_req))
+        app.check_review({'hash': text_hash, 'pending': 0, 'items': []}, text_req)
+        with self.assertRaises(ValueError):
+            app.check_review({'hash': text_hash, 'pending': 0, 'items': []}, {**text_req, 'text': '변조된 본문입니다.'})
+        with self.assertRaises(ValueError):
+            app.check_review({'hash': 'fakehash', 'pending': 0, 'items': []}, text_req)
+
+        slots_req = {'kind': 'report', 'slots': {'쟁점': '사실관계 확인', '결론': '조치 필요'}}
+        slots_hash = app._fnv1a_js(app.export_body_text(slots_req))
+        rev_ok = {
+            'hash': 'origmsg1',
+            'exportHash': slots_hash,
+            'pending': 1,
+            'items': [{'gate': 'G4', 'kind': '금액', 'raw': '100만 원'}],
+            'approval': {'by': '확인자', 'at': '2026-12-15T00:00:00Z', 'hash': 'origmsg1', 'exportHash': slots_hash},
+        }
+        app.check_review(rev_ok, slots_req)
+        # 본문 슬롯 변조 차단
+        with self.assertRaises(ValueError):
+            app.check_review(rev_ok, {'kind': 'report', 'slots': {'쟁점': '변조된 사실관계', '결론': '조치 필요'}})
+        # review.exportHash 만 새 본문에 맞춰 바꾸고 옛 approval 을 재사용하는 우회 차단
+        tampered_slots = {'kind': 'report', 'slots': {'쟁점': '변조된 사실관계', '결론': '조치 필요'}}
+        tampered_hash = app._fnv1a_js(app.export_body_text(tampered_slots))
+        rev_forged = {**rev_ok, 'exportHash': tampered_hash}
+        with self.assertRaises(ValueError):
+            app.check_review(rev_forged, tampered_slots)
+
+        parts_req = {'kind': 'reason', 'parts': [{'title': '1. 경위', 'text': '본문 A'}, {'title': '2. 판단', 'text': '본문 B'}]}
+        parts_hash = app._fnv1a_js(app.export_body_text(parts_req))
+        app.check_review({'hash': 'origmsg2', 'exportHash': parts_hash, 'pending': 0, 'items': []}, parts_req)
+        with self.assertRaises(ValueError):
+            app.check_review({'hash': 'origmsg2', 'exportHash': parts_hash, 'pending': 0, 'items': []},
+                             {'kind': 'reason', 'parts': [{'title': '1. 경위', 'text': '변조 A'}, {'title': '2. 판단', 'text': '본문 B'}]})
+
+    def test_r03_bank_account_plain_and_multispace_rrn(self):
+        import redact
+        sample = (
+            '입금 계좌는 가상은행 110456789012, KB국민은행 12345678901234, '
+            '농협 3021234567890, 우체국 100123456789, 새마을금고 9002123456789, '
+            '계좌번호: OO저축은행 12345678901 이다. '
+            '주민번호는 900101  1234567 및 910202   2****** 로 표기되었다. '
+            '참고 사건번호 202605011234 와 접수번호 99887766554 은 계좌가 아니다.'
+        )
+        orig_ai = redact._llm
+        redact._llm = lambda *a, **kw: None
+        try:
+            found = redact.detect({'pages': [{'lines': [{'text': sample}]}]})
+        finally:
+            redact._llm = orig_ai
+        accts = {k for k, v in found.items() if v == '계좌번호'}
+        for expected in ('110456789012', '12345678901234', '3021234567890', '100123456789', '9002123456789', '12345678901'):
+            self.assertIn(expected, accts, '누락된 금융기관 무하이픈 계좌: %s (accts=%r)' % (expected, accts))
+        for fp in ('202605011234', '99887766554'):
+            self.assertNotIn(fp, accts, '일반 번호 오탐: %s (accts=%r)' % (fp, accts))
+        rrns = {k for k, v in found.items() if v == '주민등록번호'}
+        self.assertIn('900101  1234567', rrns, rrns)
+        self.assertIn('910202   2******', rrns, rrns)
+        leaks = redact.name_leak('OCR 잔존 900101  1234567 확인', [])
+        self.assertIn('900101  1234567', leaks)
+
 
 if __name__ == '__main__':
     r = unittest.main(argv=[sys.argv[0], '-q'], exit=False, verbosity=1).result
