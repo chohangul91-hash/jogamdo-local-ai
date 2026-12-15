@@ -79,22 +79,25 @@ t('스크립트끼리 같은 이름의 함수가 없다(뒤 파일이 앞 파일
   assert.deepEqual(Object.entries(seen).filter(([, v]) => v.length > 1), []);
 });
 
-t('미확인 값 경고가 있어도 확인자 이름 입력 없이 바로 저장·다음 업무를 열 수 있다', async () => {
+t('미확인 값 경고가 있으면 저장 단추가 잠기고, 원클릭 확인 완료를 누르면 열린다', async () => {
   const s = await open();
   show(s, { role: 'assistant', task: 'report', parts: [{ title: 'x', slot: 'facts', text: 'y' }], content: '가. 피해액은 5억 원이다.',
     check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } });
-  assert.equal(button(s, SAVE).disabled, false, '저장 단추가 잠겨 있음');
-  assert.equal(buttons(s, APPROVE).length, 0, '원문 확인 후 승인 단추가 남아 있음');
+  assert.equal(button(s, SAVE).disabled, true, '미확인 상태에서 저장 단추가 잠겨야 함');
   assert.equal(s.$('msgs').querySelector('.judgment'), null, '판단 체크리스트가 남아 있음');
+  button(s, /원문 확인 완료/).click();
+  assert.equal(button(s, SAVE).disabled, false, '원클릭 확인 뒤 저장 단추가 열려야 함');
   button(s, SAVE).click();
   assert.equal(s.$('exportDlg').open, true);
   s.$('exportDlg').close();
 });
 
-t('다음 업무로 넘기는 단추도 잠기지 않는다', async () => {
+t('다음 업무로 넘기는 단추도 미확인 시 잠기고 원클릭 확인 뒤 열린다', async () => {
   const s = await open();
   const id = s.run('TASKS.find(t => t.next && t.export)?.id');
   show(s, { role: 'assistant', task: id, parts: [{}], content: '본문', check: { checked: 0, missing: [], b: [{ gate: 'G4', kind: '이름', raw: '이몽룡' }] } });
+  assert.equal(button(s, /이어가기 →$/).disabled, true);
+  button(s, /원문 확인 완료/).click();
   assert.equal(button(s, /이어가기 →$/).disabled, false);
 });
 
@@ -266,19 +269,22 @@ t('폴더 자료: 점검에 걸린 파일은 확인해야 모델에 들어가고
   assert.ok(r.sent.includes('걸린 자료'));
 });
 
-t('복사: 본문만 깔끔하게 복사되고 확인자 이름 없이 바로 한글 저장이 된다', async () => {
+t('복사: 확인 전에는 [미확인 초안] 표시가 붙고, 원클릭 확인 뒤 본문만 복사되고 확인 기록과 함께 저장된다', async () => {
   const sent = [], copied = [];
-  const s = await open({ api: (url, body) => (url === '/api/export' ? (sent.push(body), { files: ['/o/보고서.hwpx'], warnings: [] }) : null) });
+  const s = await open({ api: (url, body) => (url === '/api/export' ? (sent.push(body), { files: ['/o/보고서.hwpx'], warnings: [], record: '/o/보고서_확인기록.txt' }) : null) });
   s.ctx.navigator.clipboard.writeText = async x => { copied.push(x); };
   const m = show(s, { role: 'assistant', task: 'report', parts: [{ title: 'x', slot: 'facts', text: '가. 피해액은 5억 원이다.' }], content: '가. 피해액은 5억 원이다.',
     check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } });
   const copy = async () => { buttons(s, /^(전체 )?복사/)[0].click(); await until(() => copied.length, '복사되지 않음'); return copied.pop(); };
+  assert.match(await copy(), /^\[미확인 초안\]/);
+  button(s, /원문 확인 완료/).click();
   assert.equal(await copy(), '가. 피해액은 5억 원이다.');
   button(s, SAVE).click();
   s.$('exCaseNo').value = '20269998';
   await s.run(`$('exportForm').onsubmit({ preventDefault() {} })`);
   await until(() => sent.length && m.files, '저장 요청이 가지 않음');
   assert.equal(sent[0].kind, 'report');
+  assert.ok(sent[0].review && sent[0].review.approval && sent[0].review.approval.hash === sent[0].review.hash, '확인 기록이 함께 전송되어야 함');
 });
 
 t('지어낸 말: 따옴표 인용과 근거와 반대인 문장은 확인 대기로 잡고, 따옴표 없이 옮긴 말은 알리기만 한다', async () => {

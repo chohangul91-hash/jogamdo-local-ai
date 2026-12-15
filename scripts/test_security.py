@@ -398,6 +398,38 @@ class OfflineLock(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class SessionGuard(unittest.TestCase):
+    def _check(self, api, headers):
+        code = []
+        class H(app.Handler):
+            def __init__(self):
+                self.headers = headers
+            def send_error(self, c, *a):
+                code.append(c)
+        ok = H()._guard(api)
+        return ok, code
+
+    def test_session_token_and_origin(self):
+        host = next(iter(app.ALLOWED_HOSTS))
+        # 고정값 '1' 거부, 실제 세션 토큰 허용
+        self.assertEqual(self._check(True, {'Host': host, 'X-Local-AI': '1'}), (False, [403]))
+        self.assertEqual(self._check(True, {'Host': host, 'X-Local-AI': app.SESSION_TOKEN}), (True, []))
+        # 외부 Origin 거부, 로컬 Origin 허용
+        self.assertEqual(self._check(True, {'Host': host, 'Origin': 'https://evil.example', 'X-Local-AI': app.SESSION_TOKEN}), (False, [403]))
+        self.assertEqual(self._check(True, {'Host': host, 'Origin': 'http://' + host, 'X-Local-AI': app.SESSION_TOKEN}), (True, []))
+
+    def test_ensure_private_dir_mode(self):
+        if os.name == 'nt':
+            return
+        tmp = tempfile.mkdtemp(prefix='jogamdo_perm_')
+        try:
+            d = os.path.join(tmp, 'priv')
+            app._ensure_private_dir(d)
+            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == '__main__':
     r = unittest.main(argv=[sys.argv[0], '-q'], exit=False, verbosity=1).result
     sys.exit(0 if r.wasSuccessful() else 1)

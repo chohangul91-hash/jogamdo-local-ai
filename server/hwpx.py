@@ -219,6 +219,11 @@ class Doc:
         check_xml_parts(self.files)
         out_dir = os.path.dirname(os.path.abspath(out))
         os.makedirs(out_dir, exist_ok=True)
+        if os.name != 'nt' and os.path.realpath(out_dir) == os.path.realpath(OUTPUTS):
+            try:
+                os.chmod(out_dir, 0o700)
+            except OSError:
+                pass
         # 같은 폴더의 임시 파일에 쓴 뒤 os.replace: 중간에 실패해도 반쯤 쓴 파일·기존 파일 훼손이 남지 않는다
         fd, tmp = tempfile.mkstemp(prefix='.hwpx-', suffix='.tmp', dir=out_dir)
         try:

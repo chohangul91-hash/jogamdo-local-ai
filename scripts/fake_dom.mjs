@@ -247,7 +247,7 @@ export function openScreen(root, { fetch, asks = {} }) {
   const store = new Map(), errors = [], said = [];
   const win = new Target();
   const ctx = vm.createContext({
-    document: doc, console, fetch, AbortController, TextDecoder, TextEncoder, Blob, URL, performance, structuredClone,
+    document: doc, console, fetch, AbortController, AbortSignal, TextDecoder, TextEncoder, Blob, URL, performance, structuredClone,
     setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, Event: FakeEvent, Node, Element,
     NodeFilter: { SHOW_TEXT: 4 }, navigator: { platform: 'Win32', clipboard: { writeText: async () => {} } },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) },

@@ -53,6 +53,10 @@ class Verify(unittest.TestCase):
         rs = list({r['id']: r for r, _ in regs.articles()}.values())
         self.assertEqual([([r['id'] for r in hit], no) for hit, no in regs.named_cites('「가상 조사감사규정」 제23조 제1항 및 제24조. 형법 제30조. 제30조.', rs)], [(['a'], '제23조'), (['a'], '제24조')])
 
+    def test_bracketed_deleted_articles(self):
+        for body in ('[삭제 2024. 3. 1.]', '(삭제 2023. 5. 1.)', '〈삭제 2022. 1. 1.〉', '<삭제>'):
+            self.assertTrue(regs._DEAD.match(body), body)
+
 
 if __name__ == '__main__':
     unittest.main()

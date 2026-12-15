@@ -73,8 +73,17 @@ function pref(key, val) {
   try { if (val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); } catch {}
   return null;
 }
+function localAiToken() {
+  return document.querySelector?.('meta[name="local-ai-token"]')?.content || '1';
+}
+function localAiHeaders(extra = {}) {
+  return { 'X-Local-AI': localAiToken(), ...extra };
+}
+function timeoutSignal(ms) {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
+}
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { 'X-Local-AI': '1', ...(opts.headers || {}) } });
+  const r = await fetch(path, { ...opts, headers: localAiHeaders(opts.headers || {}) });
   if (!r.ok) throw new Error('서버 응답 ' + r.status);
   return r.json();
 }
@@ -102,7 +111,7 @@ async function flushSave() {
       setStatus('대화 기록이 200MB를 넘어 저장하지 못했어요. 오래된 대화를 정리해 주세요', true);
       return;
     }
-    const r = await fetch('/api/state', { method: 'PUT', headers: { 'X-Local-AI': '1' }, body });
+    const r = await fetch('/api/state', { method: 'PUT', headers: localAiHeaders(), body });
     const j = await r.json().catch(() => ({}));
     if (r.ok) { state.rev = j.rev; return; }
     if (allow) shrinkOk = true;
@@ -788,7 +797,7 @@ if ($('shutdownBtn')) $('shutdownBtn').onclick = async () => {
   try { if (controller) controller.abort(); } catch {}
   try { await save(); } catch {}
   try {
-    await fetch('/api/shutdown', { method: 'POST', headers: { 'X-Local-AI': '1', 'Content-Type': 'application/json' }, body: '{}' });
+    await fetch('/api/shutdown', { method: 'POST', headers: localAiHeaders({ 'Content-Type': 'application/json' }), body: '{}' });
   } catch {}
   const ov = $('shutdownOverlay');
   if (ov) ov.hidden = false;
@@ -1464,11 +1473,14 @@ function reviewSummaryBox(m) {
     return d;
   }
   const hints = inlineHints(m).length;
+  const approved = approvalValid(m) && reviewItems(m).length > 0;
   const dt = document.createElement('details');
-  dt.className = 'verify verify-details' + (warnCount ? ' bad' : '');
-  const head = warnCount
-    ? `확인 참고 ${warnCount}건${hints ? ' — 본문 밑줄 부분에 마우스를 올리면 이유를 볼 수 있어요' : ''}`
-    : `검토 메모 ${lines.length}건`;
+  dt.className = 'verify verify-details' + (warnCount && !approved ? ' bad' : approved ? ' ok' : '');
+  const head = approved
+    ? `✓ 원문 확인 완료 (${reviewItems(m).length}건 확인됨)`
+    : warnCount
+      ? `확인 필요 ${warnCount}건${hints ? ' — 본문 밑줄 부분에 마우스를 올리면 이유를 볼 수 있어요' : ''}`
+      : `검토 메모 ${lines.length}건`;
   dt.innerHTML = `<summary><span>${esc(head)}</span><span class="vd-toggle">목록</span></summary><div class="vd-body">${esc(lines.join('\n'))}</div>`;
   return dt;
 }
@@ -1592,10 +1604,24 @@ function actionsBar(m) {
       d.appendChild(rePc);
     }
   }
+  const pendingItems = reviewItems(m);
+  if (pendingItems.length && !approvalValid(m)) {
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button'; okBtn.className = 'strong confirm-review';
+    okBtn.textContent = '✓ 원문 확인 완료';
+    okBtn.title = `원문 대조 확인 대기 ${pendingItems.length}건을 확인하고 저장·이어가기를 엽니다`;
+    okBtn.onclick = () => {
+      m.approval = approvalRecord(m);
+      save(); renderMsgs();
+    };
+    d.appendChild(okBtn);
+  }
   if (canExport(m)) {
     const x = document.createElement('button');
     x.type = 'button'; x.className = 'strong';
     x.textContent = m.files?.length ? '한글(.hwpx) 다시 저장' : '한글(.hwpx) 저장';
+    const blk = blockers(m, 'export');
+    if (blk.length) { x.disabled = true; x.title = blk.join(' · '); }
     x.onclick = () => openExport(m);
     d.appendChild(x);
   }
@@ -1604,7 +1630,9 @@ function actionsBar(m) {
     const n = document.createElement('button');
     n.type = 'button'; n.className = 'strong';
     n.textContent = `${taskById(next).label.replace(/^\S+\s/, '')} 이어가기 →`;
-    n.title = '이 결과와 원래 첨부 자료를 붙여서 새 업무 대화를 열어요';
+    const blk = blockers(m, 'next');
+    if (blk.length) { n.disabled = true; n.title = blk.join(' · '); }
+    else n.title = '이 결과와 원래 첨부 자료를 붙여서 새 업무 대화를 열어요';
     n.onclick = () => continueTask(m, next);
     d.appendChild(n);
   }
@@ -1638,6 +1666,8 @@ function savedBox(files, record) {
 }
 // 분석 결과 → 다음 업무: 새 대화를 열고 원래 첨부 자료와 결과를 첨부 대기열에 올려 둔다
 function continueTask(m, next) {
+  const blk = blockers(m, 'next');
+  if (blk.length) { alert(blk.join('\n')); return; }
   const c = current();
   const srcs = c.messages.flatMap(x => x.attachments || []).map(a => ({ name: a.name, text: a.text, role: a.role }));
   const label = taskById(m.task).label.replace(/^\S+\s/, '');
@@ -2815,7 +2845,7 @@ async function runTask(c, task, bubble, userText, ctx) {
   // 서식 고정 문구·조치사항 표준 문구·결론 고정 문구는 코드에 있는 글이라 fixedText 로 따로 넘긴다(그 안의 법령명·조항이 지어낸 값으로 잡히지 않게)
   const fixedText = (fx ? [fx.head, fx.tail, ANON_QA] : []).concat(measurePhrases(task), task.id === 'report' ? conclusionFixedTexts() : []);
   // 인용 조문은 규정 보관함에서 찾아 온 본문으로 항·호까지 대조한다. 이름이 없거나 등록되지 않은 규정은 서버가 판단하지 않고, 자료에 있는지만 본다
-  const cites = (await api('/api/regs/verify', { method: 'POST', signal: AbortSignal.timeout(30000), body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
+  const cites = (await api('/api/regs/verify', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
   const regText = a => ({ name: a.reg, law: a.reg, text: `「${a.reg}」${a.date ? ` (${a.date} 시행)` : ''} ${a.text}` });
   const check = verifyFacts(content, sources.concat(c.messages.filter(m => m.role === 'user').map(m => m.content), regsUsed.map(regText)), fixedText,
     { articles: cites.flatMap(ct => ct.articles || []), names: REG_NAMES });
@@ -2826,7 +2856,7 @@ async function runTask(c, task, bubble, userText, ctx) {
     if (same) same.kind = ct.why; else if (!check.missing.some(f => f.raw === ct.raw)) check.missing.push({ kind: ct.why, raw: ct.raw });
   });
   if (SKILLS?.available && /제\s*\d+\s*조/.test(content)) {
-    const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: AbortSignal.timeout(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
+    const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
     if (vr && !vr.error && (vr.problems || []).length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + vr.problems.map(x => '· ' + x).join('\n'));
     else if (vr?.error) console.warn('skills verify-regs', vr.error);
   }
@@ -3708,7 +3738,7 @@ function rdKeep(job = rd) {  // 남길 것이 없거나 남겼으면 true
     job.dirty = false;
     let error = '';
     try {
-      error = (await api('/api/redact/draft', { method: 'POST', signal: AbortSignal.timeout(10000), body: JSON.stringify({ id: job.id, items: job.items.filter(i => i.on).map(i => i.text), areas: job.areas }) })).error;
+      error = (await api('/api/redact/draft', { method: 'POST', signal: timeoutSignal(10000), body: JSON.stringify({ id: job.id, items: job.items.filter(i => i.on).map(i => i.text), areas: job.areas }) })).error;
     } catch (e) { error = e.name === 'TimeoutError' ? '서버가 답하지 않아요' : e instanceof TypeError ? '서버에 연결할 수 없어요' : e.message; }
     if (error) job.dirty = true;
     if (job === rd) rdKept(error);
@@ -3797,7 +3827,7 @@ async function rdPreview(boxesOnly = false) {
     const [img, pv] = boxesOnly
       ? [null, await pvReq]
       : await Promise.all([
-          fetch(`/api/redact/page?id=${rd.id}&n=${n}`, { headers: { 'X-Local-AI': '1' } }).then(r => r.blob()),
+          fetch(`/api/redact/page?id=${rd.id}&n=${n}`, { headers: localAiHeaders() }).then(r => r.blob()),
           pvReq
         ]);
     if (rd.page !== n) return;  // 그사이 다른 쪽으로 넘어갔으면 버린다
@@ -4029,6 +4059,8 @@ function guessCase(c, m) {
 
 const bItems = m => reviewItems(m);
 function openExport(m) {
+  const blk = blockers(m, 'export');
+  if (blk.length) { alert(blk.join('\n')); return; }
   exporting = m;
   const c = current(), tk = taskById(m.task), ci = caseHolder(c)?.caseInfo || {};
   const inv = state.settings.investigator || {}, last = ci.qa?.[tk.export] || {};

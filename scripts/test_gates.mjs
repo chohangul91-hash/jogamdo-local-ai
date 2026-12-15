@@ -38,17 +38,28 @@ test('G2 깨끗한 자료와 비슷한 모양(제3조·[신고인]·S급)은 통
   eq(g.indexGateMessage([]), '');
 });
 
-/* ---------- 확인 대기열(참고 표시용, 저장 잠금 없음) ---------- */
-test('확인 대기 항목이 있어도 저장·다음 단계가 잠기지 않고 본문이 그대로 복사된다', () => {
+/* ---------- 확인 대기열(해시 연동 원클릭 확인 잠금) ---------- */
+test('확인 대기 항목이 있으면 확인 완료 전까지 저장·다음 단계가 잠기고, 원클릭 확인 뒤 풀리며 본문이 바뀌면 다시 잠긴다', () => {
   const m = report('피해액은 5억 원이다.', [{ gate: 'G4', kind: '금액', raw: '5억 원' }]);
   eq(g.reviewItems(m)[0].gate, 'G4');
+  yes(g.blockers(m, 'export').length === 1, '미확인 상태에서 export 차단');
+  yes(g.blockers(m, 'next').length === 1, '미확인 상태에서 next 차단');
+  eq(g.canAdvance(m, 'export'), false);
+  eq(g.canAdvance(m, 'next'), false);
+  eq(g.pipelineState(m).exportable, false);
+  yes(g.withDraftLabel(m, m.content).startsWith('[미확인 초안]'), '미확인 복사 표시');
+  yes(g.reviewFooter(m).includes('확인 대기 1건'), 'MD 푸터 미확인 표시');
+  m.approval = g.approvalRecord(m);
   eq(g.blockers(m, 'export'), []);
   eq(g.blockers(m, 'next'), []);
   eq(g.canAdvance(m, 'export'), true);
   eq(g.canAdvance(m, 'next'), true);
   eq(g.pipelineState(m).exportable, true);
   eq(g.withDraftLabel(m, m.content), m.content);
-  eq(g.reviewFooter(m), '');
+  yes(g.reviewFooter(m).includes('원문 확인 완료'), 'MD 푸터 확인 표시');
+  m.content = '피해액은 6억 원이다.';
+  eq(g.approvalValid(m), false);
+  eq(g.canAdvance(m, 'export'), false);
 });
 
 /* ---------- G3 형식 ---------- */

@@ -1,5 +1,6 @@
 # 사건기록 PDF 개인정보 가리기: 쪽 이미지·문자 인식(pdfredact scan) → 개인정보 후보 찾기(규칙 + 로컬 AI) →
 # 조사관이 목록 확인 → 검은 상자를 그린 새 PDF(pdfredact apply). 원본·중간 파일은 모두 SSD 안에만 둔다.
+import datetime
 import json
 import os
 import re
@@ -44,11 +45,13 @@ APT = (r'(?:아파트|빌라|맨션|오피스텔|하이츠|캐슬|자이|래미�
 ADDR_TAIL = (r'(?:\s*,?\s*(?:[\d-]+(?:번지)?|[가-힣A-Za-z0-9]*' + APT + r'[가-힣A-Za-z0-9]*|[가-힣A-Za-z0-9]+(?:동|호|층|단지|번지|마을)'
              r'|\d+\s*(?:동|호|층)|\([^)]{1,30}\)))*')
 RULES = [
-    ('주민등록번호', r'\d{6}\s*-\s*[1-4][\d*●○xX]{6}'),
-    ('전화번호', r'01[016789][-.\s]?\d{3,4}[-.\s]?\d{4}'),
+    ('주민등록번호', r'(?<!\d)\d{6}\s*-\s*[1-8][\d*●○xX]{6}(?!\d)'),
+    ('전화번호', r'(?<!\d)01[016789][-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)'),
     ('전화번호', r'(?<!\d)0[2-6]\d?[-.)\s]\d{3,4}[-.\s]\d{4}(?!\d)'),
     ('이메일', r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'),
     ('계좌번호', r'(?<![\d-])\d{2,6}-\d{2,6}-\d{2,8}(?:-\d{1,4})?(?![\d-])'),
+    ('계좌번호', r'계좌번호\s*[:：]?\s*(\d{10,16})(?!\d)'),
+    ('계좌번호', r'계좌\s*[:：]\s*(\d{10,16})(?!\d)'),
     ('생년월일', r'(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?\s*생'),
     ('생년월일', r'(?<=생년월일)\s*[:：]?\s*(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?'),
     # 도로명·지번 주소: (시·도) 구·군·시 + 동·로·길 + 번지, 뒤따르는 아파트명·동·호수까지
@@ -58,6 +61,23 @@ RULES = [
     ('주소', r'[가-힣A-Za-z0-9]*' + APT + r'[가-힣A-Za-z0-9]*(?:\s*\d+\s*동)?(?:\s*\d+\s*호)?'),
     ('주소', r'(?<!\d)\d{1,4}\s*동\s*\d{1,4}\s*호'),
 ]
+_RRN_PLAIN = re.compile(r'(?<!\d)(\d{2})(\d{2})(\d{2})([1-8]\d{6})(?!\d)')
+
+
+def _valid_yymmdd(yy, mm, dd):
+    m, d = int(mm), int(dd)
+    if not (1 <= m <= 12 and 1 <= d <= 31):
+        return False
+    y = int(yy)
+    for century in (1900, 2000):
+        try:
+            datetime.date(century + y, m, d)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 # 표의 칸 제목(띄어쓰기 무시) → 오른쪽 칸 값의 종류
 LABELS = {'성명': '이름', '이름': '이름', '생년월일': '생년월일', '주소': '주소', '거주지': '주소', '주거지': '주소', '현주소': '주소',
           '연락처': '전화번호', '전화번호': '전화번호', '휴대전화': '전화번호', '휴대폰': '전화번호', '주민등록번호': '주민등록번호',
@@ -295,7 +315,10 @@ def detect(ocr, progress=lambda done, total: None, missed=None, notes=None):
     for l in lines:
         for kind, pat in RULES:
             for m in re.finditer(pat, l):
-                add(m.group(0), kind)
+                add(m.group(1) if m.lastindex else m.group(0), kind)
+        for m in _RRN_PLAIN.finditer(l):
+            if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
+                add(m.group(0), '주민등록번호')
     for pg in ocr['pages']:
         for kind, val in _field_values(pg):
             if kind == '이름':
@@ -648,8 +671,15 @@ def page_image(jid, n):
 def name_leak(stem, items):
     """파일 이름에 그대로 남은, 가린 항목이나 번호. 없으면 빈 글자열(파일 이름은 본문과 따로 새어 나간다)."""
     hit = next((it for it in items if _key(it) in _key(stem)), '')
-    m = hit or next((m for k, pat in RULES if k in ('주민등록번호', '전화번호', '이메일') for m in [re.search(pat, stem)] if m), None)
-    return hit or (m.group(0) if m else '')
+    if hit:
+        return hit
+    m = next((m for k, pat in RULES if k in ('주민등록번호', '전화번호', '이메일') for m in [re.search(pat, stem)] if m), None)
+    if m:
+        return m.group(1) if m.lastindex else m.group(0)
+    for m in _RRN_PLAIN.finditer(stem):
+        if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
+            return m.group(0)
+    return ''
 
 
 def apply(jid, items, out_path, areas=None):

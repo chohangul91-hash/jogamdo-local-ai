@@ -85,36 +85,60 @@ function formatGate(text) {
 }
 const formatProblemLabel = p => (p === 'empty' ? '결과가 비어 있음' : p === 'short' ? '결과가 너무 짧음' : '');
 
-/* ---------- 확인 대기열(참고 표시용 — 저장·다음 단계 잠금 및 확인자 이름 입력 없음) ---------- */
+/* ---------- G4·G5·G6 확인 대기열(원클릭 확인·본문 해시 연동) ---------- */
 function reviewItems(m) {
   return (m?.check?.b || []).map(x => ({ gate: x.gate || 'G4', kind: x.kind, raw: x.raw, step: x.step || '', where: x.where || '' }));
 }
 const signerOk = () => true;
-const approvalValid = () => true;
+function approvalValid(m) {
+  if (!reviewItems(m).length) return true;
+  const a = m?.approval;
+  return Boolean(a && a.at && a.hash === contentHash(m.content));
+}
 
 const JUDGMENT_TASKS = ['report', 'precheck', 'reason'];
 const JUDGMENT_CHECKLIST = [];
 const needsJudgment = () => false;
 const judgmentValid = () => true;
 
-function blockers() { return []; }
-const canAdvance = () => true;
-function pipelineState() { return { stage: 'exportable', steps: [], exportable: true }; }
+function blockers(m, kind = 'export') {
+  const items = reviewItems(m);
+  if (!items.length || approvalValid(m)) return [];
+  const label = kind === 'next' ? '다음 단계로 넘기기 전' : '문서 저장 전';
+  return [{ gate: items[0].gate || 'G4', reason: `${label} 원문 확인 대기 항목 ${items.length}건을 확인해 주세요.` }];
+}
+const canAdvance = (m, kind = 'export') => blockers(m, kind).length === 0;
+function pipelineState(m) {
+  const bs = blockers(m, 'export');
+  return { stage: bs.length ? 'review' : 'exportable', steps: bs, exportable: bs.length === 0 };
+}
 
-function approvalRecord(m, by = '', at = new Date().toISOString()) {
-  return { by: String(by || '').trim().slice(0, 40), at, hash: contentHash(m.content),
+function approvalRecord(m, by = '확인자', at = new Date().toISOString()) {
+  const who = String(by || '').trim().slice(0, 40) || '확인자';
+  return { by: who, at, hash: contentHash(m.content),
     items: reviewItems(m).map(x => `${GATE_LABEL[x.gate] || x.gate} · ${x.kind}: ${x.raw}${x.step ? ` (${x.step})` : ''}`) };
 }
 function judgmentRecord(m, by = '', checked = [], at = new Date().toISOString()) {
   return { by: String(by || '').trim().slice(0, 40), at, hash: contentHash(m.content), items: checked || [] };
 }
 
-function draftLabel() { return ''; }
-const withDraftLabel = (m, text) => text;
-function reviewRecord(m) {
-  return { hash: contentHash(m.content), pending: reviewItems(m).length, approval: null, judgment: null };
+function draftLabel(m) {
+  return (reviewItems(m).length > 0 && !approvalValid(m)) ? '[미확인 초안] ' : '';
 }
-function reviewFooter() { return ''; }
+const withDraftLabel = (m, text) => {
+  const p = draftLabel(m);
+  return p && !String(text || '').startsWith(p) ? p + String(text || '') : String(text || '');
+};
+function reviewRecord(m) {
+  return { hash: contentHash(m.content), pending: reviewItems(m).length,
+    approval: approvalValid(m) ? (m?.approval || null) : null, judgment: null };
+}
+function reviewFooter(m) {
+  if (!reviewItems(m).length) return '';
+  if (!approvalValid(m)) return `\n\n[미확인 초안: 원문 확인 대기 ${reviewItems(m).length}건 미완료]`;
+  const a = m.approval;
+  return `\n\n[원문 확인 완료: ${a.by || '확인자'} · ${a.at} · 본문 해시 ${a.hash}]`;
+}
 
 if (typeof module !== 'undefined') module.exports = {
   signerOk, draftLabel, withDraftLabel, reviewRecord, reviewFooter, GATE_LABEL, contentHash, SOURCE_FENCE_RULE, SOURCE_FENCE_SYSTEM, fenceSources, defang,

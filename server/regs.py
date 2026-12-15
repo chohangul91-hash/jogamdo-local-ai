@@ -751,12 +751,12 @@ def lookup(query, limit=20):
     return out
 
 
-_DEAD = re.compile(r'^\s*(?:\(\s*삭제\s*\))?\s*삭제\s*(?:[<(〈\[]|\.|$)')
+_DEAD = re.compile(r'^\s*(?:[\[(（<〈]\s*)?삭제\s*(?:[\])）>〉]|[<(〈\[]|\d|\.|$)')
 _HEAD_NO = re.compile(r'^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?')
 
 
 def _dead(a):
-    """'제2조 삭제 <2025. 1. 1.>', '제3조(삭제) …'처럼 번호만 남은 조문"""
+    """'제2조 삭제 <2025. 1. 1.>', '제3조(삭제) …', '제5조 [삭제 2024. 3. 1.]'처럼 번호만 남은 조문"""
     return a['title'].strip() == '삭제' or bool(_DEAD.match(_HEAD_NO.sub('', a['text'].split('\n')[0])))
 
 

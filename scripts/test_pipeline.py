@@ -70,6 +70,30 @@ class RefineGate(unittest.TestCase):
         self.assertNotIn('제 2 쪽', r['text'])
         self.assertIn('본문 2쪽 내용입니다', r['text'])
 
+    def test_short_denial_lines_preserved(self):
+        for phrase in ('기억나지 않습니다.', '그런 적 없음', '사실이 아닙니다.', '부인합니다.', '인정합니다.'):
+            pages = ['본문 %d\n%s' % (i, phrase) for i in range(1, 5)]
+            r = app.refine_record_text('\x0c'.join(pages))
+            self.assertEqual(r['text'].count(phrase), 4, phrase)
+
+    def test_redact_rules_boundaries_and_formats(self):
+        import redact
+        # 1) 전화번호·주민번호 숫자 경계(더 긴 숫자 내부 오탐 방지) + 외국인/2000년대 성별번호 5~8
+        self.assertEqual(redact.name_leak('문서_901012345678', []), '')
+        self.assertEqual(redact.name_leak('문서_99010123456789', []), '')
+        self.assertEqual(redact.name_leak('문서_010-1234-5678', []), '010-1234-5678')
+        self.assertEqual(redact.name_leak('문서_990101-5123456', []), '990101-5123456')
+        # 2) 하이픈 없는 13자리 주민번호(유효 생년월일만 탐지, 무효 날짜 배제)
+        self.assertEqual(redact.name_leak('문서_9005151234567', []), '9005151234567')
+        self.assertEqual(redact.name_leak('문서_9013451234567', []), '')
+        # 3) 라벨 있는 하이픈 없는 계좌번호 탐지
+        matched = []
+        for kind, pat in redact.RULES:
+            if kind == '계좌번호':
+                for m in __import__('re').finditer(pat, '계좌번호: 110123456789 입금'):
+                    matched.append(m.group(1) if m.lastindex else m.group(0))
+        self.assertIn('110123456789', matched)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -58,6 +58,17 @@ VISION_MODEL = 'qwen3-vl:8b-instruct'
 IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.gif', '.heic', '.webp', '.bmp', '.tif', '.tiff')
 PORT = int(os.environ.get('LOCAL_AI_PORT', '11435'))
 ALLOWED_HOSTS = {'127.0.0.1:%d' % PORT, 'localhost:%d' % PORT}
+ALLOWED_ORIGINS = {'http://' + h for h in ALLOWED_HOSTS}
+SESSION_TOKEN = secrets.token_urlsafe(24)
+
+
+def _ensure_private_dir(path):
+    os.makedirs(path, exist_ok=True)
+    if not WIN:
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
 _CSP = (
     "default-src 'self' data: blob:; "
     "script-src 'self'; "  # 인라인 스크립트·onclick 속성 금지(화면 스크립트는 web/app.js). 앞으로 XSS 가 생겨도 바로 실행되지 않게
@@ -212,9 +223,15 @@ _RF_PAGE_NUM = re.compile(r'^(?:[-–—]\s*\d{1,4}\s*[-–—]|제?\s*\d{1,4}\s
                           r'|(?:페이지|쪽|page|p\.)\s*\d{1,4}(?:\s*/\s*\d{1,4})?)$', re.I)
 # 6/14 처럼 날짜와 구별되지 않는 꼴은 쪽 경계에서 분모가 3쪽 이상 같을 때만 쪽번호로 본다
 _RF_FRACTION = re.compile(r'^(\d{1,4})\s*/\s*(\d{1,4})$')
-# 머리말·꼬리말로 보지 않는 줄: 문답·짧은 답변, 숫자·금액·날짜뿐인 줄
-_RF_KEEP = re.compile(r'^(?:문|답|질문|답변)\b|^(?:예|네|아니(?:오|요)|아닙니다|그렇습니다|맞습니다|모릅니다|없습니다|있습니다)[.!]?$'
-                      r'|^[\d\s,.\-~:/()원만억천%년월일시분초]+$')
+# 머리말·꼬리말로 보지 않는 줄: 문답·짧은 답변·진술, 숫자·금액·날짜뿐인 줄
+_RF_KEEP = re.compile(
+    r'^(?:문|답|질문|답변)\b'
+    r'|^(?:예|네|아니(?:오|요)|아닙니다|그렇습니다|맞습니다|모릅니다|없습니다|있습니다'
+    r'|기억(?:이\s*)?나지\s*않습니다|기억\s*안\s*납니다|기억나지\s*않음|기억\s*없습니다|기억\s*없음'
+    r'|그런\s*적\s*(?:없습니다|없어요|없음)|사실(?:이|과)\s*(?:아닙니다|다릅니다|다름)'
+    r'|부인합니다|인정합니다|모르겠습니다|잘\s*모르겠습니다|해당\s*없음|없음)[.!]?$'
+    r'|^[\d\s,.\-~:/()원만억천%년월일시분초]+$'
+)
 _RF_EDGE = 2  # 쪽마다 위·아래 몇 줄을 머리말·꼬리말 자리로 볼지
 _RF_FF = '\ue000쪽나눔\ue000'  # 쪽 나눔 문자(\x0c)는 strip() 에 지워지므로 표지로 바꿔 둔다
 
@@ -808,7 +825,7 @@ def save_state(state):
                 raise StateConflict('저장하려는 기록의 대화 수가 %d개에서 %d개로 한꺼번에 줄어 저장을 막았어요(화면 오류 의심). '
                                     '새로 고침해 기록을 확인해 주세요.' % (cur_n, new_n), cur_rev, 'shrink')
             state['rev'] = cur_rev + 1
-            os.makedirs(os.path.dirname(STATE), exist_ok=True)
+            _ensure_private_dir(os.path.dirname(STATE))
             _cleanup_state_temps()
             if os.path.exists(STATE):
                 backups = _backup_paths()
@@ -909,6 +926,47 @@ def _write_out_log(rows):
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def check_review(review):
+    """저장 전 원문 확인 기록 검증. 확인 대기 항목이 있는데 해시가 일치하는 확인 기록이 없으면 저장을 막는다."""
+    if not isinstance(review, dict):
+        return
+    pending = int(review.get('pending') or 0)
+    if pending <= 0:
+        return
+    ap = review.get('approval')
+    if not isinstance(ap, dict) or not str(ap.get('at') or '').strip():
+        raise ValueError('확인하지 않은 원문 대조 항목이 %d건 있어 한글 파일로 저장할 수 없습니다. 화면에서 "원문 확인 완료"를 눌러 주세요.' % pending)
+    if review.get('hash') and ap.get('hash') != review.get('hash'):
+        raise ValueError('확인 이후 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
+
+
+def write_review(files, review):
+    """원문 확인 기록을 저장한 한글 파일 옆에 _확인기록.txt 로 남긴다."""
+    if not files or not isinstance(review, dict):
+        return None
+    ap = review.get('approval')
+    if not isinstance(ap, dict) or not str(ap.get('at') or '').strip():
+        return None
+    stem, _ = os.path.splitext(files[0])
+    rec_path = stem + '_확인기록.txt'
+    lines = [
+        '조감도 원문 확인 기록',
+        '확인 시각: %s' % str(ap.get('at') or ''),
+    ]
+    if ap.get('by'):
+        lines.append('확인자: %s' % str(ap.get('by')))
+    if review.get('hash'):
+        lines.append('본문 해시: %s' % str(review.get('hash')))
+    items = review.get('items') or []
+    lines.append('확인 대기 항목 수: %d' % len(items))
+    for idx, it in enumerate(items, 1):
+        if isinstance(it, dict):
+            lines.append('  %d. [%s] %s' % (idx, it.get('kind', ''), it.get('raw', '')))
+    with open(rec_path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+    return rec_path
 
 
 def note_outputs(files, owner):
@@ -1250,8 +1308,15 @@ class Handler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def _guard(self, api):
-        # 다른 사이트가 이 서버를 건드리지 못하게: Host 확인 + API는 전용 헤더 필수(교차 출처 요청 차단)
-        if self.headers.get('Host') not in ALLOWED_HOSTS or (api and self.headers.get('X-Local-AI') != '1'):
+        # 다른 사이트가 이 서버를 건드리지 못하게: Host·Origin 확인 + API는 프로세스별 세션 토큰 필수(교차 출처·로컬 타 프로세스 요청 차단)
+        if self.headers.get('Host') not in ALLOWED_HOSTS:
+            self.send_error(403)
+            return False
+        origin = self.headers.get('Origin')
+        if origin and origin not in ALLOWED_ORIGINS:
+            self.send_error(403)
+            return False
+        if api and self.headers.get('X-Local-AI') != SESSION_TOKEN:
             self.send_error(403)
             return False
         return True
@@ -1323,6 +1388,19 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(redact.status(parse_qs(url.query).get('id', [''])[0]))
         if url.path.startswith('/api/'):
             return self.send_error(404)
+        if url.path in ('/', '/index.html'):
+            p = os.path.join(WEB, 'index.html')
+            with open(p, 'r', encoding='utf-8') as f:
+                html = f.read()
+            meta = '<meta name="local-ai-token" content="%s">' % SESSION_TOKEN
+            html = html.replace('</head>', meta + '\n</head>', 1) if '</head>' in html else meta + html
+            body = html.encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return self.wfile.write(body)
         super().do_GET()
 
     def do_PUT(self):
@@ -1503,11 +1581,14 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({'error': str(e)})
             if url.path == '/api/export':
                 try:
+                    review = req.get('review')
+                    check_review(review)
                     files = export_docs(req)
+                    record = write_review(files, review)
                     empty = hwpx.missing_slots(req.get('kind'), req.get('slots') or {})
                     warnings = ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else []
-                    note_outputs(files, req.get('owner'))
-                    return self._json({'files': files, 'warnings': warnings})
+                    note_outputs(files + ([record] if record else []), req.get('owner'))
+                    return self._json({'files': files, 'warnings': warnings, 'record': record})
                 except (hwpx.FillError, KeyError, ValueError) as e:
                     return self._json({'error': '한글 파일을 만들지 못했습니다: %s' % e})
             if url.path == '/api/dismiss/export-covers':  # 표지 1~50건 개별 hwpx 일괄 저장
@@ -1856,6 +1937,8 @@ class _ReusableHTTPServer(ThreadingHTTPServer):
 
 if __name__ == '__main__':
     os.makedirs(os.path.join(BASE, 'logs'), exist_ok=True)
+    for _priv in (os.path.dirname(STATE), hwpx.OUTPUTS, redact.JOBS):
+        _ensure_private_dir(_priv)
     try:
         prune_corrupt_copies()  # 오래된 깨진 기록 사본을 시작할 때 지운다
     except Exception:
