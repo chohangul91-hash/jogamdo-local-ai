@@ -1949,9 +1949,12 @@ function wireDrop(el, fn) {
 /* ---------- 보내기 ---------- */
 // 모델에 한 번 요청하고, 답변을 bubble에 실시간으로 그린다. {content, tool_calls, meta} 반환
 // 같은 줄이 되풀이되면(소형 모델이 같은 문장을 끝없이 반복하는 경우) true: 최근 줄 12개 중 같은 줄이 3번 이상
+function normLoopLine(l) {
+  // 앞쪽 연번(| 12 |, 12., 12))·문장 끝 [자료명]·표 칸 구분은 빼고 비교한다(연번만 늘려 가는 표 반복도 잡히게)
+  return l.replace(/^\s*(?:\|\s*\d+\s*\||\d+[.)])\s*/, '').replace(/\[[^\]]*\]/g, '').replace(/[|\s]+/g, ' ').trim();
+}
 function looping(text) {
-  // 문장 끝 [자료명]·표 칸 구분은 빼고 비교한다(근거 표시가 같다고 반복으로 보지 않게)
-  const lines = text.split('\n').map(l => l.replace(/\[[^\]]*\]/g, '').replace(/[|\s]+/g, ' ').trim()).filter(l => l.length >= 15).slice(-12);
+  const lines = text.split('\n').map(normLoopLine).filter(l => l.length >= 15).slice(-12);
   const n = new Map();
   for (const l of lines) { n.set(l, (n.get(l) || 0) + 1); if (n.get(l) >= 3) return true; }
   return false;
@@ -1969,10 +1972,13 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
   let promptEval = 0, promptCached = 0;
   if (tools.length) body.tools = tools;
   if (opts.format) body.format = opts.format;
-  const r = await fetch(OLLAMA + '/api/chat', { method: 'POST', signal: controller.signal, body: JSON.stringify(body) });
-  if (!r.ok) throw new Error((await r.text()) || r.statusText);
-  const reader = r.body.getReader(), dec = new TextDecoder();
-  let buf = '', content = '', thinking = '', calls = [], meta = '', stalled = '';
+  // 요청별 AbortController: 조기 중단·멈춤 감지 시 서버(Ollama) 생성까지 즉시 끊어 다음 단계 대기열이 막히지 않게 한다
+  const reqAbort = new AbortController();
+  const onUserAbort = () => reqAbort.abort();
+  if (controller?.signal?.aborted) reqAbort.abort();
+  else controller?.signal?.addEventListener('abort', onUserAbort, { once: true });
+  const dec = new TextDecoder();
+  let reader = null, buf = '', content = '', thinking = '', calls = [], meta = '', stalled = '';
   const t0 = Date.now();
   let last = 0, firstTok = 0, tokCount = 0, lastRender = 0, endedEarly = false;  // 마지막 수신 / 첫 토큰 / 대략 생성 토큰 수 / 마지막 화면 갱신
   const RENDER_MS = 100;
@@ -1984,10 +1990,26 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
     // 이 단계가 다음 장까지 쓰기 시작하면 거기서 끊는다(쓸데없이 기다리지 않게)
     const cut = opts.later ? cutLater(content, opts.later) : -1;
     if (cut >= 0) { content = content.slice(0, cut).trimEnd(); return 'cut'; }
+    // 조사기록목록처럼 행 수가 정해진 표에서 모델이 행을 끝없이 늘려 쓰면 상한 직후 끊는다
+    if (opts.maxRecordRows) {
+      const lines = content.split('\n');
+      let rows = 0, cutIdx = -1;
+      for (let idx = 0; idx < lines.length; idx++) {
+        if (/^\s*\|\s*\d+\s*\|/.test(lines[idx])) {
+          rows++;
+          if (rows === opts.maxRecordRows + 1) cutIdx = idx;
+          if (rows > opts.maxRecordRows + 2) {
+            content = lines.slice(0, cutIdx).join('\n').trimEnd();
+            meta = (meta ? meta + ' · ' : '') + '표 행 수 상한 도달로 끊음';
+            return 'rows';
+          }
+        }
+      }
+    }
     // 같은 문장을 되풀이하면 반복 앞에서 끊는다(JSON 구조화 출력은 제외)
     if (!opts.format && looping(content.slice(-3000))) {
       const seen = new Set(), keep = [];
-      for (const l of content.split('\n')) { const k = l.replace(/\[[^\]]*\]/g, '').replace(/[|\s]+/g, ' ').trim(); if (k.length >= 15 && seen.has(k)) continue; seen.add(k); keep.push(l); }
+      for (const l of content.split('\n')) { const k = normLoopLine(l); if (k.length >= 15 && seen.has(k)) continue; seen.add(k); keep.push(l); }
       content = keep.join('\n').trimEnd();
       meta = (meta ? meta + ' · ' : '') + '같은 문장 반복을 감지해 끊음';
       return 'loop';
@@ -1995,15 +2017,18 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
     if (!content && looping(thinking.slice(-3000))) { stalled = '생각이 같은 내용을 되풀이해서 끊었어요'; return 'stall'; }
     return '';
   };
-  // 진행 표시와 멈춤 감지: 글자가 오기 전엔 "자료 읽는 중 N분", 생각 중엔 글자 수, 너무 오래 아무것도 안 오면 끊는다
+  // 진행 표시와 멈춤 감지: fetch 응답 헤더 대기 단계부터 감시해 서버가 무응답일 때도 STALL_FIRST 안에 끊는다
   const watch = setInterval(() => {
     const now = Date.now();
     if (!last && now - t0 > STALL_FIRST) stalled = `${Math.round(STALL_FIRST / 60e3)}분 동안 응답이 시작되지 않았어요`;
     else if (last && now - last > STALL_NEXT) stalled = `${Math.round(STALL_NEXT / 60e3)}분 동안 새 글자가 나오지 않았어요`;
-    if (stalled) { reader.cancel().catch(() => {}); return; }
+    if (stalled) { reqAbort.abort(); reader?.cancel().catch(() => {}); return; }
     if (!content && !thinking) bubble.innerHTML = typingHtml(`자료를 읽는 중 (${Math.floor((now - t0) / 60e3)}분째)`);
   }, 15e3);
   try {
+    const r = await fetch(OLLAMA + '/api/chat', { method: 'POST', signal: reqAbort.signal, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    reader = r.body.getReader();
     read: for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -2043,6 +2068,7 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
       const hit = checkGuards();
       if (hit) {
         endedEarly = true;
+        reqAbort.abort();
         reader.cancel().catch(() => {});
         if (hit !== 'stall') bubble.innerHTML = md(content);
         break read;
@@ -2054,7 +2080,12 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
       checkGuards();
       if (content) { bubble.innerHTML = md(content); scrollDown(); }
     }
-  } finally { clearInterval(watch); }
+  } catch (e) {
+    if (!stalled && !(endedEarly && e?.name === 'AbortError')) throw e;
+  } finally {
+    clearInterval(watch);
+    controller?.signal?.removeEventListener('abort', onUserAbort);
+  }
   if (stalled) throw localError(`${stalled}. 모델이 멈춘 것 같아 이 단계를 중단했어요. 끝난 단계는 저장돼 있으니 [이어서 작성]을 눌러 다시 시도해 주세요.`);
   return { content, tool_calls: calls, meta, promptEval, promptCached, promptEst };
 }
@@ -2570,28 +2601,37 @@ async function runTask(c, task, bubble, userText, ctx) {
         if (!out) throw localError('질문 설계 메모가 비어 있어요. 새 대화에서 다시 시도해 주세요.');
         text = pieces.filter(Boolean).join('\n\n');
       } else {
-        if (st.think) body.innerHTML = typingHtml(`${st.title}: 자료를 맞대어 보며 생각하는 중(2~3분)`);
-        // 보고서 단계는 0.3, 기록목록 빈칸 채우기는 뽑기라 0.1. 그 밖의 업무는 예전대로 모델 기본값(문답조서 설계 메모 등은 따로 맞춰 보지 않았다)
-        const temp = recordTable ? 0.1 : task.id === 'report' ? 0.3 : null;
-        const callStep = () => streamOnce([{ role: 'system', content: system }, { role: 'user', content: user }], [], body, { think: st.think, later: st.later, maxTokens: st.think ? 9000 : 6000, ...(temp !== null ? { options: { temperature: temp } } : {}) });
-        out = await callStep();
-        // G3 형식 게이트: 인사말·이모지는 코드가 지우고, 비었거나 너무 짧으면 한 번 다시 쓴 뒤에도 그러면 확인 대기열에 올린다
-        let fg = formatGate(out.content);
-        if (recordTable) fg.problem = null;  // 기록목록 빈칸 채우기는 뽑을 것이 적으면 짧은 게 정상이다
-        if (fg.problem) {
-          stepNotes.push(`✎ ${st.title}: ${formatProblemLabel(fg.problem)} — 한 번 다시 작성했어요.`);
+        if (recordTable && !/\[확인\s*필요\]/.test(recordTable)) {
+          // 빈칸([확인 필요])이 하나도 없으면 모델 호출 없이 코드가 만든 조사기록목록을 바로 확정한다
+          out = { content: recordTable, meta: '코드 자동 완성 (빈칸 없음)' };
+          text = recordTable;
+          body.innerHTML = md(text);
+        } else {
+          if (st.think) body.innerHTML = typingHtml(`${st.title}: 자료를 맞대어 보며 생각하는 중(2~3분)`);
+          // 보고서 단계는 0.3, 기록목록 빈칸 채우기는 뽑기라 0.1. 그 밖의 업무는 예전대로 모델 기본값(문답조서 설계 메모 등은 따로 맞춰 보지 않았다)
+          const temp = recordTable ? 0.1 : task.id === 'report' ? 0.3 : null;
+          const recordRowCount = recordTable ? recordTable.split('\n').filter(l => /^\s*\|\s*\d+\s*\|/.test(l)).length : 0;
+          const maxTokens = recordTable ? Math.min(1800, Math.max(600, recordRowCount * 120)) : (st.think ? 9000 : 6000);
+          const callStep = () => streamOnce([{ role: 'system', content: system }, { role: 'user', content: user }], [], body, { think: st.think, later: st.later, maxTokens, ...(recordRowCount ? { maxRecordRows: recordRowCount } : {}), ...(temp !== null ? { options: { temperature: temp } } : {}) });
           out = await callStep();
-          fg = formatGate(out.content);
-          if (recordTable) fg.problem = null;
-        }
-        if (fg.removed.length) stepNotes.push(`✎ ${st.title}: 인사말·이모지 ${fg.removed.length}곳을 지웠어요(내용은 그대로).`);
-        if (fg.problem) bIssues.push({ gate: 'G3', kind: '형식', raw: `${formatProblemLabel(fg.problem)}(다시 작성 1회 후)`, step: st.title });
-        const w = truncWarn(out, st.title); if (w) stepNotes.push(w);
-        text = fg.text;
-        if (recordTable) {
-          const rf = fillRecordList(recordTable, text);
-          text = rf.text;
-          const n = changeNote(st.title, rf.changes); if (n) stepNotes.push(n);
+          // G3 형식 게이트: 인사말·이모지는 코드가 지우고, 비었거나 너무 짧으면 한 번 다시 쓴 뒤에도 그러면 확인 대기열에 올린다
+          let fg = formatGate(out.content);
+          if (recordTable) fg.problem = null;  // 기록목록 빈칸 채우기는 뽑을 것이 적으면 짧은 게 정상이다
+          if (fg.problem) {
+            stepNotes.push(`✎ ${st.title}: ${formatProblemLabel(fg.problem)} — 한 번 다시 작성했어요.`);
+            out = await callStep();
+            fg = formatGate(out.content);
+            if (recordTable) fg.problem = null;
+          }
+          if (fg.removed.length) stepNotes.push(`✎ ${st.title}: 인사말·이모지 ${fg.removed.length}곳을 지웠어요(내용은 그대로).`);
+          if (fg.problem) bIssues.push({ gate: 'G3', kind: '형식', raw: `${formatProblemLabel(fg.problem)}(다시 작성 1회 후)`, step: st.title });
+          const w = truncWarn(out, st.title); if (w) stepNotes.push(w);
+          text = fg.text;
+          if (recordTable) {
+            const rf = fillRecordList(recordTable, text);
+            text = rf.text;
+            const n = changeNote(st.title, rf.changes); if (n) stepNotes.push(n);
+          }
         }
         if (steps.length > 1 && !st.qa && task.post === 'qa') {
           text = text.replace(/^\s*```[^\n]*$/gm, '').trim();  // 설계 메모가 코드블록에 싸여 오는 경우
@@ -2775,7 +2815,7 @@ async function runTask(c, task, bubble, userText, ctx) {
   // 서식 고정 문구·조치사항 표준 문구·결론 고정 문구는 코드에 있는 글이라 fixedText 로 따로 넘긴다(그 안의 법령명·조항이 지어낸 값으로 잡히지 않게)
   const fixedText = (fx ? [fx.head, fx.tail, ANON_QA] : []).concat(measurePhrases(task), task.id === 'report' ? conclusionFixedTexts() : []);
   // 인용 조문은 규정 보관함에서 찾아 온 본문으로 항·호까지 대조한다. 이름이 없거나 등록되지 않은 규정은 서버가 판단하지 않고, 자료에 있는지만 본다
-  const cites = (await api('/api/regs/verify', { method: 'POST', body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
+  const cites = (await api('/api/regs/verify', { method: 'POST', signal: AbortSignal.timeout(30000), body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
   const regText = a => ({ name: a.reg, law: a.reg, text: `「${a.reg}」${a.date ? ` (${a.date} 시행)` : ''} ${a.text}` });
   const check = verifyFacts(content, sources.concat(c.messages.filter(m => m.role === 'user').map(m => m.content), regsUsed.map(regText)), fixedText,
     { articles: cites.flatMap(ct => ct.articles || []), names: REG_NAMES });
@@ -2786,7 +2826,7 @@ async function runTask(c, task, bubble, userText, ctx) {
     if (same) same.kind = ct.why; else if (!check.missing.some(f => f.raw === ct.raw)) check.missing.push({ kind: ct.why, raw: ct.raw });
   });
   if (SKILLS?.available && /제\s*\d+\s*조/.test(content)) {
-    const vr = await api('/api/skills/verify-regs', { method: 'POST', body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
+    const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: AbortSignal.timeout(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
     if (vr && !vr.error && (vr.problems || []).length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + vr.problems.map(x => '· ' + x).join('\n'));
     else if (vr?.error) console.warn('skills verify-regs', vr.error);
   }
