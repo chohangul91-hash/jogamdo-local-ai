@@ -994,16 +994,20 @@ function mentionOnly(quote, after, pool) {
 // '신고인에게'처럼 상대방을 가리키는 호칭은 말한 사람이 아니므로 건너뛴다.
 // "…"라고 말하였다고 진술하였다 / 말한 것으로 신고되었다: 따온 말을 한 사람과 그 말을 전한 사람이 다르다
 const RETOLD = /^["”'’]?[^.!?。,"“\n]{0,20}?(?:말|발언|욕설|폭언|소리|고함|지시|요구|이야기|얘기|언급|표현|협박|하였|했|들었)[^.!?。,"“\n]{0,15}?(?:다고|다는|것으로)\s*[^.!?。,"“\n]{0,12}?(진술|주장|신고|기재|제보|확인|답|적)/;
-function quoteSpeaker(before, after = '') {
-  const norm = w => (w === '목격자' || w === '관계인') ? '참고인' : w;
-  const who = [...before.slice(-100).replace(/^[^]*[.!?。]\s/, '').matchAll(/(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(은|는|이|가)(?![가-힣])/g)];
+function quoteSpeaker(before, after = '', opts = {}) {
+  const recip = /^(?:신고인|피신고인)$/.test(opts?.recipientRole || '') ? opts.recipientRole : '';
+  const norm = w => (w === '목격자' || w === '관계인') ? '참고인' : (w === '귀하' && recip) ? recip : w;
+  const whoPat = recip
+    ? /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인|귀하)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(은|는|이|가)(?![가-힣])/g
+    : /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(은|는|이|가)(?![가-힣])/g;
+  const who = [...before.slice(-100).replace(/^[^]*[.!?。]\s/, '').matchAll(whoPat)];
   const last = norm(who.at(-1)?.[1] || '');
   const told = after.match(RETOLD);
   if (!told) return last;
   const teller = who.filter(m => /[은는]/.test(m[2])).map(m => norm(m[1])).find(w => w !== last);  // "신고인은 피신고인이 …"의 신고인
   return teller || (/신고|제보/.test(told[1]) ? '신고인' : '');  // 누가 전했는지 글에 없으면 판단하지 않는다
 }
-// opts: { allowNames: [규정 이름…], laws: false(법령 이름 허용 끄기) }. 허용한 이름은 근거로 세되 첨부가 아니므로 따온 말 대조에는 쓰지 않는다.
+// opts: { allowNames: [규정 이름…], laws: false(법령 이름 허용 끄기), recipientRole: '신고인'|'피신고인' }. 허용한 이름은 근거로 세되 첨부가 아니므로 따온 말 대조에는 쓰지 않는다.
 function citeCheck(text, sources, opts = {}) {
   const out = { cited: 0, bare: 0, unknown: [], quotes: [] };
   const PARTY = /^(?:피?신고인|참고인)$/;
@@ -1028,7 +1032,7 @@ function citeCheck(text, sources, opts = {}) {
         const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
         if (!files.some(f => findQuote(q, [f]).some(h => !h.ask))) { if (!mentionOnly(q, after, files)) out.quotes.push(q); continue; }
         // 따온 말은 있으나 말한 사람이 뒤바뀐 경우(신고인·피신고인·참고인 역할 불일치)
-        const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after);
+        const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, opts);
         const hits = files.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) }))).filter(h => !h.ask);
         if (PARTY.test(speaker) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
           out.quotes.push(q);
@@ -1041,7 +1045,7 @@ function citeCheck(text, sources, opts = {}) {
         // [파일명] 표기 없이 인용한 경우에도 원문 화자와 본문 화자의 역할 불일치를 검출한다
         for (const q of lineQuotes) {
           const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
-          const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after);
+          const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, opts);
           if (!PARTY.test(speaker)) continue;
           const hits = sources.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) }))).filter(h => !h.ask);
           if (hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
@@ -1349,9 +1353,11 @@ const sentencesOf = text => String(text || '').normalize('NFC').split('\n')
 const PARTY = '피신고인|신고인|참고인|피해자|관계인|목격자|기관';
 const respondentNames = sources => [...new Set(sources.filter(s => sourceRole(s, sources) === '피신고인').flatMap(s => [...s.text.matchAll(/(?:진술인|피신고인|성\s*명)\s*[:：]?\s*([가-힣]{2,4})(?=[\s(,]|$)/gm)].map(m => m[1])))];
 // 문장마다 누구의 말로 적혔는지 함께 준다. 문장에 주어가 없으면 "나. 피신고인 (정다온)" 같은 바로 위 소제목의 사람으로 본다
-function attributed(text, sources) {
+function attributed(text, sources, opts = {}) {
   const names = respondentNames(sources);
-  const who = new RegExp(`(${PARTY}${names.length ? '|' + names.join('|') : ''})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(은|는|도|이|가)(?=\\s)`, 'g');
+  const recip = /^(?:신고인|피신고인)$/.test(opts?.recipientRole || '') ? opts.recipientRole : '';
+  const whoList = [PARTY, ...(recip ? ['귀하'] : []), ...names];
+  const who = new RegExp(`(${whoList.join('|')})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(은|는|도|이|가)(?=\\s)`, 'g');
   const head = new RegExp(`^(?:[가-하]|\\d{1,2}|[①-⑮])\\s*[.)]?\\s*(${PARTY})\\s*(?:\\(|[가-힣]{2,4}\\)?\\s*$|$)`);
   let under = '';
   return sentencesOf(text).map(raw => {
@@ -1360,7 +1366,7 @@ function attributed(text, sources) {
     const line = raw.replace(/\[[^\[\]\n]*\]/g, '').replace(/["“]([^"”\n]*)["”]/g, '$1').trim();
     const speaker = at => {
       const subj = [...line.slice(0, at).matchAll(who)], main = subj.filter(x => /[은는도]/.test(x[2])).at(-1) || (above ? null : subj.at(-1));  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
-      return main ? { who: names.includes(main[1]) ? '피신고인' : main[1], from: main.index + main[0].length, sure: /[은는도]/.test(main[2]) } : { who: above, from: 0, sure: true };  // sure: '이/가'는 말 속의 주어일 수 있다
+      return main ? { who: names.includes(main[1]) ? '피신고인' : (main[1] === '귀하' && recip) ? recip : main[1], from: main.index + main[0].length, sure: /[은는도]/.test(main[2]) } : { who: above, from: 0, sure: true };  // sure: '이/가'는 말 속의 주어일 수 있다
     };
     return { raw, line, speaker };
   });
@@ -1368,7 +1374,7 @@ function attributed(text, sources) {
 
 // 결과물이 "피신고인은 …을 인정하였다"(또는 "맞다고 진술하였다")라고 썼는데 피신고인 답에서 그런 말을 찾지 못한 문장을 고른다.
 // 부인한 사람을 인정한 사람으로 적는 것이 가장 무거운 오류라, 하나라도 있으면 사람이 원문을 확인할 때까지 저장을 막는다(부르는 쪽).
-function unsupportedAdmissions(text, sources) {
+function unsupportedAdmissions(text, sources, opts = {}) {
   const answers = respondentAnswers(sources);
   if (!answers.length) return [];
   const pick = f => answers.flatMap(b => f(b).map(c => withAsk(c, b.question)));
@@ -1376,7 +1382,7 @@ function unsupportedAdmissions(text, sources) {
   const denied = pick(b => answerClauses(b.text).filter(deniesAct));
   const stated = pick(b => answerClauses(b.text).filter(c => !deniesAct(c) && !aboutOther(c)));  // 다툼 없는 설명("업무 지시 발언은 했습니다")
   const out = [];
-  for (const { line, speaker } of attributed(text, sources)) {
+  for (const { line, speaker } of attributed(text, sources, opts)) {
     for (const m of line.matchAll(/(?<![불미])(?:인정|시인|자인|자백|수긍)(?:하였|했|하고|하며|하면서|하나|하지만|한다|한\s*(?:바|점|사실)|하는\s*(?:취지|진술|답)|함)|(?:맞다|사실이라)고\s*(?:진술|답|인정)|잘못을\s*(?:빌|시인|인정)/g)) {
       const s = speaker(m.index);
       if (s.who !== '피신고인') continue;
@@ -1441,7 +1447,7 @@ function saysOpposite(claim, citedTexts) {
 
 // 근거를 파일 이름으로 단 문장("보복 의도가 있었다고 진술하였다. [피신고인_문답조서.txt]")도 같은 것을 본다. 실제 모델은 대부분 이렇게 쓴다.
 // 파일 하나에는 여러 이야기가 있으므로, 그 사람의 답 가운데 낱말이 가장 많이 겹치는 마디들이 모두 반대일 때만 잡는다
-function oppositeClaims(text, sources) {
+function oppositeClaims(text, sources, opts = {}) {
   const said = new Map(), out = [];
   const clausesOf = s => {
     if (!said.has(s)) {
@@ -1450,7 +1456,7 @@ function oppositeClaims(text, sources) {
     }
     return said.get(s);
   };
-  for (const { raw, line, speaker } of attributed(text, sources)) {
+  for (const { raw, line, speaker } of attributed(text, sources, opts)) {
     const files = [...raw.matchAll(/\[([^\[\]\n]{2,160})\]/g)].flatMap(m => m[1].split(/\s*[,，;]\s*/)).map(p => citeMatch(p, sources)).filter(Boolean);
     if (!files.length) continue;
     const told = line.match(TOLD_CLAUSE), who = told && speaker(told.index);

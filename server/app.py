@@ -629,7 +629,8 @@ def export_docs(req):
         slots = req.get('slots') or {}
         out_p = path(label)
         if templates_mgr.has_custom(kind):
-            body_text = req.get('text') or '\n\n'.join(v for k, v in slots.items() if k != 'records' and v)
+            # export_body_text 와 동일하게 해시 검증된 slots 만 사용해 미검증 req['text'] 우회를 차단한다
+            body_text = '\n\n'.join(str(slots[k]) for k in sorted(slots.keys()) if k != 'records' and slots[k] is not None and str(slots[k]))
             files = [templates_mgr.fill_custom(kind, body_text, meta, out_p)]
         else:
             files = [hwpx.fill_report(kind, slots, meta, out_p, req.get('sources'))]  # 첨부 자료 이름: [자료명] → 각주

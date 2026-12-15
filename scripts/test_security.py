@@ -587,6 +587,60 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         leaks = redact.name_leak('OCR 잔존 900101  1234567 확인', [])
         self.assertIn('900101  1234567', leaks)
 
+    def test_r02_custom_template_ignores_unverified_text_field(self):
+        import app
+        import hwpx
+        import tempfile
+        import templates_mgr
+        import zipfile
+        rpt = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'templates', 'report.hwpx')
+        with open(rpt, 'rb') as f:
+            raw = f.read()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_custom, orig_out = templates_mgr.CUSTOM_DIR, hwpx.OUTPUTS
+            templates_mgr.CUSTOM_DIR = os.path.join(tmpdir, 'custom_templates')
+            hwpx.OUTPUTS = os.path.join(tmpdir, 'outputs')
+            try:
+                templates_mgr.register_template('report', 'report.hwpx', raw)
+                slots_ok = {'basic': '원문 확인된 정상 내용', 'facts': '사실관계 정상'}
+                req = {
+                    'kind': 'report',
+                    'slots': slots_ok,
+                    'text': '변조된 허위 자백: 피신고인이 99억 원을 횡령하였다고 자백하였다.',
+                    'meta': {'caseNo': '2026-R02-SEC'},
+                }
+                h_ok = app._fnv1a_js(app.export_body_text({'kind': 'report', 'slots': slots_ok}))
+                app.check_review({'hash': h_ok, 'exportHash': h_ok, 'pending': 0, 'items': []}, req)
+                files = app.export_docs(req)
+                with zipfile.ZipFile(files[0]) as zf:
+                    sec_xml = zf.read('Contents/section0.xml').decode('utf-8')
+                self.assertNotIn('99억 원을 횡령하였다고 자백', sec_xml)
+                self.assertIn('원문 확인된 정상 내용', sec_xml)
+            finally:
+                templates_mgr.CUSTOM_DIR, hwpx.OUTPUTS = orig_custom, orig_out
+
+    def test_r04_redact_unicode_dash_and_bank_variants(self):
+        import redact
+        sample = (
+            '주민번호 900101\u20132345678, 910202\u20142345678, 920303\u22122345678. '
+            '연락처 010\u20131234\u20135678. '
+            '국민은행(홍길동) 12345678901234, 신한은행 서초지점 110123456789, 국민은행 110 987 654321.'
+        )
+        orig_ai = redact._llm
+        redact._llm = lambda *a, **kw: None
+        try:
+            found = redact.detect({'pages': [{'lines': [{'text': sample}]}]})
+        finally:
+            redact._llm = orig_ai
+        rrns = {k for k, v in found.items() if v == '주민등록번호'}
+        for expected in ('900101\u20132345678', '910202\u20142345678', '920303\u22122345678'):
+            self.assertIn(expected, rrns, rrns)
+        phones = {k for k, v in found.items() if v == '전화번호'}
+        self.assertIn('010\u20131234\u20135678', phones, phones)
+        accts = {k for k, v in found.items() if v == '계좌번호'}
+        for expected in ('12345678901234', '110123456789', '110 987 654321'):
+            self.assertIn(expected, accts, accts)
+
 
 if __name__ == '__main__':
     r = unittest.main(argv=[sys.argv[0], '-q'], exit=False, verbosity=1).result

@@ -184,5 +184,24 @@ test('R02 [파일명] 표기 없는 인용(큰따옴표·작은따옴표·짧은
   assert.ok(!r5.roleMismatch?.length, JSON.stringify(r5));
 });
 
+test('R01(fa631d2) 결정 이유서(귀하 호칭)·precheck verifyClaims 정책 및 화자/인정 검증', () => {
+  const sources = [
+    { name: '1_신고서.txt', role: '신고인', text: '신고인 김민수입니다. 박철수가 폭언을 하였습니다.' },
+    { name: '2_피신고인_문답조서.txt', role: '피신고인', text: '문: 폭언을 한 사실이 있습니까?\n답: 그런 말은 전혀 한 적이 없습니다. "일정이 촉박하니 빨리 정리해 달라"고만 말했습니다.' },
+  ];
+  const badRes = '귀하는 2025년 3월 10일 폭언 사실을 인정하였다.';
+  assert.equal(ctx.unsupportedAdmissions(badRes, sources, { recipientRole: '피신고인' }).length, 1);
+  const badRep = '귀하는 "일정이 촉박하니 빨리 정리해 달라"고 진술하였다.';
+  const ccRep = ctx.citeCheck(badRep, sources, { recipientRole: '신고인' });
+  assert.equal(ccRep.roleMismatch?.length, 1);
+  assert.equal(ccRep.roleMismatch[0].speaker, '신고인');
+  assert.equal(ccRep.roleMismatch[0].actual, '피신고인');
+  const tasksJs = fs.readFileSync(path.join(ROOT, 'web', 'tasks.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'web', 'app.js'), 'utf8');
+  assert.match(tasksJs, /title:\s*'신고인용 이유문'[^\n]*verifyClaims:\s*true[^\n]*recipientRole:\s*'신고인'/);
+  assert.match(tasksJs, /title:\s*'피신고인용 이유문'[^\n]*verifyClaims:\s*true[^\n]*recipientRole:\s*'피신고인'/);
+  assert.match(appJs, /const verifyClaims\s*=/);
+});
+
 console.log(`RESULT ok=${ok}/${ok + fail}`);
 process.exit(fail ? 1 : 0);

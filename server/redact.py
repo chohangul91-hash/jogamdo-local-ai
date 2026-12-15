@@ -46,15 +46,20 @@ ADDR_TAIL = (r'(?:\s*,?\s*(?:[\d-]+(?:번지)?|[가-힣A-Za-z0-9]*' + APT + r'[�
              r'|\d+\s*(?:동|호|층)|\([^)]{1,30}\)))*')
 _BANK = (r'(?:[가-힣A-Za-z]{1,12}(?:은행|뱅크|저축은행|증권|캐피탈)'
          r'|(?:NH|KB|IBK|SC|MG|SH|BNK|DGB|JB|KDB)?\s*(?:농협|수협|신협|새마을금고|우체국|산림조합))')
+_DASH = r'[-\u2010-\u2015\u2212]'
+_PHONE_SEP = r'[-\u2010-\u2015\u2212.\s]'
+_PHONE_SEP_OPEN = r'[-\u2010-\u2015\u2212.)\s]'
+_BANK_PREFIX = _BANK + r'(?:\s*\([^)\n]{1,15}\))?(?:\s+[가-힣A-Za-z0-9]{1,12}(?:지점|출장소|센터|영업부))?'
+_ACCT_NUM = r'(\d{10,16}|(?:\d{2,6}\s+){2,3}\d{2,6})'
 RULES = [
-    ('주민등록번호', r'(?<!\d)\d{6}\s*-\s*[1-8][\d*●○xX]{6}(?!\d)'),
-    ('전화번호', r'(?<!\d)01[016789][-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)'),
-    ('전화번호', r'(?<!\d)0[2-6]\d?[-.)\s]\d{3,4}[-.\s]\d{4}(?!\d)'),
+    ('주민등록번호', r'(?<!\d)\d{6}\s*' + _DASH + r'\s*[1-8][\d*●○xX]{6}(?!\d)'),
+    ('전화번호', r'(?<!\d)01[016789]' + _PHONE_SEP + r'?\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
+    ('전화번호', r'(?<!\d)0[2-6]\d?' + _PHONE_SEP_OPEN + r'\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('이메일', r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'),
-    ('계좌번호', r'(?<![\d-])\d{2,6}-\d{2,6}-\d{2,8}(?:-\d{1,4})?(?![\d-])'),
-    ('계좌번호', r'계좌번호\s*[:：]?\s*(?:' + _BANK + r'\s*)?(\d{10,16})(?!\d)'),
-    ('계좌번호', r'계좌\s*[:：]\s*(?:' + _BANK + r'\s*)?(\d{10,16})(?!\d)'),
-    ('계좌번호', _BANK + r'\s*(?:계좌(?:번호)?\s*[:：]?\s*)?(\d{10,16})(?!\d)'),
+    ('계좌번호', r'(?<![\d\-\u2010-\u2015\u2212])\d{2,6}' + _DASH + r'\d{2,6}' + _DASH + r'\d{2,8}(?:' + _DASH + r'\d{1,4})?(?![\d\-\u2010-\u2015\u2212])'),
+    ('계좌번호', r'계좌번호\s*[:：]?\s*(?:' + _BANK_PREFIX + r'\s*)?' + _ACCT_NUM + r'(?!\d)'),
+    ('계좌번호', r'계좌\s*[:：]\s*(?:' + _BANK_PREFIX + r'\s*)?' + _ACCT_NUM + r'(?!\d)'),
+    ('계좌번호', _BANK_PREFIX + r'\s*(?:계좌(?:번호)?\s*[:：]?\s*)?' + _ACCT_NUM + r'(?!\d)'),
     ('생년월일', r'(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?\s*생'),
     ('생년월일', r'(?<=생년월일)\s*[:：]?\s*(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?'),
     # 도로명·지번 주소: (시·도) 구·군·시 + 동·로·길 + 번지, 뒤따르는 아파트명·동·호수까지
@@ -319,7 +324,11 @@ def detect(ocr, progress=lambda done, total: None, missed=None, notes=None):
     for l in lines:
         for kind, pat in RULES:
             for m in re.finditer(pat, l):
-                add(m.group(1) if m.lastindex else m.group(0), kind)
+                val = m.group(1) if m.lastindex else m.group(0)
+                if kind == '계좌번호' and ' ' in val and not re.search(_DASH, val):
+                    if not (10 <= len(re.sub(r'\D', '', val)) <= 16):
+                        continue
+                add(val, kind)
         for m in _RRN_PLAIN.finditer(l):
             if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
                 add(m.group(0), '주민등록번호')
