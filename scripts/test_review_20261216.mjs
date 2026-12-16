@@ -140,6 +140,71 @@ test('R04(과잉 점검 방지): 판단유보·부정·가정·의문 문장과 
   }
 });
 
+test('R01(e50fe10): 양보절+주절 인정·존대형·이중부정·보고동사·측에서 표현 탐지', () => {
+  const cases = [
+    '비록 당시 경황이 없었더라도 피신고인은 폭언 사실을 인정하였다.',
+    '설령 오해가 있었을지라도 피신고인은 폭언 사실을 시인하였다.',
+    '피신고인은 억울하다고 하였으나 폭언을 한 사실은 인정합니다.',
+    '피신고인은 욕설을 한 사실임을 인정합니다.',
+    '피신고인은 폭언 사실을 다투지 않았다.',
+    '피신고인은 폭언 사실에 대해 이의를 제기하지 않았다.',
+    '피신고인은 폭언을 한 사실이 있다고 답변하였다.',
+    '피신고인 측에서는 폭언 사실을 수용한다.',
+  ];
+  for (const t of cases) {
+    const ua = ctx.unsupportedAdmissions(t, SOURCES, {});
+    const oc = ctx.oppositeClaims(t, SOURCES, {});
+    assert.ok(ua.length > 0 || oc.length > 0, `미탐: ${t}`);
+  }
+});
+
+test('R02(e50fe10): 부사 포함 부정·인용 부정·판단유보·의문문 오차단 방지', () => {
+  const okCases = [
+    '피신고인이 폭언을 인정한 사실이 전혀 없다.',
+    '피신고인이 폭언을 인정했다고는 보기 어렵다.',
+    '피신고인이 폭언 사실을 인정하였다고 볼 여지가 없다.',
+    '피신고인이 폭언 사실을 인정하였을지 의문이다.',
+    '피신고인이 폭언 사실을 인정하였다고 단정할 수 없다.',
+    '피신고인이 폭언 사실을 인정한 바 없으나 추가 확인이 필요하다.',
+  ];
+  for (const t of okCases) {
+    const ua = ctx.unsupportedAdmissions(t, SOURCES, {});
+    const oc = ctx.oppositeClaims(t, SOURCES, {});
+    assert.equal(ua.length, 0, `ua 오차단: ${t} -> ${JSON.stringify(ua)}`);
+    assert.equal(oc.length, 0, `oc 오차단: ${t} -> ${JSON.stringify(oc)}`);
+  }
+});
+
+test('R03(e50fe10): 서술형 역할+이름·괄호 역할 충돌 방지·측 화자 뒤바뀜 탐지', () => {
+  const NARRATIVE_SOURCES = [
+    {
+      name: '01_신고서.txt',
+      role: '신고인',
+      text: '신고인 가명갑 주임은 2026. 4. 1. 피신고인(가명을 과장)으로부터 "이따위로 일하면 당장 관둬라"는 폭언을 들었다고 신고하였다.',
+    },
+    {
+      name: '02_피신고인_문답조서.txt',
+      role: '피신고인',
+      text: '피신고인 가명을의 문답조서에서 가명을 과장은 "업무 지시 발언은 했습니다"라고 진술하였다.',
+    },
+  ];
+  const map = ctx.partyRoleNames(NARRATIVE_SOURCES);
+  assert.equal(map.get('가명갑'), '신고인', JSON.stringify([...map]));
+  assert.equal(map.get('가명을'), '피신고인', JSON.stringify([...map]));
+  for (const nonName of ['주임', '과장', '진술', '폭언', '문답조서']) {
+    assert.equal(map.has(nonName), false, `비인명 오추출: ${nonName}`);
+  }
+
+  const c1 = ctx.citeCheck('가명을은 "이따위로 일하면 당장 관둬라"라고 진술하였다 [01_신고서.txt].', NARRATIVE_SOURCES, {});
+  assert.ok((c1.roleMismatch || []).some(x => x.speaker === '피신고인' && x.actual === '신고인'), JSON.stringify(c1));
+
+  const c2 = ctx.citeCheck('가명갑 주임은 "업무 지시 발언은 했습니다"라고 진술하였다 [02_피신고인_문답조서.txt].', NARRATIVE_SOURCES, {});
+  assert.ok((c2.roleMismatch || []).some(x => x.speaker === '신고인' && x.actual === '피신고인'), JSON.stringify(c2));
+
+  const c3 = ctx.citeCheck('피신고인 측에서 "이따위로 일하면 당장 관둬라"라고 진술하였다 [01_신고서.txt].', NARRATIVE_SOURCES, {});
+  assert.ok((c3.roleMismatch || []).some(x => x.speaker === '피신고인' && x.actual === '신고인'), JSON.stringify(c3));
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

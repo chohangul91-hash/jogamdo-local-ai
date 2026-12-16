@@ -361,6 +361,8 @@ const TASKS = [
   {
     id: 'qa_reporter',
     export: 'qa_reporter',
+    verifyClaims: true,
+    requireCites: false,
     label: '② 신고인 문답조서',
     needs: ['신고서', '신고서 분석 결과(있으면)'],
     tips: [
@@ -431,6 +433,8 @@ const TASKS = [
   {
     id: 'qa_respondent',
     export: 'qa_respondent',
+    verifyClaims: true,
+    requireCites: false,
     label: '③ 피신고인 문답조서',
     needs: ['신고서', '신고인 문답조서 완료본', '추가 제출자료(있으면)'],
     tips: [
@@ -580,7 +584,7 @@ const TASKS = [
 - 사건 자료 문장 앞의 [S001] 같은 문장 ID도 쓸 수 있다: 따온 말 자리에 "[S001]"을 쓰거나 문장 끝에 [S001]을 붙이면 프로그램이 원문 글자와 파일 이름으로 자동 변환한다. [S001·질문]은 조사관 질문이므로 피신고인의 답으로 인용하지 않는다.
 - 예시에 나온 자료 이름을 쓰지 않는다. 그 문장 내용이 실제로 적혀 있는 자료만 붙인다. 근거 자료가 없는 문장에는 자료 이름을 지어 붙이지 않는다. 프로그램이 자료 이름을 실제 첨부 파일과 대조한다.`,
     steps: [
-      { later: later('purpose', 'content', 'basic', 'statements', 'table', 'facts', 'result', 'conclusion', 'measures', 'review', 'records'), title: 'Ⅰ. 사건 개요 / Ⅱ. 조사 주요 경과', slots: [['overview', '사건 개요'], ['progress', '조사 주요 경과']], prompt: `지금은 "Ⅰ. 사건 개요"와 "Ⅱ. 조사 주요 경과"만 쓴다. 아래 형식을 그대로 지킨다.
+      { later: later('purpose', 'content', 'basic', 'statements', 'table', 'facts', 'result', 'conclusion', 'measures', 'review', 'records'), title: 'Ⅰ. 사건 개요 / Ⅱ. 조사 주요 경과', slots: [['overview', '사건 개요'], ['progress', '조사 주요 경과']], verifyClaims: true, requireCites: false, prompt: `지금은 "Ⅰ. 사건 개요"와 "Ⅱ. 조사 주요 경과"만 쓴다. 아래 형식을 그대로 지킨다.
 === 사건 개요 ===
 사건번호: (자료에 있으면, 없으면 [확인 필요])
 신고일: (YYYY. M. D.)
@@ -723,7 +727,7 @@ const TASKS = [
 - 판단은 자료에 근거해 쓰고, 근거가 부족하면 [확인 필요]라고 쓴다.
 - 마크다운 표·굵은 글씨·제목 기호(#)를 쓰지 않는다.`,
     steps: [
-      { later: later('purpose', 'result', 'judgment', 'review'), title: 'Ⅰ. 사건 개요 / Ⅱ. 조사 진행 경과', slots: [['overview', '사건 개요'], ['progress', '조사 진행 경과']], prompt: `지금은 "Ⅰ. 사건 개요"와 "Ⅱ. 조사 진행 경과"만 쓴다. 아래 형식을 그대로 지킨다.
+      { later: later('purpose', 'result', 'judgment', 'review'), title: 'Ⅰ. 사건 개요 / Ⅱ. 조사 진행 경과', slots: [['overview', '사건 개요'], ['progress', '조사 진행 경과']], verifyClaims: true, requireCites: false, prompt: `지금은 "Ⅰ. 사건 개요"와 "Ⅱ. 조사 진행 경과"만 쓴다. 아래 형식을 그대로 지킨다.
 === 사건 개요 ===
 사건번호: (자료에 있으면, 없으면 [확인 필요])
 신고일: (YYYY. M. D.)

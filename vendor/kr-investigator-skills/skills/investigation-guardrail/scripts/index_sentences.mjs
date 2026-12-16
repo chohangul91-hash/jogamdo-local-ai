@@ -22,11 +22,26 @@ const LINE_CITE_RE = new RegExp(`^([ \\t]*)${CITE_TOKEN}[ \\t]?`, 'gm');
 const INLINE_CITE_RE = new RegExp(`[ \\t]*${CITE_TOKEN}`, 'g');
 const ANY_CITE_BLOCK_RE = new RegExp(CITE_TOKEN, 'g');
 const HAS_CITE_BLOCK_RE = new RegExp(CITE_TOKEN);
+const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
+// 색인 표식과 비슷하지만 형식이 다른 표기(전각 괄호·영문·숫자·구분자, 비ASCII 공백, 세미콜론·슬래시, 숫자·밑줄 접두어, 엠대시·가운뎃점, 소문자 s):
+// 도구는 표준 표식으로 처리하지 않지만 사람·모델은 근거 번호로 읽을 수 있으므로 preflight·check_draft 가 공통으로 탐지한다.
+// 접두어 경로는 S+숫자·순수숫자와 서로소로 두고(부정 전방탐색 + 비숫자 1자 이상 + 접두어 뒤 S 필수) 지수적 ReDoS 를 원천 차단한다.
+const HS_PAT = String.raw`[ \t\p{Zs}]`;
+const LOOKALIKE_PREFIX_PAT = String.raw`(?![SsＳｓ]${HS_PAT}*[\d０-９]+(?![A-Za-zＡ-Ｚａ-ｚ가-힣_]))[\d０-９]{0,4}[A-Za-zＡ-Ｚａ-ｚ가-힣_][A-Za-z0-9Ａ-Ｚａ-ｚ０-９가-힣_]{0,11}${HS_PAT}*[-–—－]${HS_PAT}*`;
+const LOOKALIKE_BODY_PAT = String.raw`[[［【〔〖]${HS_PAT}*(?:${LOOKALIKE_PREFIX_PAT})?[SsＳｓ]${HS_PAT}*[\d０-９]{1,5}(?:${HS_PAT}*[,，;；/／·ㆍ~∼～\-–—－]${HS_PAT}*(?:${LOOKALIKE_PREFIX_PAT}[SsＳｓ]|[SsＳｓ]?)${HS_PAT}*[\d０-９]{1,5})*${HS_PAT}*[\]］】〕〗]`;
+export const LOOKALIKE_CITE_RE = new RegExp(LOOKALIKE_BODY_PAT, 'gu');
+const LOOKALIKE_CITE_EXACT_RE = new RegExp(`^${LOOKALIKE_BODY_PAT}$`, 'u');
+const BRACKET_CAND_RE = /[[［【〔〖][^\]］】〕〗\n]{1,200}[\]］】〕〗]/gu;
 
 // 구분선(---, ***, ___) 줄은 근거 문장이 아니므로 색인하지 않는다
 const THEMATIC_BREAK_RE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-// YAML 머리말의 최상위 "키: 값" 줄과 머리말이 아닌 마크다운 제목·고정 판정 줄
-const YAML_KEY_RE = /^[\w가-힣][\w가-힣 .-]*:(?:[ \t].*|[ \t]*)$/;
+// YAML 머리말: 식별자 키("key: value")·블록 스칼라(|/>)·컬렉션(중첩 키·목록) 구조만 허용한다.
+// 숫자 목록("1. 사건 개요:")·공백 포함 문장·스칼라 뒤 들여쓴 산문·한글 키 아래 산문 글머리·제목(#)·근거 표식·고정 판정 줄은 머리말이 아니다
+const YAML_KEY_RE = /^([A-Za-z가-힣_][A-Za-z0-9가-힣_-]*)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/;
+const YAML_NESTED_KEY_RE = /^[ \t]+([A-Za-z가-힣_][A-Za-z0-9가-힣_-]*)[ \t]*:(?:[ \t].*|[ \t]*)$/;
+const YAML_LIST_ITEM_RE = /^[ \t]*-(?:[ \t].*)?$/;
+const YAML_PROSE_LIST_RE = /(?:\d{4}[.\-/년][ \t]*\d{1,2}|["“”'‘’]|(?:다|요|함|임|음|됨)\.[ \t]*$)/;
+const YAML_BLOCK_SCALAR_RE = /^[|>][+-]?\d?[ \t]*(?:#.*)?$/;
 const YAML_NON_FRONT_RE = /^(?:#{1,6}[ \t]|최종[ \t]*판정[ \t]*[:：]|조치[ \t]*방향[ \t]*[:：])/;
 
 // 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 합친다(NFC). 풀린 채로 두면 「[신고-S002]」 같은 위조 표식을 못 찾는다
@@ -35,27 +50,42 @@ function normalize(text) {
 }
 
 // 첫 줄 '---' 뒤에 유효한 YAML "키: 값" 구조만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
-// 마크다운 제목(#), 근거 번호 표식([S…]), 고정 줄(최종 판정:/조치 방향:), 키 없는 목록(- …), 키 없는 빈 블록은 머리말이 아니다
+// 마크다운 제목(#), 근거 번호 표식([S…]), 고정 줄(최종 판정:/조치 방향:), 번호 제목("1. 사건 개요:"),
+// 스칼라 값 뒤의 들여쓴 산문, 키 없는 목록(- …), 키 없는 빈 블록은 머리말이 아니다
 function frontmatterEnd(lines) {
   if (lines[0]?.trim() !== '---') return -1;
   let hasKey = false;
-  let expectList = false;
+  let indentMode = 'none'; // 'none' | 'collection' | 'block_scalar'
+  let keyIsKorean = false;
   for (let i = 1; i < lines.length; i++) {
-    const plain = stripZeroWidth(lines[i]);
-    if (plain.trim() === '---') return hasKey ? i : -1;
+    const plain = normalizeHorizSpace(stripZeroWidth(lines[i]));
+    if (plain.trim() === '---' || plain.trim() === '...') return hasKey ? i : -1;
     if (YAML_NON_FRONT_RE.test(plain.trimStart()) || HAS_CITE_BLOCK_RE.test(plain)) return -1;
     if (/^[ \t]*$/.test(plain)) continue;
     if (/^[ \t]+\S/.test(plain)) {
-      if (!hasKey) return -1;
-      continue;
+      if (indentMode === 'block_scalar') continue;
+      if (indentMode === 'collection') {
+        if (YAML_LIST_ITEM_RE.test(plain)) {
+          if (keyIsKorean && YAML_PROSE_LIST_RE.test(plain)) return -1;
+          continue;
+        }
+        if (YAML_NESTED_KEY_RE.test(plain)) continue;
+      }
+      return -1;
     }
     if (/^-(?:[ \t].*)?$/.test(plain)) {
-      if (!expectList) return -1;
+      if (indentMode !== 'collection') return -1;
+      if (keyIsKorean && YAML_PROSE_LIST_RE.test(plain)) return -1;
       continue;
     }
-    if (YAML_KEY_RE.test(plain)) {
+    const km = plain.match(YAML_KEY_RE);
+    if (km) {
       hasKey = true;
-      expectList = /:[ \t]*$/.test(plain);
+      keyIsKorean = /[가-힣]/.test(km[1]);
+      const val = (km[2] ?? '').trim();
+      if (!val) indentMode = 'collection';
+      else if (YAML_BLOCK_SCALAR_RE.test(val)) indentMode = 'block_scalar';
+      else indentMode = 'none';
       continue;
     }
     return -1;
@@ -73,10 +103,10 @@ function classifyLines(lines) {
   let fenceLen = 0;
   let fenceStart = 0;
   for (let i = fmEnd + 1; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    // CommonMark 규격: 0~3칸 들여쓰기만 코드 펜스(4칸 이상은 들여쓰기 본문/코드)
+    const fenceMatch = lines[i].match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
     if (fenceMatch) {
-      const rest = trimmed.slice(fenceMatch[1].length);
+      const rest = fenceMatch[2].trimEnd();
       if (!inFence) {
         // CommonMark: 백틱 코드 펜스의 정보 문자열에는 백틱이 올 수 없다(```inline``` 한 줄 인라인 코드 제외)
         if (fenceMatch[1][0] === '`' && rest.includes('`')) continue;
@@ -108,7 +138,7 @@ export function isValidPrefix(prefix) {
 function bodyLineType(line) {
   const trimmed = line.trim();
   if (!trimmed) return 'blank';
-  if (/^#{1,6}\s/.test(trimmed)) return 'heading';
+  if (/^[ ]{0,3}#{1,6}\s/.test(line)) return 'heading';
   if (/^\|/.test(trimmed)) return 'table';
   if (THEMATIC_BREAK_RE.test(trimmed)) return 'break';
   if (EXISTING_LINE_CITE_RE.test(line)) return 'cited';
@@ -127,12 +157,17 @@ function tokenIds(token) {
 }
 
 // 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([S​002], [S‎002], [S︎002] 우회 탐지용)
-export const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+export const ZERO_WIDTH_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+export const UNICODE_HSPACE_RE = /[\p{Zs}]/gu;
 export function stripZeroWidth(s) {
   return String(s || '').replace(ZERO_WIDTH_RE, '');
 }
+// 비ASCII 수평 공백(NBSP·전각 공백·좁은 공백 등)을 ASCII 공백으로 정규화한다(검증용 복사본에만 사용, 원문 출력 무변경)
+export function normalizeHorizSpace(s) {
+  return String(s || '').replace(UNICODE_HSPACE_RE, ' ');
+}
 
-// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함, 제로폭 문자 우회 포함). line 은 1부터
+// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함, 제로폭·C0 제어문자 우회 포함). line 은 1부터
 export function findIdMarkers(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
@@ -155,6 +190,17 @@ export function lineKinds(text) {
 // 한 줄 안의 인용 표식들([S001], [신고-S003, 진술-S010], [S001-S003] …)
 export function citationTokens(line) {
   return [...String(line).matchAll(ANY_CITE_BLOCK_RE)].map((m) => ({ token: m[0], index: m.index }));
+}
+
+// 한 줄 안의 표준 표식과 비슷한 비표준 표기들(［신고-S999］, [신고-S001，S999], [신고-S001; S999], [1신고-S999], NBSP 등)
+// 닫힌 괄호 토큰 단위로 먼저 자른 뒤 검사해 닫히지 않은 대괄호 입력에서도 선형 시간을 보장한다
+export function findLookalikeMarkers(line) {
+  const out = [];
+  for (const m of String(line).matchAll(BRACKET_CAND_RE)) {
+    const tok = m[0];
+    if (LOOKALIKE_CITE_EXACT_RE.test(tok) && !EXACT_CITE_TOKEN_RE.test(tok)) out.push(tok);
+  }
+  return out;
 }
 
 // 색인본 읽기: 본문 줄 맨 앞의 단일 표식만(index 출력 형식) → { line, prefix, num, text }
@@ -209,7 +255,7 @@ export function expandCitation(token) {
 function formatLines(nums) {
   const uniq = [...new Set(nums)];
   const head = uniq.slice(0, 10).join(', ');
-  return uniq.length > 10 ? `${head} 외 ${uniq.length - 10}줄` : head;
+  return uniq.length > 10 ? `${head}번째 줄 외 ${uniq.length - 10}줄` : `${head}번째 줄`;
 }
 
 // 색인 전 점검. 문제가 있으면 사람이 읽을 사유 문자열, 없으면 ''
@@ -219,7 +265,7 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
   const markers = findIdMarkers(text);
   if (!append) {
     if (!markers.length) return '';
-    return `원본에 색인 표식([S…])이 이미 있습니다: ${formatLines(markers.map((m) => m.line))}번째 줄. `
+    return `원본에 색인 표식([S…])이 이미 있습니다: ${formatLines(markers.map((m) => m.line))}. `
       + '당사자가 미리 써 넣었거나 이미 색인한 파일일 수 있어 색인하지 않았습니다. 원본을 확인하세요'
       + '(이 도구로 색인한 파일에 줄을 더 붙일 때만 --append).';
   }
@@ -227,7 +273,7 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
   const foreign = body.filter((m) => m.ids.some((id) => id.prefix !== prefix));
   if (foreign.length) {
     const want = prefix ? `접두어 "${prefix}"` : '접두어 없음';
-    return `기존 표식의 접두어가 지정한 값(${want})과 다릅니다: ${formatLines(foreign.map((m) => m.line))}번째 줄. `
+    return `기존 표식의 접두어가 지정한 값(${want})과 다릅니다: ${formatLines(foreign.map((m) => m.line))}. `
       + '다른 자료의 색인본이거나 접두어를 잘못 지정했습니다.';
   }
   const rawLines = normalize(text).split('\n');
@@ -241,11 +287,12 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
     }
   }
   if (hiddenMarkerLines.length) {
-    return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}번째 줄. `
+    return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}. `
       + '위조되었거나 손상된 색인본일 수 있어 색인하지 않았습니다.';
   }
   const seen = new Map();
   const dup = [];
+  const multiLead = [];
   for (const m of body) {
     if (!m.leading) continue;
     const expanded = expandCitation(m.token);
@@ -253,13 +300,19 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
       return `${m.line}번째 줄의 표식 ${m.token} 을(를) 처리할 수 없습니다(${expanded.error}). `
         + '위조되었거나 손으로 고친 색인본일 수 있어 색인하지 않았습니다.';
     }
+    if (expanded.ids.length !== 1) multiLead.push(m);
     for (const { num } of expanded.ids) {
       if (seen.has(num)) dup.push(seen.get(num), m.line);
       else seen.set(num, m.line);
     }
   }
   if (dup.length) {
-    return `같은 번호의 표식이 여러 줄에 있습니다: ${formatLines(dup.sort((a, b) => a - b))}번째 줄. `
+    return `같은 번호의 표식이 여러 줄에 있습니다: ${formatLines(dup.sort((a, b) => a - b))}. `
+      + '위조되었거나 손으로 고친 색인본일 수 있어 색인하지 않았습니다.';
+  }
+  if (multiLead.length) {
+    const first = multiLead[0];
+    return `${first.line}번째 줄 맨 앞의 표식 ${first.token} 은(는) 단일 번호가 아닙니다. `
       + '위조되었거나 손으로 고친 색인본일 수 있어 색인하지 않았습니다.';
   }
   return '';
@@ -310,7 +363,6 @@ export function indexSentences(text, { prefix = '' } = {}) {
   }).join('\n');
 }
 
-const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
 export function stripSentenceIds(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);

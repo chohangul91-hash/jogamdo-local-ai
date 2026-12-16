@@ -52,19 +52,21 @@ _PHONE_SEP = r'[-\u2010-\u2015\u2212.\s]'
 _PHONE_SEP_OPEN = r'[-\u2010-\u2015\u2212.)\s]'
 _CARD_SEP = r'[-\u2010-\u2015\u2212\s]'
 _BANK_PREFIX = _BANK + r'(?:\s*\([^)\n]{1,15}\))?(?:\s+[가-힣A-Za-z0-9]{1,12}(?:지점|출장소|센터|영업부))?'
-_ACCT_NUM = r'(\d{10,16}|(?:\d{2,6}[\s.]+){1,3}\d{2,10})'
+_ACCT_NUM = r'(\d{10,16}|(?:\d{2,6}[\s./]+){1,3}\d{2,10})'
 RULES = [
     ('주민등록번호', r'(?<!\d)\d{6}\s*' + _RRN_DASH + r'\s*[1-8][\d*●○xX]{6}(?!\d)'),
     ('전화번호', r'(?<!\d)01[016789]' + _PHONE_SEP + r'?\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
+    ('전화번호', r'(?<!\d)\(01[016789]\)\s*\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('전화번호', r'(?<!\d)0[2-6]\d?' + _PHONE_SEP_OPEN + r'\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
-    ('전화번호', r'(?<!\d)(?:\+82|82)[-\u2010-\u2015\u2212.\s]*(?:\(0\)|0)?1[016789]' + _PHONE_SEP + r'?\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
+    ('전화번호', r'(?<!\d)\(0[2-6]\d?\)\s*\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
+    ('전화번호', r'(?<!\d)(?:\+82[-\u2010-\u2015\u2212.\s]*|82[-\u2010-\u2015\u2212.\s]+)(?:\(0\)|0)?1[016789]' + _PHONE_SEP + r'?\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('전화번호', r'(?<!\d)(?:\+82[-\u2010-\u2015\u2212.\s]*|82[-\u2010-\u2015\u2212.\s]+)(?:\(0\)|0)?[2-6]\d?' + _PHONE_SEP_OPEN + r'\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('이메일', r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'),
     ('카드번호', r'(?:신용|체크|법인|결제|개인)?카드(?:번호)?\s*[:：]?\s*(\d{4}(?:' + _CARD_SEP + r'?\d{4}){3})(?!\d)'),
     ('계좌번호', r'(?<![\d\-\u2010-\u2015\u2212])\d{2,6}' + _DASH + r'\d{2,6}' + _DASH + r'\d{2,8}(?:' + _DASH + r'\d{1,4})?(?![\d\-\u2010-\u2015\u2212])'),
     ('계좌번호', r'계좌번호\s*[:：]?\s*(?:' + _BANK_PREFIX + r'\s*)?' + _ACCT_NUM + r'(?!\d)'),
     ('계좌번호', r'계좌\s*[:：]\s*(?:' + _BANK_PREFIX + r'\s*)?' + _ACCT_NUM + r'(?!\d)'),
-    ('계좌번호', _BANK_PREFIX + r'\s*(?:계좌(?:번호)?\s*)?[:：]?\s*' + _ACCT_NUM + r'(?!\d)'),
+    ('계좌번호', _BANK_PREFIX + r'[\s_]*(?:계좌(?:번호)?[\s_]*)?[:：]?[\s_]*' + _ACCT_NUM + r'(?!\d)'),
     ('생년월일', r'(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?\s*생'),
     ('생년월일', r'(?<=생년월일)\s*[:：]?\s*(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?'),
     # 도로명·지번 주소: (시·도) 구·군·시 + 동·로·길 + 번지, 뒤따르는 아파트명·동·호수까지
@@ -107,13 +109,15 @@ def _valid_rrn_match(val):
     return len(d) >= 6 and _valid_yymmdd(d[0:2], d[2:4], d[4:6])
 
 
-def _is_biz_reg(line, m, val):
-    """'사업자등록번호 123-45-67890'처럼 문맥상 사업자번호인 3-2-5 형식은 계좌번호 오탐에서 제외한다."""
+def _is_biz_reg(line, m, val, prev_line=''):
+    """'사업자등록번호 123-45-67890'(줄바꿈 포함)처럼 문맥상 사업자번호인 3-2-5 형식은 계좌번호 오탐에서 제외한다."""
     if m.lastindex:
         return False
     if not re.fullmatch(r'\d{3}' + _DASH + r'\d{2}' + _DASH + r'\d{5}', val):
         return False
-    return bool(re.search(r'사업자\s*(?:등록)?\s*번호', line[max(0, m.start() - 25):m.start()]))
+    if re.search(r'사업자\s*(?:등록)?\s*번호', line[max(0, m.start() - 25):m.start()]):
+        return True
+    return m.start() <= 6 and bool(re.search(r'사업자\s*(?:등록)?\s*번호\s*[:：]?\s*$', prev_line or ''))
 
 
 def _valid_yymmdd(yy, mm, dd):
@@ -365,21 +369,25 @@ def detect(ocr, progress=lambda done, total: None, missed=None, notes=None):
         text = add(text, kind)
         if text and common:
             notes[text] = '흔한 낱말·기관 이름으로 보여 체크를 빼 두었어요'
-    for l in lines:
-        for kind, pat in RULES:
-            for m in re.finditer(pat, l):
-                val = m.group(1) if m.lastindex else m.group(0)
-                if kind == '주민등록번호' and not _valid_rrn_match(val):
-                    continue
-                if kind == '계좌번호' and (not _valid_account(val) or _is_biz_reg(l, m, val)):
-                    continue
-                add(val, kind)
-        for m in _RRN_PLAIN.finditer(l):
-            if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
-                add(m.group(0), '주민등록번호')
-        for m in _CARD_PLAIN.finditer(l):
-            if _valid_luhn(m.group(1)):
-                add(m.group(1), '카드번호')
+    for pg in ocr['pages']:
+        prev_line = ''
+        for item in pg['lines']:
+            l = item['text']
+            for kind, pat in RULES:
+                for m in re.finditer(pat, l):
+                    val = m.group(1) if m.lastindex else m.group(0)
+                    if kind == '주민등록번호' and not _valid_rrn_match(val):
+                        continue
+                    if kind == '계좌번호' and (not _valid_account(val) or _is_biz_reg(l, m, val, prev_line)):
+                        continue
+                    add(val, kind)
+            for m in _RRN_PLAIN.finditer(l):
+                if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
+                    add(m.group(0), '주민등록번호')
+            for m in _CARD_PLAIN.finditer(l):
+                if _valid_luhn(m.group(1)):
+                    add(m.group(1), '카드번호')
+            prev_line = l
     for pg in ocr['pages']:
         for kind, val in _field_values(pg):
             if kind == '이름':
@@ -734,7 +742,7 @@ def name_leak(stem, items):
     hit = next((it for it in items if _key(it) in _key(stem)), '')
     if hit:
         return hit
-    cands = (stem, re.sub(r'_+', ' ', stem)) if '_' in stem else (stem,)
+    cands = list(dict.fromkeys([stem, re.sub(r'_+', ' ', stem), re.sub(r'[_\-()（）]+', ' ', stem)]))
     for cand in cands:
         for k, pat in RULES:
             if k not in ('주민등록번호', '전화번호', '이메일', '계좌번호', '카드번호'):

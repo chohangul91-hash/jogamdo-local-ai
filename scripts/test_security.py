@@ -789,6 +789,43 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         self.assertEqual(redact.name_leak('사업자등록번호_123-45-67890_사본', []), '')
 
 
+    def test_r05_r06_e50fe10_skills_and_redact(self):
+        import redact
+        import skills
+
+        # R05: 동봉 스킬 v0.2.6 동기화 및 lint_qa 2문장 전제 질문 탐지
+        self.assertEqual(skills.version().get('tag'), 'v0.2.6')
+        if NODE:
+            lint = skills.lint_qa(
+                '문 1. 신고서에는 피신고인이 2026. 3. 15. 회의에서 "나가라"고 말하였다고 기재되어 있습니다. 왜 그런 발언을 하셨습니까?\n답 :\n',
+                NODE,
+            )
+            self.assertTrue(lint.get('issues'), lint)
+
+        # R06: 괄호 전화번호·슬래시/밑줄 계좌 탐지, 82 무구분·줄바꿈 사업자등록번호 오탐 방지, 파일명 유출 정규화
+        orig_ai = redact._llm
+        redact._llm = lambda *a, **kw: None
+        try:
+            found = redact.detect({'pages': [{'lines': [
+                {'text': '연락처 (010) 1234-5678 / 사무실 (02) 123-4567'},
+                {'text': '계좌 신한은행 110/123/456789, 국민은행_123456789012'},
+                {'text': '식별코드 821012345678'},
+                {'text': '사업자등록번호'},
+                {'text': '123-45-67890'},
+            ]}]})
+        finally:
+            redact._llm = orig_ai
+        self.assertEqual(found.get('(010) 1234-5678'), '전화번호', found)
+        self.assertEqual(found.get('(02) 123-4567'), '전화번호', found)
+        self.assertEqual(found.get('110/123/456789'), '계좌번호', found)
+        self.assertEqual(found.get('123456789012'), '계좌번호', found)
+        self.assertNotIn('821012345678', found)
+        self.assertNotIn('123-45-67890', found)
+
+        self.assertEqual(redact.name_leak('신한은행_110-123-456789_사본', []), '110-123-456789')
+        self.assertTrue(redact.name_leak('신고서_(010)-1234-5678', []))
+
+
 if __name__ == '__main__':
     r = unittest.main(argv=[sys.argv[0], '-q'], exit=False, verbosity=1).result
     sys.exit(0 if r.wasSuccessful() else 1)

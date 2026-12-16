@@ -270,13 +270,15 @@ def verify_regs(text, regs):
         if reg_vars:
             parts.append(r'(?P<reg>' + '|'.join(re.escape(v) for v in reg_vars) + r')')
         parts.extend([
-            r'(?P<ext>(?<![가-힣A-Za-z0-9])[가-힣A-Za-z0-9·ㆍ_]{2,25}(?:법률?|시행령|시행규칙|조례|헌법))',
-            r'(?P<backref>(?<![가-힣])(?:같은|동|위|해당|당해|상기)\s*(?:법률?|시행령|시행규칙|규정|규칙|정관|조례)(?![가-힣]))',
+            r'(?P<backref>(?<![가-힣])(?:같은|동|위|해당|당해|상기)\s*(?:법률?|시행령|시행규칙|규정|규칙|정관|내규|지침|조례)(?![가-힣]))',
+            r'(?P<ext>(?<![가-힣A-Za-z0-9])[가-힣A-Za-z0-9·ㆍ_]{2,25}(?:법률?|시행령|시행규칙|조례|헌법|취업규칙|규칙|지침|예규|내규|요강|훈령))',
             r'(?P<annex>\[?\s*별표\s*(?:제\s*)?(\d+(?:\s*의\s*\d+)?)\s*(?:호)?\s*\]?)',
         ])
         tok_re = re.compile('|'.join(parts))
         src_text = text or ''
         last_law = None   # ('reg', rname) | ('ext', lname)
+        last_reg = None   # 최근 등장한 등록 규정 ('reg', rname)
+        last_ext = None   # 최근 등장한 외부 법령 ('ext', lname)
         last_end = -1
         missing_by_reg = {}
         missing_unbound = []
@@ -285,21 +287,29 @@ def verify_regs(text, regs):
             if kind == 'bracket':
                 inner = _nfc(tm.group(2)).strip()
                 matched_reg = next((variant_to_reg[v] for v in reg_vars if v == inner or v in inner), None)
-                last_law = ('reg', matched_reg) if matched_reg else ('ext', inner)
+                if matched_reg:
+                    last_law = last_reg = ('reg', matched_reg)
+                else:
+                    last_law = last_ext = ('ext', inner)
                 last_end = tm.end()
             elif kind == 'reg':
-                last_law = ('reg', variant_to_reg[tm.group('reg')])
+                last_law = last_reg = ('reg', variant_to_reg[tm.group('reg')])
                 last_end = tm.end()
             elif kind == 'ext':
-                last_law = ('ext', tm.group('ext'))
+                last_law = last_ext = ('ext', tm.group('ext'))
                 last_end = tm.end()
             elif kind == 'backref':
+                btxt = tm.group('backref')
+                if re.search(r'(?:법률?|시행령|시행규칙|조례)$', btxt):
+                    last_law = last_ext or last_law
+                else:
+                    last_law = last_reg or last_law
                 if last_law is not None:
                     last_end = tm.end()
             elif kind == 'annex':
                 no = re.sub(r'\s+', '', tm.group(tm.re.groupindex['annex'] + 1))
                 gap = src_text[last_end:tm.start()] if last_end >= 0 else ''
-                bound = last_law if (last_law is not None and len(gap) <= 30 and not re.search(r'[\n.!?。]', gap)) else None
+                bound = last_law if (last_law is not None and len(gap) <= 120 and not re.search(r'[\n.!?。]', gap)) else None
                 if bound is not None:
                     last_end = tm.end()  # 같은 법령·규정에 이어지는 '별표 1, 별표 9' 연쇄 참조 유지
                     if bound[0] == 'ext':

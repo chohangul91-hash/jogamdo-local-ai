@@ -2456,6 +2456,7 @@ async function runTask(c, task, bubble, userText, ctx) {
     if (fit.condensed.length) notes.push(`📎 자료가 길어서 ${fit.condensed.join(', ')}은(는) 사건 관련 사실과 원문 인용만 뽑아 줄여서 넣었어요. 결과의 원문 대조는 원본으로 했어요.` +
       (fit.dropped ? ` 원문에서 찾지 못한 인용 ${fit.dropped}줄은 버렸어요.` : '') +
       (fit.failed ? ` ${fit.failed}부분은 뽑기에 실패해 원문 앞부분을 그대로 넣었어요("추출 실패" 표시).` : ''));
+    if (fit.failed) bIssues.push({ gate: 'G4', kind: '자료 추출 실패', raw: `${fit.condensed.join(', ')} 중 ${fit.failed}부분 추출 실패`, step: '자료 준비' });
     // 후속 대화에서 원문 전체 대신 재사용할 수 있도록 줄인 자료와 처리 내역을 대화에 보존한다.
     c.lastTaskDocs = fit.docs.map(d => ({ name: d.name, role: d.role, text: d.text, card: !!d.card, exTrimmed: !!d.exTrimmed }));
     c.lastSourceReport = procReport?.text || '';
@@ -2570,7 +2571,7 @@ async function runTask(c, task, bubble, userText, ctx) {
             const u = batchHead + askBatch + extra;
             fitsOrThrow(system, u, st);
             out = await streamOnce([{ role: 'system', content: system }, { role: 'user', content: u }], [], sub, { options: { temperature: 0.2 }, maxTokens: 1800 });
-            const w = truncWarn(out, `${st.title} (일괄)`); if (w) stepNotes.push(w);
+            const w = truncWarn(out, `${st.title} (일괄)`); if (w) { stepNotes.push(w); bIssues.push({ gate: 'G4', kind: '입력 잘림 의심', raw: w.replace(/^⚠\s*/, '').slice(0, 100), step: st.title }); }
             return out.content;
           }, sources, sentIdx);
           if (batchText !== null) {
@@ -2597,7 +2598,7 @@ async function runTask(c, task, bubble, userText, ctx) {
             const block = await itemsQA(st, issue, k, async ask => {
               fitsOrThrow(system, head + ask + extra, st);
               out = await streamOnce([{ role: 'system', content: system }, { role: 'user', content: head + ask + extra }], [], sub, { options: { temperature: 0.3 }, maxTokens: 900 });  // 질문 몇 줄이면 충분(반복에 빠져도 오래 걸리지 않게)
-              const w = truncWarn(out, `${st.title} 쟁점 ${k + 1}`); if (w) stepNotes.push(w);
+              const w = truncWarn(out, `${st.title} 쟁점 ${k + 1}`); if (w) { stepNotes.push(w); bIssues.push({ gate: 'G4', kind: '입력 잘림 의심', raw: w.replace(/^⚠\s*/, '').slice(0, 100), step: st.title }); }
               return out.content;
             }, sources, sentIdx, seenQuestions);
             if (block !== null) {
@@ -2618,7 +2619,7 @@ async function runTask(c, task, bubble, userText, ctx) {
                 ? { maxTokens: 3500, format: conclusionJsonSchema(), options: { temperature: 0.1 } }
                 : { maxTokens: 3500, ...(task.id === 'report' ? { options: { temperature: 0.3 } } : {}) };
               out = await streamOnce([{ role: 'system', content: system }, { role: 'user', content: u }], [], sub, callOpts);
-              const w = truncWarn(out, `${st.title} 쟁점 ${k + 1}`); if (w) stepNotes.push(w);
+              const w = truncWarn(out, `${st.title} 쟁점 ${k + 1}`); if (w) { stepNotes.push(w); bIssues.push({ gate: 'G4', kind: '입력 잘림 의심', raw: w.replace(/^⚠\s*/, '').slice(0, 100), step: st.title }); }
               let piece = out.content.trim();
               if (task.id === 'report' && st.slot === 'conclusion') {
                 const parsed = useStruct ? parseStructuredConclusion(piece) : null;
@@ -2657,7 +2658,7 @@ async function runTask(c, task, bubble, userText, ctx) {
           }
           if (fg.removed.length) stepNotes.push(`✎ ${st.title}: 인사말·이모지 ${fg.removed.length}곳을 지웠어요(내용은 그대로).`);
           if (fg.problem) bIssues.push({ gate: 'G3', kind: '형식', raw: `${formatProblemLabel(fg.problem)}(다시 작성 1회 후)`, step: st.title });
-          const w = truncWarn(out, st.title); if (w) stepNotes.push(w);
+          const w = truncWarn(out, st.title); if (w) { stepNotes.push(w); bIssues.push({ gate: 'G4', kind: '입력 잘림 의심', raw: w.replace(/^⚠\s*/, '').slice(0, 100), step: st.title }); }
           text = fg.text;
           if (recordTable) {
             const rf = fillRecordList(recordTable, text);
@@ -2825,16 +2826,35 @@ async function runTask(c, task, bubble, userText, ctx) {
     }
     if (fu.droppedDocs) {
       notes.push('⚠ 기억 한도 때문에 자료 원문·발췌본은 보지 못하는 상태예요. 이미 작성된 결과물 기준으로만 답했습니다.');
+      bIssues.push({ gate: 'G4', kind: '자료 미투입(기억 한도)', raw: '후속 대화: 기억 한도로 원문·발췌본 제외', step: '후속 대화' });
     }
     const out = await streamOnce(fu.messages, [], bubble);
-    const tw = truncWarn(out, '후속 대화'); if (tw) notes.push(tw);
+    const tw = truncWarn(out, '후속 대화'); if (tw) { notes.push(tw); bIssues.push({ gate: 'G4', kind: '입력 잘림 의심', raw: tw.replace(/^⚠\s*/, '').slice(0, 100), step: '후속 대화' }); }
     content = out.content.trim();
     if (task.post === 'qa' && /```/.test(content)) content = toSkillQA(formatQA(content));
     if (task.post === 'reason') {
+      const inferReasonRecip = (head, sec) => {
+        const hRes = /피신고인용|피신고인\s*이유/.test(head), hRep = /(?<!피)신고인용|(?<!피)신고인\s*이유/.test(head);
+        if (hRes && !hRep) return '피신고인';
+        if (hRep && !hRes) return '신고인';
+        const u = String(userText || '');
+        const uRes = /피신고인용|피신고인\s*(?:이유|통지)/.test(u), uRep = /(?<!피)신고인용|(?<!피)신고인\s*(?:이유|통지)/.test(u);
+        if (uRes && !uRep) return '피신고인';
+        if (uRep && !uRes) return '신고인';
+        const sRes = /(?<!피)신고인(?:은|이|측|의)?[^\n.!?。]{0,20}귀하|귀하(?:는|가|의)?[^\n.!?。]{0,20}(?:혐의|비위|행위|징계|피신고인)/.test(sec);
+        const sRep = /귀하(?:는|가|의)?[^\n.!?。]{0,20}(?:신고|진정|피해|피신고인)|피신고인(?:은|이|의)?[^\n.!?。]{0,20}귀하/.test(sec);
+        if (sRes && !sRep) return '피신고인';
+        if (sRep && !sRes) return '신고인';
+        const prevHeads = c.messages.filter(m => m.role === 'assistant').flatMap(m => String(m.content || '').match(/^■\s*([^\n]+)/gm) || []);
+        const pRes = prevHeads.some(h => /피신고인용/.test(h)), pRep = prevHeads.some(h => /(?<!피)신고인용/.test(h));
+        if (pRes && !pRep) return '피신고인';
+        if (pRep && !pRes) return '신고인';
+        return '';
+      };
       const sections = content.split(/\n(?=■ )/).filter(s => s.trim());
       for (const sec of sections) {
         const head = (sec.match(/^■\s*([^\n]+)/) || [])[1] || '후속 답변';
-        const recip = /피신고인용/.test(head) ? '피신고인' : /신고인용/.test(head) ? '신고인' : '';
+        const recip = inferReasonRecip(head, sec);
         runClaimChecks(head, sec, recip ? { ...citeOpts, recipientRole: recip } : citeOpts, false, [], notes);
       }
     } else {

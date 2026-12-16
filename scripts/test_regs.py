@@ -93,5 +93,30 @@ class SkillsAnnexVerify(unittest.TestCase):
         self.assertTrue(any('징계규정' in p and '별표 9' in p and '별표 1' not in p for p in annex_warns), annex_warns)
 
 
+    def test_long_gap_and_backref_after_external_law(self):
+        import skills
+        long_gap = skills.verify_regs(
+            '징계규정 제1조에서 정한 직무상 비위행위 및 복무 위반의 징계 양정 기준에 관한 별표 9에 따라 조치한다.',
+            self.REGS,
+        )
+        self.assertTrue(
+            any('징계규정' in p and '별표 9' in p for p in long_gap['problems']),
+            long_gap,
+        )
+        after_ext = skills.verify_regs(
+            '징계규정 제1조와 근로기준법 제76조의2를 검토한 결과, 같은 규정 별표 9에 해당한다.',
+            self.REGS,
+        )
+        self.assertTrue(
+            any('징계규정' in p and '별표 9' in p for p in after_ext['problems']),
+            after_ext,
+        )
+
+    def test_unregistered_internal_rules_annex_not_false_warned(self):
+        import skills
+        res = skills.verify_regs('사내 취업규칙 별표 2 및 인사지침 별표 4를 참고한다.', self.REGS)
+        self.assertEqual([p for p in res['problems'] if '별표' in p], [], res)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -14,7 +14,7 @@ process.on('unhandledRejection', e => rejected.push(e));
 
 const json = v => ({ ok: true, status: 200, statusText: 'OK', json: async () => v, text: async () => JSON.stringify(v) });
 // 화면을 열고 초기화가 끝날 때까지 기다린다. model(마지막 지시문, 요청) → 모델 답
-async function open({ model = () => '', prompt, confirm, cites = [], api } = {}) {
+async function open({ model = () => '', prompt, confirm, cites = [], api, chatDone } = {}) {
   const calls = [];
   const fetch = async (url, opts = {}) => {
     url = String(url);
@@ -23,7 +23,7 @@ async function open({ model = () => '', prompt, confirm, cites = [], api } = {})
     if (url.endsWith(':11434/api/chat')) {
       calls.push(body);
       const out = model(body.messages.at(-1).content, body);
-      const bytes = new TextEncoder().encode(JSON.stringify({ message: { content: out }, done: true, eval_count: 1, eval_duration: 1e9 }) + '\n');
+      const bytes = new TextEncoder().encode(JSON.stringify({ message: { content: out }, done: true, eval_count: 1, eval_duration: 1e9, ...(chatDone ? chatDone(body) : {}) }) + '\n');
       let sent = false;
       return { ...json({}), body: { getReader: () => ({ read: async () => (sent ? { done: true } : (sent = true, { done: false, value: bytes })), cancel: async () => {} }) } };
     }
@@ -345,6 +345,85 @@ t('후속 대화(fresh=false): 허위 인정·화자 뒤바뀜·별표 단독 �
   s.run(`{ current().messages.push(__fuMsg); renderMsgs(); }`);
   const saveBtns = buttons(s, SAVE);
   assert.ok(saveBtns.length >= 1 && saveBtns.at(-1).disabled === true, '후속 대화에서 허위 인정이 검출되면 저장 단추가 잠겨야 함');
+});
+
+t('R04(e50fe10): qa_reporter·qa_respondent·report 0단계·precheck 0단계에 verifyClaims 정책이 선언돼 있다', async () => {
+  const s = await open();
+  const flags = s.run(`[
+    ['qa_reporter', Boolean(TASKS.find(x => x.id === 'qa_reporter')?.verifyClaims), TASKS.find(x => x.id === 'qa_reporter')?.requireCites === false],
+    ['qa_respondent', Boolean(TASKS.find(x => x.id === 'qa_respondent')?.verifyClaims), TASKS.find(x => x.id === 'qa_respondent')?.requireCites === false],
+    ['report:0', Boolean(TASKS.find(x => x.id === 'report')?.steps?.[0]?.verifyClaims), TASKS.find(x => x.id === 'report')?.steps?.[0]?.requireCites === false],
+    ['precheck:0', Boolean(TASKS.find(x => x.id === 'precheck')?.steps?.[0]?.verifyClaims), TASKS.find(x => x.id === 'precheck')?.steps?.[0]?.requireCites === false]
+  ]`);
+  for (const [id, vc, rcFalse] of flags) {
+    assert.equal(vc, true, `${id} verifyClaims 누락`);
+    assert.equal(rcFalse, true, `${id} requireCites=false 누락`);
+  }
+});
+
+t('R04(e50fe10): 입력 잘림(truncWarn)과 후속 대화 자료 미투입(droppedDocs)이 확인 대기(G4)로 올라가고 저장이 잠긴다', async () => {
+  const cleanReply = '가. 신고인 진술 요지\n신고인은 주간회의에서 욕설을 들었다고 진술하였다.\n\n나. 피신고인 진술 요지\n피신고인은 업무 지시 발언은 하였으나 욕설은 전혀 하지 않았다고 진술하였다.';
+  const paddedCase = CASE.map((d, i) => i === 0 ? { ...d, text: d.text + '\n' + '추가 경위 참고 문장입니다. '.repeat(260) } : { ...d });
+  const s1 = await open({ model: () => cleanReply, chatDone: () => ({ prompt_eval_count: 500 }) });
+  s1.ctx.__case = paddedCase;
+  s1.run(`{
+    const c = { id: uid(), title: '잘림시험', task: 'analysis', projectId: null, messages: [{ role: 'user', content: '분석해줘', attachments: __case }] };
+    state.chats = [c]; currentId = c.id;
+  }`);
+  const m1 = await s1.run(`runTask(current(), TASKS.find(x => x.id === 'analysis'), document.createElement('div'), '분석해줘', { files: [] })`);
+  assert.ok((m1.notes || []).some(n => n.includes('자료 앞부분이 잘렸을 수 있으니')), JSON.stringify(m1.notes));
+  assert.ok(m1.check.b.some(x => x.kind === '입력 잘림 의심'), JSON.stringify(m1.check.b));
+  s1.ctx.__m1 = m1;
+  s1.run(`{ current().messages.push(__m1); renderMsgs(); }`);
+  assert.equal(button(s1, SAVE).disabled, true, '입력 잘림 의심 시 저장 단추가 잠겨야 함');
+
+  const s2 = await open({ model: () => cleanReply });
+  s2.ctx.__case = paddedCase;
+  s2.run(`{
+    const tk = TASKS.find(x => x.id === 'analysis');
+    CTX = Math.ceil((tk.system.length + 1200) / CHARS_PER_TOKEN) + 4500;
+    const c = {
+      id: uid(), title: '자료미투입시험', task: 'analysis', projectId: null,
+      messages: [
+        { role: 'user', content: '초안 작성', attachments: __case },
+        { role: 'assistant', task: 'analysis', content: '기존 분석 초안', check: { checked: 0, missing: [], b: [] } },
+        { role: 'user', content: '요약 보완해줘' }
+      ],
+      lastTaskDocs: __case
+    };
+    state.chats = [c]; currentId = c.id;
+  }`);
+  const m2 = await s2.run(`runTask(current(), TASKS.find(x => x.id === 'analysis'), document.createElement('div'), '요약 보완해줘', { files: [] })`);
+  assert.ok((m2.notes || []).some(n => n.includes('기억 한도 때문에 자료 원문·발췌본은 보지 못하는 상태')), JSON.stringify(m2.notes));
+  assert.ok(m2.check.b.some(x => x.kind === '자료 미투입(기억 한도)'), JSON.stringify(m2.check.b));
+  s2.ctx.__m2 = m2;
+  s2.run(`{ current().messages.push(__m2); renderMsgs(); }`);
+  assert.equal(buttons(s2, SAVE).at(-1).disabled, true, '후속 대화 자료 미투입 시 저장 단추가 잠겨야 함');
+});
+
+t('R04(e50fe10): 이유문(reason) 후속 대화에서 ■ 제목이 없어도 수신자 역할을 추론해 허위 인정을 잡는다', async () => {
+  const runReasonFollowup = async (askText, replyText) => {
+    const s = await open({ model: () => replyText });
+    s.ctx.__case = CASE;
+    s.ctx.__ask = askText;
+    s.run(`{
+      const c = {
+        id: uid(), title: '이유문후속시험', task: 'reason', projectId: null,
+        messages: [
+          { role: 'user', content: '이유문 작성', attachments: __case },
+          { role: 'assistant', task: 'reason', content: '기존 이유문 초안', check: { checked: 0, missing: [], b: [] } },
+          { role: 'user', content: __ask }
+        ],
+        lastTaskDocs: __case
+      };
+      state.chats = [c]; currentId = c.id;
+    }`);
+    return await s.run(`runTask(current(), TASKS.find(x => x.id === 'reason'), document.createElement('div'), __ask, { files: [] })`);
+  };
+  const mByUser = await runReasonFollowup('피신고인용 이유문 본문을 보완해줘', '귀하는 주간회의에서 욕설을 한 사실을 인정하였다.');
+  assert.ok(mByUser.check.b.some(x => x.kind === '답에서 찾지 못한 인정'), JSON.stringify(mByUser.check.b));
+  const mByBody = await runReasonFollowup('본문을 보완해줘', '귀하는 비위 혐의인 욕설을 한 사실을 인정하였다.');
+  assert.ok(mByBody.check.b.some(x => x.kind === '답에서 찾지 못한 인정'), JSON.stringify(mByBody.check.b));
 });
 
 let pass = 0;
