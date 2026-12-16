@@ -314,7 +314,7 @@ t('후속 대화(fresh=false): 허위 인정·화자 뒤바뀜·별표 단독 �
       return '피신고인은 욕설을 인정하였다. 가명갑은 "업무 지시 발언은 했습니다"고 진술하였다. 별표 9에 따른다.';
     },
     api: (url, body) => {
-      if (url === '/api/skills') return { available: true, tag: 'v0.2.5' };
+      if (url === '/api/skills') return { available: true, tag: 'v0.2.8' };
       if (url === '/api/skills/verify-regs') {
         verifyRegCalls.push(body);
         return { problems: ['[WARN] 등록 규정에 없는 별표: 별표 9'] };
@@ -324,7 +324,7 @@ t('후속 대화(fresh=false): 허위 인정·화자 뒤바뀜·별표 단독 �
   });
   s.ctx.__case = CASE;
   s.run(`{
-    SKILLS = { available: true, tag: 'v0.2.5' };
+    SKILLS = { available: true, tag: 'v0.2.8' };
     const c = {
       id: uid(), title: '후속검증시험', task: 'analysis', projectId: null,
       messages: [

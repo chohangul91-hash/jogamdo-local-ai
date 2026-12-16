@@ -793,8 +793,8 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         import redact
         import skills
 
-        # R05: 동봉 스킬 v0.2.6 동기화 및 lint_qa 2문장 전제 질문 탐지
-        self.assertEqual(skills.version().get('tag'), 'v0.2.6')
+        # R05: 동봉 스킬 v0.2.8 동기화 및 lint_qa 2문장 전제 질문 탐지
+        self.assertEqual(skills.version().get('tag'), 'v0.2.8')
         if NODE:
             lint = skills.lint_qa(
                 '문 1. 신고서에는 피신고인이 2026. 3. 15. 회의에서 "나가라"고 말하였다고 기재되어 있습니다. 왜 그런 발언을 하셨습니까?\n답 :\n',
