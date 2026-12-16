@@ -47,16 +47,18 @@ ADDR_TAIL = (r'(?:\s*,?\s*(?:[\d-]+(?:번지)?|[가-힣A-Za-z0-9]*' + APT + r'[�
 _BANK = (r'(?:[가-힣A-Za-z]{1,12}(?:은행|뱅크|저축은행|증권|캐피탈)'
          r'|(?:NH|KB|IBK|SC|MG|SH|BNK|DGB|JB|KDB)?\s*(?:농협|수협|신협|새마을금고|우체국|산림조합))')
 _DASH = r'[-\u2010-\u2015\u2212]'
-_RRN_DASH = r'[-\u2010-\u2015\u2212~～]'
+_RRN_DASH = r'[-\u2010-\u2015\u2212~～.]'
 _PHONE_SEP = r'[-\u2010-\u2015\u2212.\s]'
 _PHONE_SEP_OPEN = r'[-\u2010-\u2015\u2212.)\s]'
 _CARD_SEP = r'[-\u2010-\u2015\u2212\s]'
 _BANK_PREFIX = _BANK + r'(?:\s*\([^)\n]{1,15}\))?(?:\s+[가-힣A-Za-z0-9]{1,12}(?:지점|출장소|센터|영업부))?'
-_ACCT_NUM = r'(\d{10,16}|(?:\d{2,6}\s+){1,3}\d{2,10})'
+_ACCT_NUM = r'(\d{10,16}|(?:\d{2,6}[\s.]+){1,3}\d{2,10})'
 RULES = [
     ('주민등록번호', r'(?<!\d)\d{6}\s*' + _RRN_DASH + r'\s*[1-8][\d*●○xX]{6}(?!\d)'),
     ('전화번호', r'(?<!\d)01[016789]' + _PHONE_SEP + r'?\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('전화번호', r'(?<!\d)0[2-6]\d?' + _PHONE_SEP_OPEN + r'\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
+    ('전화번호', r'(?<!\d)(?:\+82|82)[-\u2010-\u2015\u2212.\s]*(?:\(0\)|0)?1[016789]' + _PHONE_SEP + r'?\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
+    ('전화번호', r'(?<!\d)(?:\+82[-\u2010-\u2015\u2212.\s]*|82[-\u2010-\u2015\u2212.\s]+)(?:\(0\)|0)?[2-6]\d?' + _PHONE_SEP_OPEN + r'\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('이메일', r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'),
     ('카드번호', r'(?:신용|체크|법인|결제|개인)?카드(?:번호)?\s*[:：]?\s*(\d{4}(?:' + _CARD_SEP + r'?\d{4}){3})(?!\d)'),
     ('계좌번호', r'(?<![\d\-\u2010-\u2015\u2212])\d{2,6}' + _DASH + r'\d{2,6}' + _DASH + r'\d{2,8}(?:' + _DASH + r'\d{1,4})?(?![\d\-\u2010-\u2015\u2212])'),
@@ -98,11 +100,20 @@ def _valid_luhn(val):
 
 
 def _valid_rrn_match(val):
-    """물결표(~·～) 구분 주민번호는 앞 6자리가 유효한 생년월일일 때만 인정한다."""
-    if '~' not in val and '～' not in val:
+    """물결표(~·～)·마침표(.) 구분 주민번호는 앞 6자리가 유효한 생년월일일 때만 인정한다."""
+    if '~' not in val and '～' not in val and '.' not in val:
         return True
     d = re.sub(r'\D', '', val)
     return len(d) >= 6 and _valid_yymmdd(d[0:2], d[2:4], d[4:6])
+
+
+def _is_biz_reg(line, m, val):
+    """'사업자등록번호 123-45-67890'처럼 문맥상 사업자번호인 3-2-5 형식은 계좌번호 오탐에서 제외한다."""
+    if m.lastindex:
+        return False
+    if not re.fullmatch(r'\d{3}' + _DASH + r'\d{2}' + _DASH + r'\d{5}', val):
+        return False
+    return bool(re.search(r'사업자\s*(?:등록)?\s*번호', line[max(0, m.start() - 25):m.start()]))
 
 
 def _valid_yymmdd(yy, mm, dd):
@@ -360,7 +371,7 @@ def detect(ocr, progress=lambda done, total: None, missed=None, notes=None):
                 val = m.group(1) if m.lastindex else m.group(0)
                 if kind == '주민등록번호' and not _valid_rrn_match(val):
                     continue
-                if kind == '계좌번호' and not _valid_account(val):
+                if kind == '계좌번호' and (not _valid_account(val) or _is_biz_reg(l, m, val)):
                     continue
                 add(val, kind)
         for m in _RRN_PLAIN.finditer(l):
@@ -723,22 +734,24 @@ def name_leak(stem, items):
     hit = next((it for it in items if _key(it) in _key(stem)), '')
     if hit:
         return hit
-    for k, pat in RULES:
-        if k not in ('주민등록번호', '전화번호', '이메일', '계좌번호', '카드번호'):
-            continue
-        for m in re.finditer(pat, stem):
-            val = m.group(1) if m.lastindex else m.group(0)
-            if k == '주민등록번호' and not _valid_rrn_match(val):
+    cands = (stem, re.sub(r'_+', ' ', stem)) if '_' in stem else (stem,)
+    for cand in cands:
+        for k, pat in RULES:
+            if k not in ('주민등록번호', '전화번호', '이메일', '계좌번호', '카드번호'):
                 continue
-            if k == '계좌번호' and not _valid_account(val):
-                continue
-            return val
-    for m in _RRN_PLAIN.finditer(stem):
-        if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
-            return m.group(0)
-    for m in _CARD_PLAIN.finditer(stem):
-        if _valid_luhn(m.group(1)):
-            return m.group(1)
+            for m in re.finditer(pat, cand):
+                val = m.group(1) if m.lastindex else m.group(0)
+                if k == '주민등록번호' and not _valid_rrn_match(val):
+                    continue
+                if k == '계좌번호' and (not _valid_account(val) or _is_biz_reg(cand, m, val)):
+                    continue
+                return val
+        for m in _RRN_PLAIN.finditer(cand):
+            if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
+                return m.group(0)
+        for m in _CARD_PLAIN.finditer(cand):
+            if _valid_luhn(m.group(1)):
+                return m.group(1)
     return ''
 
 

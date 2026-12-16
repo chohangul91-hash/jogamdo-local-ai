@@ -305,6 +305,48 @@ t('지어낸 말: 따옴표 인용과 근거와 반대인 문장은 확인 대�
   assert.ok(!clean.m.check.b.some(x => /반대로|따온 말|인용/.test(x.kind)) && !clean.m.notes.join('\n').includes('같은 말을 찾지 못한'), JSON.stringify([clean.m.check.b, clean.m.notes]));
 });
 
+t('후속 대화(fresh=false): 허위 인정·화자 뒤바뀜·별표 단독 인용을 검증하고 저장을 잠근다', async () => {
+  const verifyRegCalls = [];
+  let turn = 0;
+  const s = await open({
+    model: () => {
+      turn++;
+      return '피신고인은 욕설을 인정하였다. 가명갑은 "업무 지시 발언은 했습니다"고 진술하였다. 별표 9에 따른다.';
+    },
+    api: (url, body) => {
+      if (url === '/api/skills') return { available: true, tag: 'v0.2.5' };
+      if (url === '/api/skills/verify-regs') {
+        verifyRegCalls.push(body);
+        return { problems: ['[WARN] 등록 규정에 없는 별표: 별표 9'] };
+      }
+      return null;
+    },
+  });
+  s.ctx.__case = CASE;
+  s.run(`{
+    SKILLS = { available: true, tag: 'v0.2.5' };
+    const c = {
+      id: uid(), title: '후속검증시험', task: 'analysis', projectId: null,
+      messages: [
+        { role: 'user', content: '초안 작성', attachments: __case },
+        { role: 'assistant', task: 'analysis', content: '기존 분석 초안', check: { checked: 0, missing: [], b: [] } },
+        { role: 'user', content: '진술요지를 보완해줘' }
+      ],
+      lastTaskDocs: __case
+    };
+    state.chats = [c]; currentId = c.id;
+  }`);
+  const msg = await s.run(`runTask(current(), TASKS.find(x => x.id === 'analysis'), document.createElement('div'), '진술요지를 보완해줘', { files: [] })`);
+  assert.equal(turn, 1);
+  assert.ok(msg.check.b.some(x => x.kind === '답에서 찾지 못한 인정'), JSON.stringify(msg.check.b));
+  assert.ok(verifyRegCalls.length === 1 && /별표 9/.test(verifyRegCalls[0].text), JSON.stringify(verifyRegCalls));
+  assert.ok((msg.notes || []).some(n => n.includes('별표 9')), JSON.stringify(msg.notes));
+  s.ctx.__fuMsg = msg;
+  s.run(`{ current().messages.push(__fuMsg); renderMsgs(); }`);
+  const saveBtns = buttons(s, SAVE);
+  assert.ok(saveBtns.length >= 1 && saveBtns.at(-1).disabled === true, '후속 대화에서 허위 인정이 검출되면 저장 단추가 잠겨야 함');
+});
+
 let pass = 0;
 for (const [name, fn] of tests) {
   try {

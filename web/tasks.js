@@ -300,7 +300,7 @@ const TASKS = [
 - 기록에 없는 내용은 추측하거나 지어내지 말고 "첨부된 기록에서 확인되지 않는다"고 분명히 밝힌다.
 - 사용자가 특정 질문 없이 자료만 올린 경우에는 사건 개요·핵심 인물·날짜별 타임라인·쟁점별 핵심 근거를 표와 개조식으로 정리한다.`,
     steps: [
-      { title: '기록 분석 답변', prompt: '위 사건 기록만을 근거로 아래 사용자 질문에 정확하고 구체적으로 답한다. 사실마다 [파일명] 출처를 달고, 질문이 따로 없으면 기록 전체의 핵심 사실·인물·타임라인을 정리한다.' }
+      { title: '기록 분석 답변', verifyClaims: true, requireCites: false, prompt: '위 사건 기록만을 근거로 아래 사용자 질문에 정확하고 구체적으로 답한다. 사실마다 [파일명] 출처를 달고, 질문이 따로 없으면 기록 전체의 핵심 사실·인물·타임라인을 정리한다.' }
     ]
   },
   {
@@ -308,6 +308,8 @@ const TASKS = [
     useRegs: true,
     export: 'analysis',
     next: 'qa_reporter',
+    verifyClaims: true,
+    requireCites: false,
     label: '① 신고서 분석',
     needs: ['신고서', '첨부자료(있으면)'],
     tips: [
@@ -511,6 +513,8 @@ const TASKS = [
     hint: '자료를 첨부하고 "참고인 서면 문답조서 작성해줘"처럼 대상을 적어 보내세요.',
     post: 'qa',
     export: 'qa_written',
+    verifyClaims: true,
+    requireCites: false,
     system: COMMON_RULES + `
 
 ## 이번 업무: 서면 문답조서 작성 (서면 조사용)
@@ -592,7 +596,7 @@ const TASKS = [
 • YYYY. M. D. 피신고인 ○○○ 대면조사
 (조사기관의 접수·배당·조사·자료 요청·회신 같은 절차만, 날짜순으로. 한 줄에 하나.)
 사건 발생, 진정서·신고서 작성, 단체의 공지·징계 같은 사건 내용은 경과에 넣지 않는다.` },
-      { later: later('content', 'basic', 'statements', 'table', 'facts', 'result', 'conclusion', 'measures', 'review', 'records'), title: 'Ⅲ. 신고취지', slot: 'purpose', prompt: `지금은 "Ⅲ. 신고취지"만 쓴다. 제목은 쓰지 않는다.
+      { later: later('content', 'basic', 'statements', 'table', 'facts', 'result', 'conclusion', 'measures', 'review', 'records'), title: 'Ⅲ. 신고취지', slot: 'purpose', verifyClaims: true, requireCites: false, prompt: `지금은 "Ⅲ. 신고취지"만 쓴다. 제목은 쓰지 않는다.
 첫 문단은 "신고인 ○○○(이하 "신고인")은 ~하였다고 주장하면서 이에 대한 조사와 피신고인에 대한 징계를 요청하였다."처럼 신고 내용 전체를 한 문단으로 요약한다.
 쟁점이 여럿이면 가., 나. 번호를 붙여 신고인이 문제 삼은 피신고인의 행위를 하나씩 "~라고 주장하였다"로 쓴다. 상담·진료 같은 피해는 별도 번호로 만들지 않는다. 피신고인의 진술은 여기에 쓰지 않는다.
 신고인이 문답조사에서 조사 대상이나 요청을 줄이거나 바꾸었으면(예: 일부 피신고인 제외, 원하는 조치를 특정) 마지막 문단에 그 내용을 쓰고 "이에 이 사건에서는 ~를 주된 조사 및 판단 대상으로 하였다."로 끝낸다.` },
@@ -676,7 +680,7 @@ const TASKS = [
 다. 피신고인에게 유리한 사실
 피신고인은 다음 날 신고인에게 사과하였다고 진술하였고, 신고인도 사과를 받은 사실을 인정하였다. [신고인 문답조서, 피신고인 문답조서]` },
       { title: 'Ⅴ-1. 결론', slot: 'conclusion', verifyClaims: true, requireCites: true, perIssue: true, issuesOf: 'table', withFacts: 'facts', issuePrompt: conclusionPrompt },
-      { later: later('records'), title: 'Ⅴ-2. 조치사항 / Ⅵ. 검토 의견', prevSlots: ['overview', 'conclusion'], slots: [['measures', '조치사항'], ['review', '검토 의견']], prompt: `지금은 "2. 조치사항"과 "Ⅵ. 검토 의견"만 쓴다. 앞의 "1. 결론"을 그대로 따르고, 결론을 다시 쓰지 않는다. 아래 형식을 그대로 지킨다.
+      { later: later('records'), title: 'Ⅴ-2. 조치사항 / Ⅵ. 검토 의견', prevSlots: ['overview', 'conclusion'], slots: [['measures', '조치사항'], ['review', '검토 의견']], verifyClaims: true, requireCites: false, prompt: `지금은 "2. 조치사항"과 "Ⅵ. 검토 의견"만 쓴다. 앞의 "1. 결론"을 그대로 따르고, 결론을 다시 쓰지 않는다. 아래 형식을 그대로 지킨다.
 === 조치사항 ===
 결론의 쟁점마다 아래 표준 문구 중 맞는 것을 골라 "가.", "나." 번호를 붙여 쓴다. 결론에서 "별도로 판단하지 않는다"로 쓴 부수 사항은 조치사항에 넣지 않는다. ○○ 자리는 사건에 맞게 채우고, 근거 규정 자료에 없는 별표 목·조항은 [확인 필요]로 둔다.
 - 징계요구: 피신고인의 행위는 관련 법령 및 내부 징계양정기준 [적용 조항 확인 필요]에서 정한 ○○에 해당한다. 따라서 관련 규정에 따라 관할 기관의 장에게 관련 단체·부서에 대하여 피신고인 ○○○에 대한 징계를 요구함이 타당하다고 판단된다.

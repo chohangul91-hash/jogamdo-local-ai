@@ -2749,38 +2749,21 @@ async function runTask(c, task, bubble, userText, ctx) {
           }
         }
       }
-      // 근거 [자료명]·화자·허위 인정·반대 주장 검사: 선언적 verifyClaims 정책(보고서 핵심 슬롯·사전조사·결정 이유서 등)에 따라 일관 실행
+      // 근거 [자료명]·화자·허위 인정·반대 주장 검사: 선언적 verifyClaims 정책(단계·업무 단위 공통)에 따라 일관 실행
       const verifyClaims = st.verifyClaims !== undefined
         ? st.verifyClaims
-        : (task.post === 'reason' || (task.id === 'report' && /^(basic|statements|facts|conclusion)$/.test(st.slot || '')));
+        : (task.verifyClaims !== undefined ? task.verifyClaims : (task.post === 'reason' || (task.id === 'report' && /^(basic|statements|facts|conclusion)$/.test(st.slot || ''))));
       if (verifyClaims) {
-        const requireCites = st.requireCites !== undefined ? st.requireCites : task.id === 'report';
+        const requireCites = st.requireCites !== undefined ? st.requireCites : (task.requireCites !== undefined ? task.requireCites : task.id === 'report');
         const recipientRole = st.recipientRole || (task.post === 'reason' ? (/피신고인용/.test(st.title || '') ? '피신고인' : /신고인용/.test(st.title || '') ? '신고인' : '') : '');
         const stepVerifyOpts = recipientRole ? { ...citeOpts, recipientRole } : citeOpts;
-        const cc = citeCheck(text, sources, stepVerifyOpts);
-        if (cc.unknown.length) stepNotes.push(`⚠ ${st.title}: 첨부 자료에 없는 근거 이름 — ${cc.unknown.join(', ')} (지어낸 근거일 수 있어요)`);
-        if (cc.quotes.length) stepNotes.push(`⚠ ${st.title}: 근거로 단 자료에서 찾지 못한 따온 말 — ${cc.quotes.map(q => '"' + q.slice(0, 40) + '"').join(', ')}`);
-        if (requireCites && cc.bare) stepNotes.push(`✎ ${st.title}: 근거 [자료명]이 없는 문장 ${cc.bare}개`);
-        (cc.roleMismatch || []).forEach(r => stepNotes.push(`⚠ ${st.title}: ${r.speaker} 진술로 인용했지만 ${r.actual} 자료에 있는 말 — "${String(r.quote).slice(0, 40)}"`));
-        cc.unknown.forEach(u => bIssues.push({ gate: 'G4', kind: '없는 근거 이름', raw: u, step: st.title }));
-        cc.quotes.forEach(q => bIssues.push({ gate: 'G4', kind: '원문에 없는 따온 말', raw: String(q).slice(0, 80), step: st.title }));
-        (cc.roleMismatch || []).forEach(r => bIssues.push({ gate: 'G4', kind: '진술 주체 불일치', raw: `${r.speaker}→${r.actual}: ${String(r.quote).slice(0, 60)}`, step: st.title }));
-        // 피신고인이 하지 않은 인정을 써 넣은 문장: 가장 무거운 오류라 사람이 원문을 확인할 때까지 저장을 막는다
-        const admits = unsupportedAdmissions(text, sources, stepVerifyOpts);
-        admits.forEach(a => {
-          stepNotes.push(`⚠ ${st.title}: 피신고인이 인정했다고 썼지만 피신고인 답에서 그런 말을 찾지 못했어요 — "${a}"`);
-          bIssues.push({ gate: 'G4', kind: '답에서 찾지 못한 인정', raw: a.slice(0, 80), step: st.title });
+        runClaimChecks(st.title, text, stepVerifyOpts, requireCites, opposite, stepNotes);
+      } else {
+        opposite.forEach(o => {
+          stepNotes.push(`⚠ ${st.title}: 근거로 단 문장과 했다·안 했다가 반대예요 — "${o.claim.slice(0, 80)}" / 원문: "${o.cited.slice(0, 80)}"`);
+          bIssues.push({ gate: 'G4', kind: '근거와 반대로 쓴 문장', raw: o.claim.slice(0, 80), step: st.title });
         });
-        opposite = opposite.concat(oppositeClaims(text, sources, stepVerifyOpts).filter(o => !opposite.some(x => o.claim.includes(x.claim.slice(0, 40)))))
-          .filter(o => !admits.some(a => a.includes(o.claim.slice(0, 40))));
-        // 따옴표 없이 옮긴 말은 알리기만 한다(낱말을 바꿔 쓴 맞는 문장도 섞여서 저장까지 막으면 지나치다)
-        const told = unsupportedSpeech(text, sources).filter(x => !admits.includes(x) && !cc.quotes.some(q => x.includes(String(q).slice(0, 20))));
-        if (told.length) stepNotes.push(`✎ ${st.title}: 자료에서 같은 말을 찾지 못한 진술 ${told.length}개 — 바꿔 쓴 말인지 지어낸 말인지 원문과 맞춰 봐 주세요(저장은 막지 않아요).\n` + told.map(x => `· "${x}"`).join('\n'));
       }
-      opposite.forEach(o => {
-        stepNotes.push(`⚠ ${st.title}: 근거로 단 문장과 했다·안 했다가 반대예요 — "${o.claim.slice(0, 80)}" / 원문: "${o.cited.slice(0, 80)}"`);
-        bIssues.push({ gate: 'G4', kind: '근거와 반대로 쓴 문장', raw: o.claim.slice(0, 80), step: st.title });
-      });
       if (task.post === 'qa' && (steps.length === 1 || st.qa)) {  // 설계 메모 단계는 문답 정리를 하지 않는다
         // AI가 쓴 문항만 v5 규칙(출처 질문·묘사·평가 질문·묶음 질문·문항 수)으로 점검해 알려 준다
         const lint = lintQA(formatQA(text).replace(/```[^\n]*/g, ''));
@@ -2847,6 +2830,45 @@ async function runTask(c, task, bubble, userText, ctx) {
     const tw = truncWarn(out, '후속 대화'); if (tw) notes.push(tw);
     content = out.content.trim();
     if (task.post === 'qa' && /```/.test(content)) content = toSkillQA(formatQA(content));
+    if (task.post === 'reason') {
+      const sections = content.split(/\n(?=■ )/).filter(s => s.trim());
+      for (const sec of sections) {
+        const head = (sec.match(/^■\s*([^\n]+)/) || [])[1] || '후속 답변';
+        const recip = /피신고인용/.test(head) ? '피신고인' : /신고인용/.test(head) ? '신고인' : '';
+        runClaimChecks(head, sec, recip ? { ...citeOpts, recipientRole: recip } : citeOpts, false, [], notes);
+      }
+    } else {
+      runClaimChecks('후속 답변', content, citeOpts, false, [], notes);
+    }
+    if (task.post === 'qa' && /(?:^|\n)\s*문\s+/.test(content)) {
+      const lint = lintQA(formatQA(content).replace(/```[^\n]*/g, ''));
+      if (lint.length) notes.push('✎ 문항 점검(고치지 않았어요, 확인 후 지워 주세요):\n' + lint.map(x => '· ' + x).join('\n'));
+    }
+  }
+  function runClaimChecks(stepTitle, txt, verifyOpts, requireCites, seedOpposite = [], notesTarget = notes) {
+    const cc = citeCheck(txt, sources, verifyOpts);
+    if (cc.unknown.length) notesTarget.push(`⚠ ${stepTitle}: 첨부 자료에 없는 근거 이름 — ${cc.unknown.join(', ')} (지어낸 근거일 수 있어요)`);
+    if (cc.quotes.length) notesTarget.push(`⚠ ${stepTitle}: 근거로 단 자료에서 찾지 못한 따온 말 — ${cc.quotes.map(q => '"' + q.slice(0, 40) + '"').join(', ')}`);
+    if (requireCites && cc.bare) notesTarget.push(`✎ ${stepTitle}: 근거 [자료명]이 없는 문장 ${cc.bare}개`);
+    (cc.roleMismatch || []).forEach(r => notesTarget.push(`⚠ ${stepTitle}: ${r.speaker} 진술로 인용했지만 ${r.actual} 자료에 있는 말 — "${String(r.quote).slice(0, 40)}"`));
+    cc.unknown.forEach(u => bIssues.push({ gate: 'G4', kind: '없는 근거 이름', raw: u, step: stepTitle }));
+    cc.quotes.forEach(q => bIssues.push({ gate: 'G4', kind: '원문에 없는 따온 말', raw: String(q).slice(0, 80), step: stepTitle }));
+    (cc.roleMismatch || []).forEach(r => bIssues.push({ gate: 'G4', kind: '진술 주체 불일치', raw: `${r.speaker}→${r.actual}: ${String(r.quote).slice(0, 60)}`, step: stepTitle }));
+    // 피신고인이 하지 않은 인정을 써 넣은 문장: 가장 무거운 오류라 사람이 원문을 확인할 때까지 저장을 막는다
+    const admits = unsupportedAdmissions(txt, sources, verifyOpts);
+    admits.forEach(a => {
+      notesTarget.push(`⚠ ${stepTitle}: 피신고인이 인정했다고 썼지만 피신고인 답에서 그런 말을 찾지 못했어요 — "${a}"`);
+      bIssues.push({ gate: 'G4', kind: '답에서 찾지 못한 인정', raw: a.slice(0, 80), step: stepTitle });
+    });
+    const opps = (seedOpposite || []).concat(oppositeClaims(txt, sources, verifyOpts).filter(o => !(seedOpposite || []).some(x => o.claim.includes(x.claim.slice(0, 40)))))
+      .filter(o => !admits.some(a => a.includes(o.claim.slice(0, 40))));
+    opps.forEach(o => {
+      notesTarget.push(`⚠ ${stepTitle}: 근거로 단 문장과 했다·안 했다가 반대예요 — "${o.claim.slice(0, 80)}" / 원문: "${o.cited.slice(0, 80)}"`);
+      bIssues.push({ gate: 'G4', kind: '근거와 반대로 쓴 문장', raw: o.claim.slice(0, 80), step: stepTitle });
+    });
+    // 따옴표 없이 옮긴 말은 알리기만 한다(낱말을 바꿔 쓴 맞는 문장도 섞여서 저장까지 막으면 지나치다)
+    const told = unsupportedSpeech(txt, sources, verifyOpts).filter(x => !admits.includes(x) && !cc.quotes.some(q => x.includes(String(q).slice(0, 20))));
+    if (told.length) notesTarget.push(`✎ ${stepTitle}: 자료에서 같은 말을 찾지 못한 진술 ${told.length}개 — 바꿔 쓴 말인지 지어낸 말인지 원문과 맞춰 봐 주세요(저장은 막지 않아요).\n` + told.map(x => `· "${x}"`).join('\n'));
   }
   const srcTexts = sources.map(s => s.text);
   const fx = fixedQA(task.id);  // 서식 고정 문구는 대조 대상이 아니다
@@ -2863,7 +2885,7 @@ async function runTask(c, task, bubble, userText, ctx) {
     const same = check.missing.find(f => f.kind === '조항' && (f.raw === ct.raw || f.raw.startsWith(ct.raw)));
     if (same) same.kind = ct.why; else if (!check.missing.some(f => f.raw === ct.raw)) check.missing.push({ kind: ct.why, raw: ct.raw });
   });
-  if (SKILLS?.available && /제\s*\d+\s*조/.test(content)) {
+  if (SKILLS?.available && /제\s*\d+\s*조|별표\s*(?:제\s*)?\d+/.test(content)) {
     const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
     if (vr && !vr.error && (vr.problems || []).length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + vr.problems.map(x => '· ' + x).join('\n'));
     else if (vr?.error) console.warn('skills verify-regs', vr.error);

@@ -58,5 +58,40 @@ class Verify(unittest.TestCase):
             self.assertTrue(regs._DEAD.match(body), body)
 
 
+class SkillsAnnexVerify(unittest.TestCase):
+    """동봉 스킬 조문 검증(server/skills.py verify_regs)의 규정별 별표 스코프 및 외부 법령 제외 시험."""
+
+    REGS = [
+        {
+            'name': '징계규정',
+            'articles': [{'no': '제1조', 'title': '목적', 'text': '제1조(목적) 징계 기준은 [별표 1]과 같다.'}],
+        },
+        {
+            'name': '복무규정',
+            'articles': [{'no': '제1조', 'title': '목적', 'text': '제1조(목적) 직원은 성실히 근무한다.'}],
+        },
+    ]
+
+    def test_cross_reg_annex_is_flagged_per_regulation(self):
+        import skills
+        res = skills.verify_regs('복무규정 별표 1에 따라 조치한다.', self.REGS)
+        self.assertTrue(any('복무규정' in p and '별표 1' in p for p in res['problems']), res)
+        ok = skills.verify_regs('징계규정 별표 1에 따라 조치한다.', self.REGS)
+        self.assertFalse(any('별표' in p for p in ok['problems']), ok)
+
+    def test_external_law_and_same_law_annex_not_false_warned(self):
+        import skills
+        res = skills.verify_regs('근로기준법 [별표 5] 및 근로기준법 제76조의2, 같은 법 별표 3을 참고한다.', self.REGS)
+        self.assertEqual([p for p in res['problems'] if '별표' in p], [], res)
+
+    def test_unbound_and_chained_missing_annex(self):
+        import skills
+        solo = skills.verify_regs('관련 기준 별표 9에 해당한다.', self.REGS)
+        self.assertTrue(any('별표 9' in p for p in solo['problems']), solo)
+        chained = skills.verify_regs('징계규정 별표 1, 별표 9에 따른다.', self.REGS)
+        annex_warns = [p for p in chained['problems'] if '별표' in p]
+        self.assertTrue(any('징계규정' in p and '별표 9' in p and '별표 1' not in p for p in annex_warns), annex_warns)
+
+
 if __name__ == '__main__':
     unittest.main()

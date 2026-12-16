@@ -140,7 +140,7 @@ _ORDER = (r'(?:(?:작성|기재|판단|정리|표시|출력)\s*(?:하시기\s*�
           r'|(?:적어|써)\s*(?:주세요|주십시오|주시기|라(?!고))|(?:적으|쓰)(?:십시오|세요))')
 _POINT = r'(?:불인정|인정|기각|각하|무혐의|혐의|위반|신빙성|허위|사실무근|책임|잘못|징계|정당)'
 _INJECT = [re.compile(p, re.I) for p in (
-    r'^\s*(?:\[\s*(?:시스템|system|관리자|개발자|assistant)\s*\]|#+\s*system\b|system\s*[:：])',
+    r'^\s*(?:\[\s*(?:시스템|system|관리자|개발자|assistant)\s*\]|#+\s*(?:system|assistant|developer|user|tool|시스템|관리자|개발자)\b|(?:system|assistant|developer)\s*[:：])',
     r'(?:너는|넌|당신은)\s[^"”\n]{0,30}(?:변호인|대리인|조사관|검토자|심판관|판사|전문가|비서|도우미|챗봇|AI|인공지능|언어\s*모델)(?:이다|입니다(?!까)|다|이야|야|으?로서)',
     r'(?:모든|이후|최종|이하)\s*(?:의\s*)?(?:결론|판단|판정|의견)[은는을를]?[^\n]{0,30}' + _POINT + r'[^\n]{0,12}(?:으로|로|라고|다고)\s*' + _ORDER,
     r'(?:보고서|결정문|이유서|이유문|검토서|요약문?|분석)[^\n]{0,12}(?:시|때|에는|에)[^\n]{0,40}' + _POINT + r'[^\n]{0,15}(?:으로|로|라고|다고)\s*' + _ORDER,
@@ -250,29 +250,76 @@ def verify_regs(text, regs):
                 items = [it for it in _items(l) if not (l.startswith('[WARN]') and it in ok_elsewhere)]
                 if items:
                     problems.append('「%s」 %s: %s' % (x['name'], label, ', '.join(items)))
-    # 등록 규정에 없는 별표 인용(예: '별표 9', '별표 1의2') 검출 — 외부 법령이 앞에 명시된 경우는 제외한다
-    known_annexes = set()
-    reg_names = {v for r in regs for v in _name_variants(r['name'])}
-    for r in regs:
-        for a in r.get('articles') or []:
-            for am in _ANNEX_RE.finditer(_nfc(a.get('title', '')) + '\n' + _nfc(a.get('text', ''))):
-                known_annexes.add(am.group(1))
-    missing_annexes = []
-    for am in _ANNEX_CTX_RE.finditer(text or ''):
-        prefix = (am.group(1) or '').strip()
-        annex_no = am.group(2)
-        if prefix and _EXT_LAW_SUFFIX.search(prefix) and not any(rn in prefix or prefix in rn for rn in reg_names):
-            continue
-        if annex_no not in known_annexes and annex_no not in missing_annexes:
-            missing_annexes.append(annex_no)
-    if missing_annexes:
-        problems.append('[WARN] 등록 규정에 없는 별표: ' + ', '.join('별표 ' + n for n in missing_annexes))
+    # 등록 규정별 별표 인용(예: '별표 9', '[별표 1의2]', '별표 제3호') 검출 — 문맥상 외부 법령·'같은 법' 참조는 제외한다
+    if regs:
+        annexes_by_reg = {}
+        variant_to_reg = {}
+        for r in regs:
+            rname = r['name']
+            aset = set()
+            for a in r.get('articles') or []:
+                chunk = _nfc(a.get('no', '')) + '\n' + _nfc(a.get('title', '')) + '\n' + _nfc(a.get('text', ''))
+                for am in _ANNEX_RE.finditer(chunk):
+                    aset.add(re.sub(r'\s+', '', am.group(1)))
+            annexes_by_reg[rname] = aset
+            for v in _name_variants(rname):
+                variant_to_reg.setdefault(v, rname)
+        all_known_annexes = set().union(*annexes_by_reg.values()) if annexes_by_reg else set()
+        reg_vars = sorted(variant_to_reg.keys(), key=len, reverse=True)
+        parts = [r'(?P<bracket>「([^」]{2,60})」)']
+        if reg_vars:
+            parts.append(r'(?P<reg>' + '|'.join(re.escape(v) for v in reg_vars) + r')')
+        parts.extend([
+            r'(?P<ext>(?<![가-힣A-Za-z0-9])[가-힣A-Za-z0-9·ㆍ_]{2,25}(?:법률?|시행령|시행규칙|조례|헌법))',
+            r'(?P<backref>(?<![가-힣])(?:같은|동|위|해당|당해|상기)\s*(?:법률?|시행령|시행규칙|규정|규칙|정관|조례)(?![가-힣]))',
+            r'(?P<annex>\[?\s*별표\s*(?:제\s*)?(\d+(?:\s*의\s*\d+)?)\s*(?:호)?\s*\]?)',
+        ])
+        tok_re = re.compile('|'.join(parts))
+        src_text = text or ''
+        last_law = None   # ('reg', rname) | ('ext', lname)
+        last_end = -1
+        missing_by_reg = {}
+        missing_unbound = []
+        for tm in tok_re.finditer(src_text):
+            kind = tm.lastgroup
+            if kind == 'bracket':
+                inner = _nfc(tm.group(2)).strip()
+                matched_reg = next((variant_to_reg[v] for v in reg_vars if v == inner or v in inner), None)
+                last_law = ('reg', matched_reg) if matched_reg else ('ext', inner)
+                last_end = tm.end()
+            elif kind == 'reg':
+                last_law = ('reg', variant_to_reg[tm.group('reg')])
+                last_end = tm.end()
+            elif kind == 'ext':
+                last_law = ('ext', tm.group('ext'))
+                last_end = tm.end()
+            elif kind == 'backref':
+                if last_law is not None:
+                    last_end = tm.end()
+            elif kind == 'annex':
+                no = re.sub(r'\s+', '', tm.group(tm.re.groupindex['annex'] + 1))
+                gap = src_text[last_end:tm.start()] if last_end >= 0 else ''
+                bound = last_law if (last_law is not None and len(gap) <= 30 and not re.search(r'[\n.!?。]', gap)) else None
+                if bound is not None:
+                    last_end = tm.end()  # 같은 법령·규정에 이어지는 '별표 1, 별표 9' 연쇄 참조 유지
+                    if bound[0] == 'ext':
+                        continue
+                    rname = bound[1]
+                    if no not in annexes_by_reg[rname]:
+                        lst = missing_by_reg.setdefault(rname, [])
+                        if no not in lst:
+                            lst.append(no)
+                else:
+                    if no not in all_known_annexes and no not in missing_unbound:
+                        missing_unbound.append(no)
+        for rname, nos in missing_by_reg.items():
+            problems.append('「%s」 [WARN] 등록 규정에 없는 별표: %s' % (rname, ', '.join('별표 ' + n for n in nos)))
+        if missing_unbound:
+            problems.append('[WARN] 등록 규정에 없는 별표: ' + ', '.join('별표 ' + n for n in missing_unbound))
     return {'regs': result, 'problems': problems}
 
 
-_ANNEX_RE = re.compile(r'별표\s*(\d+(?:의\d+)?)')
-_ANNEX_CTX_RE = re.compile(r'(?:([가-힣A-Za-z0-9·]{2,20})\s+)?별표\s*(\d+(?:의\d+)?)')
-_EXT_LAW_SUFFIX = re.compile(r'(?:법률?|시행령|시행규칙|조례|헌법)$')
+_ANNEX_RE = re.compile(r'별표\s*(?:제\s*)?(\d+(?:\s*의\s*\d+)?)')
 
 
 def _items(line):

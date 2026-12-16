@@ -996,7 +996,8 @@ function mentionOnly(quote, after, pool) {
 const RETOLD = /^["”'’]?[^.!?。,"“\n]{0,20}?(?:말|발언|욕설|폭언|소리|고함|지시|요구|이야기|얘기|언급|표현|협박|하였|했|들었)[^.!?。,"“\n]{0,15}?(?:다고|다는|것으로)\s*[^.!?。,"“\n]{0,12}?(진술|주장|신고|기재|제보|확인|답|적)/;
 const CITE_REF_RE = /\[([^\[\]\n]{2,160})\]|\(근거\s*[:：]([^()\n]+)\)/g;
 const TOPIC_JOSA_RE = /^(?:께서는|께서도|[은는도])$/;
-const TELLER_JOSA_RE = /^(?:께서는|께서도|[은는])$/;
+const TELLER_JOSA_RE = /^(?:께서는|께서도|[은는도])$/;
+const ROLE_WORD_RE = /^(?:피?신고인|참고인|피해자|관계인|목격자|진술인|진정인|피진정인|고소인|피고소인|작성자|담당자|조사관|위원회|기관|소속|성명|이름)$/;
 function extractCitedFiles(line, sources) {
   return [...String(line || '').matchAll(CITE_REF_RE)]
     .map(m => m[1] || m[2])
@@ -1004,12 +1005,48 @@ function extractCitedFiles(line, sources) {
     .map(p => citeMatch(p, sources))
     .filter(Boolean);
 }
+function partyRoleNames(sources = []) {
+  const seen = new Map();
+  const add = (name, role) => {
+    const n = String(name || '').normalize('NFC').trim();
+    if (!/^[가-힣]{2,4}$/.test(n) || NOT_NAMES.has(n) || GENERIC.has(n) || ROLE_WORD_RE.test(n)) return;
+    if (!seen.has(n)) seen.set(n, new Set());
+    seen.get(n).add(role);
+  };
+  const rolePats = [
+    ['신고인', /(?:^|[\n|,\s])(?:신고인|진정인|고소인)\s*(?:성명)?\s*[:：|]\s*([가-힣]{2,4})(?=[\s()（）/,|]|$)/gm],
+    ['신고인', /(?:신고인|진정인|고소인)\s*[(（]\s*([가-힣]{2,4})\s*[)）]/g],
+    ['신고인', /(?:^|[\n|,])\s*(?:신고인|진정인|고소인)\s+([가-힣]{2,4})(?=\s*(?:[()（）/,|\n]|$))/gm],
+    ['피신고인', /(?:^|[\n|,\s])(?:피신고인|피진정인|피고소인)\s*(?:성명)?\s*[:：|]\s*([가-힣]{2,4})(?=[\s()（）/,|]|$)/gm],
+    ['피신고인', /(?:피신고인|피진정인|피고소인)\s*[(（]\s*([가-힣]{2,4})\s*[)）]/g],
+    ['피신고인', /(?:^|[\n|,])\s*(?:피신고인|피진정인|피고소인)\s+([가-힣]{2,4})(?=\s*(?:[()（）/,|\n]|$))/gm],
+    ['참고인', /(?:^|[\n|,\s])(?:참고인|목격자|관계인)\s*(?:성명)?\s*[:：|]\s*([가-힣]{2,4})(?=[\s()（）/,|]|$)/gm],
+    ['참고인', /(?:참고인|목격자|관계인)\s*[(（]\s*([가-힣]{2,4})\s*[)）]/g],
+    ['참고인', /(?:^|[\n|,])\s*(?:참고인|목격자|관계인)\s+([가-힣]{2,4})(?=\s*(?:[()（）/,|\n]|$))/gm],
+  ];
+  for (const s of sources || []) {
+    const t = String(s?.text || '').normalize('NFC');
+    if (!t) continue;
+    for (const [role, re] of rolePats) {
+      for (const m of t.matchAll(re)) add(m[1], role);
+    }
+    const docRole = inferSourceRole(s, sources);
+    if (/^(?:피?신고인|참고인)$/.test(docRole)) {
+      for (const m of t.matchAll(/(?:^|\n|\|)\s*(?:진술인|작성자|성\s*명|응답자|피조사자)\s*(?:성명)?\s*[:：|]\s*([가-힣]{2,4})(?=[\s()（）/,|]|$)/gm)) {
+        add(m[1], docRole);
+      }
+    }
+  }
+  const out = new Map();
+  for (const [name, roles] of seen) if (roles.size === 1) out.set(name, [...roles][0]);
+  return out;
+}
 function quoteSpeaker(before, after = '', opts = {}) {
   const recip = /^(?:신고인|피신고인)$/.test(opts?.recipientRole || '') ? opts.recipientRole : '';
-  const norm = w => (w === '목격자' || w === '관계인') ? '참고인' : (w === '귀하' && recip) ? recip : w;
-  const whoPat = recip
-    ? /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인|귀하)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(께서는|께서도|께서|은|는|이|가)(?![가-힣])/g
-    : /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(께서는|께서도|께서|은|는|이|가)(?![가-힣])/g;
+  const roleMap = opts?.partyNames instanceof Map ? opts.partyNames : partyRoleNames(opts?.sources || []);
+  const norm = w => roleMap.get(w) || ((w === '목격자' || w === '관계인') ? '참고인' : (w === '귀하' && recip) ? recip : w);
+  const alt = ['피신고인', '신고인', '참고인', '목격자', '관계인', ...(recip ? ['귀하'] : []), ...[...roleMap.keys()].sort((a, b) => b.length - a.length)].join('|');
+  const whoPat = new RegExp(`(?<![가-힣])(${alt})(?:\\s*측)?(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*(?:${PERSON_TITLE}|씨|님))?\\s*(께서는|께서도|께서|은|는|도|이|가)(?![가-힣])`, 'g');
   const who = [...before.slice(-100).replace(/^[^]*[.!?。]\s/, '').matchAll(whoPat)];
   const last = norm(who.at(-1)?.[1] || '');
   const told = after.match(RETOLD);
@@ -1021,6 +1058,8 @@ function quoteSpeaker(before, after = '', opts = {}) {
 function citeCheck(text, sources, opts = {}) {
   const out = { cited: 0, bare: 0, unknown: [], quotes: [] };
   const PARTY = /^(?:피?신고인|참고인)$/;
+  const partyNames = partyRoleNames(sources);
+  const qOpts = { ...opts, partyNames };
   for (const raw of text.normalize('NFC').split('\n')) {
     const l = raw.trim();
     const hasQuote = /["“'‘『]/.test(l);
@@ -1042,7 +1081,7 @@ function citeCheck(text, sources, opts = {}) {
         const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
         if (!files.some(f => findQuote(q, [f]).some(h => !h.ask))) { if (!mentionOnly(q, after, files)) out.quotes.push(q); continue; }
         // 따온 말은 있으나 말한 사람이 뒤바뀐 경우(신고인·피신고인·참고인 역할 불일치)
-        const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, opts);
+        const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, qOpts);
         const hits = files.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) }))).filter(h => !h.ask);
         if (PARTY.test(speaker) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
           out.quotes.push(q);
@@ -1056,15 +1095,14 @@ function citeCheck(text, sources, opts = {}) {
         // (2) 원문 화자와 본문 화자의 역할 불일치를 검출한다
         for (const q of lineQuotes) {
           const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
-          const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, opts);
-          if (!PARTY.test(speaker)) continue;
           const allHits = sources.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) })));
           const hits = allHits.filter(h => !h.ask);
           if (allHits.length && !hits.length) {
             if (!mentionOnly(q, after, sources)) out.quotes.push(q);
             continue;
           }
-          if (hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
+          const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, qOpts);
+          if (PARTY.test(speaker) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
             out.quotes.push(q);
             (out.roleMismatch = out.roleMismatch || []).push({ quote: q, speaker, actual: hits[0].detailRole });
           }
@@ -1375,10 +1413,11 @@ const PARTY = '피신고인|신고인|참고인|피해자|관계인|목격자|�
 const respondentNames = sources => [...new Set(sources.filter(s => sourceRole(s, sources) === '피신고인').flatMap(s => [...s.text.matchAll(/(?:진술인|피신고인|성\s*명)\s*[:：]?\s*([가-힣]{2,4})(?=[\s(,]|$)/gm)].map(m => m[1])))];
 // 문장마다 누구의 말로 적혔는지 함께 준다. 문장에 주어가 없으면 "나. 피신고인 (정다온)" 같은 바로 위 소제목의 사람으로 본다
 function attributed(text, sources, opts = {}) {
-  const names = respondentNames(sources);
+  const roleMap = new Map(partyRoleNames(sources));
+  for (const n of respondentNames(sources)) if (!roleMap.has(n)) roleMap.set(n, '피신고인');
   const recip = /^(?:신고인|피신고인)$/.test(opts?.recipientRole || '') ? opts.recipientRole : '';
-  const whoList = [PARTY, ...(recip ? ['귀하'] : []), ...names];
-  const who = new RegExp(`(${whoList.join('|')})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(께서는|께서도|께서|은|는|도|이|가)(?=[\\s,])`, 'g');
+  const whoList = [PARTY, ...(recip ? ['귀하'] : []), ...[...roleMap.keys()].sort((a, b) => b.length - a.length)];
+  const who = new RegExp(`(?<![가-힣])(${whoList.join('|')})(?:\\s*측)?(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*(?:${PERSON_TITLE}|씨|님))?(께서는|께서도|께서|은|는|도|이|가)(?=[\\s,])`, 'g');
   const head = new RegExp(`^(?:[가-하]|\\d{1,2}|[①-⑮])\\s*[.)]?\\s*(${PARTY})\\s*(?:\\(|[가-힣]{2,4}\\)?\\s*$|$)`);
   let under = '';
   return sentencesOf(text).map(raw => {
@@ -1388,12 +1427,34 @@ function attributed(text, sources, opts = {}) {
     const speaker = at => {
       const subj = [...line.slice(0, at).matchAll(who)];
       const topics = subj.filter(x => TOPIC_JOSA_RE.test(x[2]));
-      const main = topics.at(-1) || (above ? null : subj.at(-1));  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
-      const sure = main ? (TOPIC_JOSA_RE.test(main[2]) || (main[2] === '께서' && subj.length === 1)) : true;
-      return main ? { who: names.includes(main[1]) ? '피신고인' : (main[1] === '귀하' && recip) ? recip : main[1], from: main.index + main[0].length, sure } : { who: above, from: 0, sure: true };  // sure: '이/가'는 말 속의 주어일 수 있다
+      const hon = subj.filter(x => x[2] === '께서');
+      const main = topics.at(-1) || hon.at(-1) || (above ? null : subj.at(-1));  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
+      const sure = main
+        ? (TOPIC_JOSA_RE.test(main[2]) || main[2] === '께서' || (subj.length === 1 && !/(?:^|[.!?。,]\s*)[가-힣]{2,8}(?:께서는|께서도|[은는])\s/.test(line.slice(0, main.index))))
+        : true;
+      const rawWho = main ? main[1] : '';
+      const normWho = roleMap.get(rawWho) || ((rawWho === '귀하' && recip) ? recip : (rawWho === '목격자' || rawWho === '관계인' ? '참고인' : rawWho));
+      return main ? { who: normWho, from: main.index + main[0].length, sure } : { who: above, from: 0, sure: true };  // sure: '이/가'는 말 속의 주어일 수 있다
     };
     return { raw, line, speaker };
   });
+}
+
+// 조건·가정·의문·직접 부정·판단 유보("인정하였다고 보기 어렵다", "인정한 바 없다", "인정하였다면", "인정하였는지 여부")처럼
+// 단정적 진술·인정이 아닌 구절은 허위 인정·반대 주장 오탐에서 제외한다.
+function isNonAssertiveClause(line, start, end) {
+  const before = line.slice(0, start).replace(/^[^]*[.!?。]\s*/, '');
+  if (/(?:^|[\s,])(?:만약|만일|가령|설령)\s/.test(before)) return true;
+  const rawTail = line.slice(end, end + 60);
+  const cut = rawTail.search(/[.!?。]|(?:으나|지만|는데|하고|하였고|했고|하며|하였으며|으며|,\s)/);
+  const tail = (cut >= 0 ? rawTail.slice(0, cut) : rawTail).trim();
+  if (!tail) return false;
+  const frame = '(?:(?:으?로|의)\\s*(?:진술|답변?|말|주장|표현|태도|내용|해명)(?:[가을를은는도]|\\s*(?:하였|했|한|하|보였|보이))?\\s*)?';
+  if (new RegExp('^' + frame + '(?:하?지|지)\\s*(?:않|아니하|못)').test(tail)) return true;
+  if (/^(?:[은는이가도]|의\s*(?:진술|말|답변?|내용|자료|근거)[은는이가도]?)?\s*(?:확인되지\s*않|인정되지\s*않|찾을\s*수\s*없|없[다으]|아니[다며]|어렵|불분명)/.test(tail)) return true;
+  if (new RegExp('^' + frame + '(?:하였|했|한|하는|할|하|였|었|았)?(?:[다라냐]고|다는|라는)?\\s*(?:(?:진술|답변?|말|주장)[은는이가도]?\\s*)?(?:보기\\s*어렵|보기는\\s*어렵|볼\\s*(?:수\\s*없|(?:만한\\s*)?(?:자료|근거|정황|사정|증거)[가은는도]?\\s*(?:없|부족|확인되지\\s*않|인정되지\\s*않|찾을\\s*수\\s*없))|단정(?:하기|할\\s*수)\\s*(?:어렵|없)|판단(?:하기|할\\s*수)\\s*(?:어렵|없)|인정(?:하기|할\\s*수)\\s*(?:어렵|없)|확인되지\\s*않|인정되지\\s*않|(?:자료|근거)[가은는도]?\\s*(?:없|부족|확인되지\\s*않))').test(tail)) return true;
+  if (/^(?:하였|했|한|하는|할|하|였|었|았)?(?:[다라냐]고\s*)?(?:하?더라도|다면|라면|으면|을\s*경우|할\s*경우|한\s*경우|는지\s*여부|인지\s*여부|여부(?:[가을를은는에]|\s|$))/.test(tail)) return true;
+  return false;
 }
 
 // 결과물이 "피신고인은 …을 인정하였다"(또는 "맞다고 진술하였다")라고 썼는데 피신고인 답에서 그런 말을 찾지 못한 문장을 고른다.
@@ -1406,8 +1467,10 @@ function unsupportedAdmissions(text, sources, opts = {}) {
   const denied = pick(b => answerClauses(b.text).filter(deniesAct));
   const stated = pick(b => answerClauses(b.text).filter(c => !deniesAct(c) && !aboutOther(c)));  // 다툼 없는 설명("업무 지시 발언은 했습니다")
   const out = [];
+  const ADMIT_RE = /(?<![불미])(?:인정|시인|자인|자백|수긍)(?:하였|했|하고|하며|하면서|하나|하지만|한다|한\s*(?:바|점|사실)|하는\s*(?:취지|진술|답)|함)|(?:맞다|사실이라|사실이\s*있다)고\s*(?:진술|답|인정|밝혔|밝히|말|설명)|(?:부인|부정|반박)하지\s*(?:않|아니하)|(?:인정|시인)하지\s*않을\s*수\s*없|잘못을\s*(?:빌|시인|인정)|책임을\s*통감|(?:언행|잘못|행위|발언|사실|주장)[^.!?。\n,]{0,24}(?:받아들였|받아들이|수용하였|수용했)/g;
   for (const { line, speaker } of attributed(text, sources, opts)) {
-    for (const m of line.matchAll(/(?<![불미])(?:인정|시인|자인|자백|수긍)(?:하였|했|하고|하며|하면서|하나|하지만|한다|한\s*(?:바|점|사실)|하는\s*(?:취지|진술|답)|함)|(?:맞다|사실이라)고\s*(?:진술|답|인정)|잘못을\s*(?:빌|시인|인정)/g)) {
+    for (const m of line.matchAll(ADMIT_RE)) {
+      if (isNonAssertiveClause(line, m.index, m.index + m[0].length)) continue;
       const s = speaker(m.index);
       if (s.who !== '피신고인') continue;
       const claim = line.slice(s.from, m.index);
@@ -1425,7 +1488,7 @@ function unsupportedAdmissions(text, sources, opts = {}) {
 // 뜻은 같고 낱말만 바꾼 문장("부끄러웠다" → "수치심을 느꼈다")도 걸리므로, 저장을 막지 않고 원문을 보라고 알리기만 한다.
 const TOLD = /(?:다|자|라|냐)고\s*(?:[가-힣]{1,6}에게\s*|[가-힣]{1,4}\s)?(진술|주장|답|설명|해명|확인|신고|말|발언|협박|소리|통보|지시|언급|위협|폭언)/g;
 const TOLD_IN_PROBE = /진술|주장|답|설명|해명|확인/;  // 조사에서 한 말: 그 사람의 자료에서만 찾는다. 나머지(말·협박 …)는 남이 전할 수 있어 자료 전체에서 찾는다
-const THIN_WORD = /^(?:이렇|그렇|저렇|사실|관련|당시|대하|대해|관하|관한|이에|이를|그리|다만|또한|위와|경우|때문|정도|이후|이전|이하|이라|것은|것이|맞다|맞는|있었|있다|있는|없었|없다|없는|하였|했다|하지|않았|않는|않은|되었|된다|신고인|피신고|참고인|자신|본인|해당|여부|사항|내용|따라|통해|같은|같다|말한|말을|말하|의해|위해|모두|함께|직접|전혀|과정|차례|당하|당한|당했|받았|받은|받지|받고|부당|대우|피해|행위|행동|발언|혐의|전부|일부|부인|인정|시인|목격|장면|사용|공정|정당)/;
+const THIN_WORD = /^(?:이렇|그렇|저렇|사실|관련|당시|대하|대해|관하|관한|이에|이를|그리|다만|또한|위와|경우|때문|정도|이후|이전|이하|이라|것은|것이|맞다|맞는|있었|있다|있는|있습|없었|없다|없는|없습|하였|했다|했습|하지|합니|입니|않았|않는|않은|않습|되었|된다|됩니|아니|신고인|피신고|참고인|자신|본인|해당|여부|사항|내용|따라|통해|같은|같다|말한|말을|말하|의해|위해|모두|함께|직접|전혀|과정|차례|당하|당한|당했|받았|받은|받지|받고|부당|대우|피해|행위|행동|발언|혐의|전부|일부|부인|인정|시인|목격|장면|사용|공정|정당)/;
 const BENT = new RegExp(`${PAST}|[아어여려은는을지고며게겠]`);  // 밀었·닿은·깎겠: 둘째 글자가 어미라 첫 글자만 남는 낱말
 const wordPool = texts => { const t = texts.join('\n').normalize('NFC'); return { text: squash(t), heads: new Set(t.match(/(?<![가-힣])[가-힣]/g) || []) }; };
 // 글의 뜻이 담긴 낱말(앞 두 글자)과 그중 자료에 없는 것
@@ -1434,12 +1497,12 @@ function lostWords(clause, pool) {
   const words = keyWords(clause);
   return { words, lost: words.filter(w => !pool.text.includes(w) && !(BENT.test(w[1]) && pool.heads.has(w[0]))) };
 }
-function unsupportedSpeech(text, sources) {
+function unsupportedSpeech(text, sources, opts = {}) {
   const flat = list => wordPool(list.map(s => s.text));
   const all = flat(sources), byRole = {};
   const out = [];
   if (!all.text) return out;
-  for (const { line, speaker } of attributed(text, sources)) {
+  for (const { line, speaker } of attributed(text, sources, opts)) {
     let from = 0;
     for (const m of line.matchAll(TOLD)) {
       const s = speaker(m.index), own = TOLD_IN_PROBE.test(m[1]) && s.sure && /^피?신고인$/.test(s.who) ? (byRole[s.who] ??= flat(sources.filter(x => sourceRole(x, sources) === s.who))) : null;
@@ -1473,10 +1536,14 @@ function saysOpposite(claim, citedTexts) {
 // 파일 하나에는 여러 이야기가 있으므로, 그 사람의 답 가운데 낱말이 가장 많이 겹치는 마디들이 모두 반대일 때만 잡는다
 function oppositeClaims(text, sources, opts = {}) {
   const said = new Map(), out = [];
+  const splitClause = c => c.split(/(?<=[가-힣](?:했고|였고|았고|었고|하며|이며|으며|면서|으나|하나|지만|는데|기에|므로)|것이고|것이지|뿐|아니라)[,\s]+/);
   const clausesOf = s => {
     if (!said.has(s)) {
-      const body = s.text.normalize('NFC').split('\n').filter(l => !/^\s*(?:문|Q)\s*[\d.:：)]|^\s*문\s/.test(l)).join('\n');
-      said.set(s, body.split(/\n+/).flatMap(answerClauses).flatMap(c => c.split(/(?<=[가-힣](?:했고|였고|았고|었고|하며|이며|으며|면서|으나|지만|는데|기에|므로)|것이고|것이지|뿐|아니라)[,\s]+/)).map(c => ({ c, words: keyWords(c) })));
+      const blocks = quoteBlocks(s.text).filter(b => !b.ask);
+      said.set(s, blocks.flatMap(b => {
+        const qWords = keyWords(b.question || '');
+        return b.text.split(/\n+/).flatMap(answerClauses).flatMap(splitClause).map(c => ({ c, words: keyWords(c), qWords }));
+      }));
     }
     return said.get(s);
   };
@@ -1487,13 +1554,25 @@ function oppositeClaims(text, sources, opts = {}) {
     const pool = files.length ? files : sources;
     const own = pool.filter(f => (f.role || sourceRole(f, sources)) === who.who);
     for (const whole of own.length ? answerClauses(line.slice(who.from)).filter(c => TOLD_CLAUSE.test(c)) : []) {
-      const parts = whole.replace(/^\([^)]*\)\s*/, '').split(/(?<=[가-힣](?:하며|이며|으며|면서|하고|으나|지만)|것이지|뿐|아니라)[,\s]+/).filter(Boolean);
+      const parts = whole.replace(/^\([^)]*\)\s*/, '').split(/(?<=[가-힣](?:하며|이며|으며|면서|하고|으나|하나|지만)|것이지|뿐|아니라)[,\s]+/).filter(Boolean);
       let matched = false;
       for (const c of parts.reverse()) {
-        const want = keyWords(c.replace(TOLD_CLAUSE, ' '));
-        const near = own.flatMap(clausesOf).map(x => ({ ...x, n: want.filter(w => x.words.includes(w)).length })), best = Math.max(0, ...near.map(x => x.n));
-        const top = near.filter(x => x.n * 2 > best);
-        if (best >= 2 && best * 3 >= want.length && top.every(x => opposed(x.c, c))) { out.push({ claim: line.slice(0, 120), cited: top[0].c }); matched = true; break; }
+        const ci = line.indexOf(c);
+        const tm = c.match(TOLD_CLAUSE);
+        if (ci >= 0 && isNonAssertiveClause(line, ci, ci + (tm ? tm.index + tm[0].length : c.length))) continue;
+        const body = c.replace(/(?:다|라)고\s*(?:진술|주장|답|확인|설명|해명|말)[가-힣]*|(?:부인|인정|시인)(?:하(?!지|기)|한|했)[가-힣]*/g, ' ');
+        const want = keyWords(body);
+        const fullWords = (body.normalize('NFC').match(/[가-힣]{2,}/g) || []).filter(w => !THIN_WORD.test(w));
+        const near = own.flatMap(clausesOf).map(x => {
+          const direct = want.filter(w => x.words.includes(w));
+          const qHit = direct.length ? want.filter(w => !x.words.includes(w) && x.qWords.includes(w)) : [];
+          return { ...x, n: direct.length + qHit.length, direct: direct.length };
+        });
+        const best = Math.max(0, ...near.map(x => x.n));
+        const top = near.filter(x => x.n > 0 && x.n * 2 > best);
+        const hasAdverseHit = x => fullWords.some(fw => ADVERSE.test(fw) && x.words.includes(fw.slice(0, 2)));
+        const enough = (want.length === 1 && best >= 1) || (best >= 2 && best * 3 >= want.length) || (best >= 1 && top.length > 0 && top.every(hasAdverseHit));
+        if (enough && top.length > 0 && top.every(x => opposed(x.c, c))) { out.push({ claim: line.slice(0, 120), cited: top[0].c }); matched = true; break; }
       }
       if (matched) break;
     }
@@ -3611,4 +3690,4 @@ function buildFollowupMessages({ system = '', messages = [], savedDocs = [], sou
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages };
+if (typeof module !== 'undefined') module.exports = { partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages };
