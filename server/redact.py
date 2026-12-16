@@ -47,19 +47,22 @@ ADDR_TAIL = (r'(?:\s*,?\s*(?:[\d-]+(?:번지)?|[가-힣A-Za-z0-9]*' + APT + r'[�
 _BANK = (r'(?:[가-힣A-Za-z]{1,12}(?:은행|뱅크|저축은행|증권|캐피탈)'
          r'|(?:NH|KB|IBK|SC|MG|SH|BNK|DGB|JB|KDB)?\s*(?:농협|수협|신협|새마을금고|우체국|산림조합))')
 _DASH = r'[-\u2010-\u2015\u2212]'
+_RRN_DASH = r'[-\u2010-\u2015\u2212~～]'
 _PHONE_SEP = r'[-\u2010-\u2015\u2212.\s]'
 _PHONE_SEP_OPEN = r'[-\u2010-\u2015\u2212.)\s]'
+_CARD_SEP = r'[-\u2010-\u2015\u2212\s]'
 _BANK_PREFIX = _BANK + r'(?:\s*\([^)\n]{1,15}\))?(?:\s+[가-힣A-Za-z0-9]{1,12}(?:지점|출장소|센터|영업부))?'
-_ACCT_NUM = r'(\d{10,16}|(?:\d{2,6}\s+){2,3}\d{2,6})'
+_ACCT_NUM = r'(\d{10,16}|(?:\d{2,6}\s+){1,3}\d{2,10})'
 RULES = [
-    ('주민등록번호', r'(?<!\d)\d{6}\s*' + _DASH + r'\s*[1-8][\d*●○xX]{6}(?!\d)'),
+    ('주민등록번호', r'(?<!\d)\d{6}\s*' + _RRN_DASH + r'\s*[1-8][\d*●○xX]{6}(?!\d)'),
     ('전화번호', r'(?<!\d)01[016789]' + _PHONE_SEP + r'?\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('전화번호', r'(?<!\d)0[2-6]\d?' + _PHONE_SEP_OPEN + r'\d{3,4}' + _PHONE_SEP + r'?\d{4}(?!\d)'),
     ('이메일', r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'),
+    ('카드번호', r'(?:신용|체크|법인|결제|개인)?카드(?:번호)?\s*[:：]?\s*(\d{4}(?:' + _CARD_SEP + r'?\d{4}){3})(?!\d)'),
     ('계좌번호', r'(?<![\d\-\u2010-\u2015\u2212])\d{2,6}' + _DASH + r'\d{2,6}' + _DASH + r'\d{2,8}(?:' + _DASH + r'\d{1,4})?(?![\d\-\u2010-\u2015\u2212])'),
     ('계좌번호', r'계좌번호\s*[:：]?\s*(?:' + _BANK_PREFIX + r'\s*)?' + _ACCT_NUM + r'(?!\d)'),
     ('계좌번호', r'계좌\s*[:：]\s*(?:' + _BANK_PREFIX + r'\s*)?' + _ACCT_NUM + r'(?!\d)'),
-    ('계좌번호', _BANK_PREFIX + r'\s*(?:계좌(?:번호)?\s*[:：]?\s*)?' + _ACCT_NUM + r'(?!\d)'),
+    ('계좌번호', _BANK_PREFIX + r'\s*(?:계좌(?:번호)?\s*)?[:：]?\s*' + _ACCT_NUM + r'(?!\d)'),
     ('생년월일', r'(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?\s*생'),
     ('생년월일', r'(?<=생년월일)\s*[:：]?\s*(?:19|20)?\d{2}\s*[.년/-]\s*\d{1,2}\s*[.월/-]\s*\d{1,2}\s*[.일]?'),
     # 도로명·지번 주소: (시·도) 구·군·시 + 동·로·길 + 번지, 뒤따르는 아파트명·동·호수까지
@@ -70,6 +73,36 @@ RULES = [
     ('주소', r'(?<!\d)\d{1,4}\s*동\s*\d{1,4}\s*호'),
 ]
 _RRN_PLAIN = re.compile(r'(?<!\d)(\d{2})(\d{2})(\d{2})[ \t]{0,3}([1-8][\d*●○xX]{6})(?!\d)')
+_CARD_PLAIN = re.compile(r'(?<!\d)([34569]\d{3}(?:' + _CARD_SEP + r'?\d{4}){3})(?!\d)')
+
+
+def _valid_account(val):
+    """한국 계좌번호는 총 숫자 10~16자리이므로 날짜(2026-03-05, 8자리)나 짧은 번호쌍을 제외한다."""
+    return 10 <= len(re.sub(r'\D', '', val or '')) <= 16
+
+
+def _valid_luhn(val):
+    """문맥 키워드 없는 단독 16자리 숫자에 대해 Luhn 체크섬을 검증한다."""
+    digits = re.sub(r'\D', '', val or '')
+    if len(digits) != 16:
+        return False
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch)
+        if i % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _valid_rrn_match(val):
+    """물결표(~·～) 구분 주민번호는 앞 6자리가 유효한 생년월일일 때만 인정한다."""
+    if '~' not in val and '～' not in val:
+        return True
+    d = re.sub(r'\D', '', val)
+    return len(d) >= 6 and _valid_yymmdd(d[0:2], d[2:4], d[4:6])
 
 
 def _valid_yymmdd(yy, mm, dd):
@@ -325,13 +358,17 @@ def detect(ocr, progress=lambda done, total: None, missed=None, notes=None):
         for kind, pat in RULES:
             for m in re.finditer(pat, l):
                 val = m.group(1) if m.lastindex else m.group(0)
-                if kind == '계좌번호' and ' ' in val and not re.search(_DASH, val):
-                    if not (10 <= len(re.sub(r'\D', '', val)) <= 16):
-                        continue
+                if kind == '주민등록번호' and not _valid_rrn_match(val):
+                    continue
+                if kind == '계좌번호' and not _valid_account(val):
+                    continue
                 add(val, kind)
         for m in _RRN_PLAIN.finditer(l):
             if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
                 add(m.group(0), '주민등록번호')
+        for m in _CARD_PLAIN.finditer(l):
+            if _valid_luhn(m.group(1)):
+                add(m.group(1), '카드번호')
     for pg in ocr['pages']:
         for kind, val in _field_values(pg):
             if kind == '이름':
@@ -686,12 +723,22 @@ def name_leak(stem, items):
     hit = next((it for it in items if _key(it) in _key(stem)), '')
     if hit:
         return hit
-    m = next((m for k, pat in RULES if k in ('주민등록번호', '전화번호', '이메일') for m in [re.search(pat, stem)] if m), None)
-    if m:
-        return m.group(1) if m.lastindex else m.group(0)
+    for k, pat in RULES:
+        if k not in ('주민등록번호', '전화번호', '이메일', '계좌번호', '카드번호'):
+            continue
+        for m in re.finditer(pat, stem):
+            val = m.group(1) if m.lastindex else m.group(0)
+            if k == '주민등록번호' and not _valid_rrn_match(val):
+                continue
+            if k == '계좌번호' and not _valid_account(val):
+                continue
+            return val
     for m in _RRN_PLAIN.finditer(stem):
         if _valid_yymmdd(m.group(1), m.group(2), m.group(3)):
             return m.group(0)
+    for m in _CARD_PLAIN.finditer(stem):
+        if _valid_luhn(m.group(1)):
+            return m.group(1)
     return ''
 
 

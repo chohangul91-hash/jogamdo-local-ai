@@ -14,31 +14,51 @@ import { fileURLToPath } from 'node:url';
 // 자료별 접두어: 영문·숫자·한글 1~10자. 숫자나 "S+숫자"로 시작할 수 없다(범위 표기 [S001-S003]과 구분)
 const PREFIX_PAT = String.raw`(?!S\d)[A-Za-z가-힣][A-Za-z0-9가-힣]{0,9}`;
 const PREFIX_RE = new RegExp(`^${PREFIX_PAT}$`);
-// [S001], [신고-S001], 목록 [S001, S003], 범위 [S001-S003] · [신고-S001~S003] · [신고-S003, 진술-S010]
-const CITE_TOKEN = String.raw`\[(?:${PREFIX_PAT}-)?S\d+(?:[ \t]*[,~\-–][ \t]*(?:${PREFIX_PAT}-)?S?\d+)*\]`;
+// [S001], [신고-S001], 목록 [S001, S003], 범위 [S001-S003] · [신고-S001~S003] · [신고-S001～S003] · [신고-S003, 진술-S010]
+const CITE_TOKEN = String.raw`\[(?:${PREFIX_PAT}-)?S\d+(?:[ \t]*[,~∼～\-–][ \t]*(?:${PREFIX_PAT}-)?S?\d+)*\]`;
 const ID_ELEMENT_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'g');
 const EXISTING_LINE_CITE_RE = new RegExp(`^[ \\t]*${CITE_TOKEN}`);
 const LINE_CITE_RE = new RegExp(`^([ \\t]*)${CITE_TOKEN}[ \\t]?`, 'gm');
 const INLINE_CITE_RE = new RegExp(`[ \\t]*${CITE_TOKEN}`, 'g');
 const ANY_CITE_BLOCK_RE = new RegExp(CITE_TOKEN, 'g');
+const HAS_CITE_BLOCK_RE = new RegExp(CITE_TOKEN);
 
 // 구분선(---, ***, ___) 줄은 근거 문장이 아니므로 색인하지 않는다
 const THEMATIC_BREAK_RE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-// YAML 머리말 안에 올 수 있는 줄: 빈 줄, 들여쓴 줄, 목록, 주석, "키: 값"
-const YAML_LINE_RE = /^(?:\s*|\s+\S.*|-(?:\s.*)?|#.*|[\w가-힣][\w가-힣 .-]*:(?:\s.*)?)$/;
+// YAML 머리말의 최상위 "키: 값" 줄과 머리말이 아닌 마크다운 제목·고정 판정 줄
+const YAML_KEY_RE = /^[\w가-힣][\w가-힣 .-]*:(?:[ \t].*|[ \t]*)$/;
+const YAML_NON_FRONT_RE = /^(?:#{1,6}[ \t]|최종[ \t]*판정[ \t]*[:：]|조치[ \t]*방향[ \t]*[:：])/;
 
 // 자모가 풀린 한글(NFD, 맥에서 온 글·일부 PDF 추출 글)은 합친다(NFC). 풀린 채로 두면 「[신고-S002]」 같은 위조 표식을 못 찾는다
 function normalize(text) {
   return String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').normalize('NFC');
 }
 
-// 첫 줄 '---' 뒤에 "키: 값" 형태 줄만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
-// 닫는 줄이 없거나 사이에 일반 문장이 있으면 머리말이 아니다(문서 전체가 색인에서 빠지지 않게)
+// 첫 줄 '---' 뒤에 유효한 YAML "키: 값" 구조만 이어지다 '---'로 닫힐 때만 YAML 머리말로 본다.
+// 마크다운 제목(#), 근거 번호 표식([S…]), 고정 줄(최종 판정:/조치 방향:), 키 없는 목록(- …), 키 없는 빈 블록은 머리말이 아니다
 function frontmatterEnd(lines) {
   if (lines[0]?.trim() !== '---') return -1;
+  let hasKey = false;
+  let expectList = false;
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') return i;
-    if (!YAML_LINE_RE.test(lines[i])) return -1;
+    const plain = stripZeroWidth(lines[i]);
+    if (plain.trim() === '---') return hasKey ? i : -1;
+    if (YAML_NON_FRONT_RE.test(plain.trimStart()) || HAS_CITE_BLOCK_RE.test(plain)) return -1;
+    if (/^[ \t]*$/.test(plain)) continue;
+    if (/^[ \t]+\S/.test(plain)) {
+      if (!hasKey) return -1;
+      continue;
+    }
+    if (/^-(?:[ \t].*)?$/.test(plain)) {
+      if (!expectList) return -1;
+      continue;
+    }
+    if (YAML_KEY_RE.test(plain)) {
+      hasKey = true;
+      expectList = /:[ \t]*$/.test(plain);
+      continue;
+    }
+    return -1;
   }
   return -1;
 }
@@ -56,12 +76,15 @@ function classifyLines(lines) {
     const trimmed = lines[i].trim();
     const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
     if (fenceMatch) {
+      const rest = trimmed.slice(fenceMatch[1].length);
       if (!inFence) {
+        // CommonMark: 백틱 코드 펜스의 정보 문자열에는 백틱이 올 수 없다(```inline``` 한 줄 인라인 코드 제외)
+        if (fenceMatch[1][0] === '`' && rest.includes('`')) continue;
         inFence = true;
         fenceChar = fenceMatch[1][0];
         fenceLen = fenceMatch[1].length;
         fenceStart = i + 1;
-      } else if (fenceMatch[1][0] === fenceChar && fenceMatch[1].length >= fenceLen && /^(`{3,}|~{3,})[ \t]*$/.test(trimmed)) {
+      } else if (fenceMatch[1][0] === fenceChar && fenceMatch[1].length >= fenceLen && /^[ \t]*$/.test(rest)) {
         inFence = false;
       }
       kinds[i] = 'fence';
@@ -103,12 +126,19 @@ function tokenIds(token) {
   return ids;
 }
 
-// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함). line 은 1부터
+// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([S​002], [S‎002], [S︎002] 우회 탐지용)
+export const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+export function stripZeroWidth(s) {
+  return String(s || '').replace(ZERO_WIDTH_RE, '');
+}
+
+// 줄마다 들어 있는 [S…] 표식(코드 블록·머리말 포함, 제로폭 문자 우회 포함). line 은 1부터
 export function findIdMarkers(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
   const found = [];
-  lines.forEach((line, idx) => {
+  lines.forEach((rawLine, idx) => {
+    const line = stripZeroWidth(rawLine);
     const lead = line.match(/^[ \t]*/)[0].length;
     for (const m of line.matchAll(ANY_CITE_BLOCK_RE)) {
       found.push({ line: idx + 1, kind: kinds[idx], leading: m.index === lead, token: m[0], ids: tokenIds(m[0]) });
@@ -143,7 +173,7 @@ export function readIndexedLines(text) {
 
 // 인용 표식 하나를 번호 목록으로 펼친다: [진술-S007~S009] → 진술 7·8·9. 범위는 같은 접두어 안에서만
 const FIRST_ID_RE = new RegExp(String.raw`(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
-const NEXT_ID_RE = new RegExp(String.raw`[ \t]*([,~\-–])[ \t]*(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
+const NEXT_ID_RE = new RegExp(String.raw`[ \t]*([,~∼～\-–])[ \t]*(?:(${PREFIX_PAT})-)?S?(\d+)`, 'y');
 const MAX_RANGE = 200;
 export function expandCitation(token) {
   const inner = String(token).slice(1, -1);
@@ -200,13 +230,33 @@ export function checkExistingIds(text, { prefix = '', append = false } = {}) {
     return `기존 표식의 접두어가 지정한 값(${want})과 다릅니다: ${formatLines(foreign.map((m) => m.line))}번째 줄. `
       + '다른 자료의 색인본이거나 접두어를 잘못 지정했습니다.';
   }
+  const rawLines = normalize(text).split('\n');
+  const hiddenMarkerLines = [];
+  for (const lineNo of new Set(body.map((m) => m.line))) {
+    const rawLine = rawLines[lineNo - 1];
+    const rawTokens = [...rawLine.matchAll(ANY_CITE_BLOCK_RE)].map((x) => x[0]);
+    const cleanTokens = [...stripZeroWidth(rawLine).matchAll(ANY_CITE_BLOCK_RE)].map((x) => x[0]);
+    if (rawTokens.length !== cleanTokens.length || rawTokens.some((t, i) => t !== cleanTokens[i])) {
+      hiddenMarkerLines.push(lineNo);
+    }
+  }
+  if (hiddenMarkerLines.length) {
+    return `표식 안에 보이지 않는 제어문자가 들어 있습니다: ${formatLines(hiddenMarkerLines)}번째 줄. `
+      + '위조되었거나 손상된 색인본일 수 있어 색인하지 않았습니다.';
+  }
   const seen = new Map();
   const dup = [];
   for (const m of body) {
-    if (!m.leading || m.ids.length !== 1) continue;
-    const key = m.ids[0].num;
-    if (seen.has(key)) dup.push(seen.get(key), m.line);
-    else seen.set(key, m.line);
+    if (!m.leading) continue;
+    const expanded = expandCitation(m.token);
+    if (expanded.error) {
+      return `${m.line}번째 줄의 표식 ${m.token} 을(를) 처리할 수 없습니다(${expanded.error}). `
+        + '위조되었거나 손으로 고친 색인본일 수 있어 색인하지 않았습니다.';
+    }
+    for (const { num } of expanded.ids) {
+      if (seen.has(num)) dup.push(seen.get(num), m.line);
+      else seen.set(num, m.line);
+    }
   }
   if (dup.length) {
     return `같은 번호의 표식이 여러 줄에 있습니다: ${formatLines(dup.sort((a, b) => a - b))}번째 줄. `
@@ -260,12 +310,18 @@ export function indexSentences(text, { prefix = '' } = {}) {
   }).join('\n');
 }
 
+const EXACT_CITE_TOKEN_RE = new RegExp(`^${CITE_TOKEN}$`);
 export function stripSentenceIds(text) {
   const lines = normalize(text).split('\n');
   const { kinds } = classifyLines(lines);
-  return lines.map((line, idx) => (
-    kinds[idx] === 'body' ? line.replace(LINE_CITE_RE, '$1').replace(INLINE_CITE_RE, '') : line
-  )).join('\n');
+  return lines.map((line, idx) => {
+    if (kinds[idx] !== 'body') return line;
+    const cleaned = line.replace(/\[[^\]\n]{1,80}\]/g, (tok) => {
+      const plain = stripZeroWidth(tok);
+      return plain !== tok && EXACT_CITE_TOKEN_RE.test(plain) ? plain : tok;
+    });
+    return cleaned.replace(LINE_CITE_RE, '$1').replace(INLINE_CITE_RE, '');
+  }).join('\n');
 }
 
 // UTF-8이 아닌 입력(CP949 등)을 깨진 글자로 색인하지 않도록 엄격하게 디코딩한다
@@ -353,6 +409,10 @@ if (isDirectRun()) {
     const problem = checkExistingIds(input, { prefix: opts.prefix, append: opts.append });
     if (problem) {
       console.error(`오류: ${problem}`);
+      process.exit(1);
+    }
+    if (!lineStats(input).indexable) {
+      console.error('오류: 색인할 본문 줄이 없습니다. 빈 파일이거나 모든 줄이 제목·표·코드 블록입니다.');
       process.exit(1);
     }
   }

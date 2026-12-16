@@ -203,5 +203,59 @@ test('R01(fa631d2) 결정 이유서(귀하 호칭)·precheck verifyClaims 정책
   assert.match(appJs, /const verifyClaims\s*=/);
 });
 
+test('R01~R05(3ce1c32) exportBodyText kind 우선·무대괄호 질문인용·이유서/사전조사 상반진술·존칭 께서·짧은인용 오차단 방지', () => {
+  // R01: kind 와 무관한 parts/slots 필드가 붙어도 kind 에 맞는 본문만 직렬화한다
+  const repWithParts = { kind: 'report', slots: { conclusion: '진짜 결론' }, parts: [{ title: 'x', text: '가짜 파트' }] };
+  assert.ok(g.exportBodyText(repWithParts).includes('진짜 결론'));
+  assert.ok(!g.exportBodyText(repWithParts).includes('가짜 파트'));
+  const qaWithParts = { kind: 'qa_reporter', text: '진짜 문답', parts: [] };
+  assert.equal(g.exportBodyText(qaWithParts), '진짜 문답');
+
+  const sources = [
+    {
+      name: '01_신고서.txt', role: '신고인',
+      text: '신고인 가철수는 회의실에서 피신고인 나영희가 "나가라"고 소리치며 "회의실에서 당장 나가라"고 폭언하였다고 신고하였다.',
+    },
+    {
+      name: '02_피신고인_문답조서.txt', role: '피신고인',
+      text: '피신고인 성명: 나영희\n문: 회의실에서 보복 의도로 서류를 집어던지고 "당장 퇴사하고 나가라"고 폭언한 사실이 있습니까?\n답: 그런 사실이 전혀 없습니다. 저는 보복 의도로 서류를 집어던지고 폭언한 적이 없고 조용히 논의하자고만 말했습니다.',
+    },
+    {
+      name: '03_참고인_진술서.txt', role: '참고인',
+      text: '진술인: 다민수\n참고인 다민수는 회의실 밖에서 "큰 소리가 복도까지 들렸다"고 진술하였다.',
+    },
+  ];
+
+  // R02: 무대괄호 문장에서 조사관 질문(문:) 인용 귀속 차단 + mentionOnly 정상 통과
+  const ccAsk1 = ctx.citeCheck('피신고인은 "당장 퇴사하고 나가라"고 진술하였다.', sources, { requireCites: false });
+  assert.ok(ccAsk1.quotes.includes('당장 퇴사하고 나가라'), JSON.stringify(ccAsk1));
+  const ccAsk2 = ctx.citeCheck('귀하는 "당장 퇴사하고 나가라"고 진술하였다.', sources, { requireCites: false, recipientRole: '피신고인' });
+  assert.ok(ccAsk2.quotes.includes('당장 퇴사하고 나가라'), JSON.stringify(ccAsk2));
+  const ccMention = ctx.citeCheck('피신고인은 "당장 퇴사하고 나가라"라는 말에 대해 전혀 사실이 아니라고 부인하였다.', sources, { requireCites: false });
+  assert.equal(ccMention.quotes.length, 0, JSON.stringify(ccMention));
+
+  // R03: 이유서(무대괄호)·사전조사((근거: 파일명)) 상반 진술 탐지 + 정확한 부인 요약 오탐 없음
+  const ocReason = ctx.oppositeClaims('귀하는 회의실에서 보복 의도로 서류를 집어던지고 폭언하였다고 진술하였다.', sources, { recipientRole: '피신고인' });
+  assert.equal(ocReason.length, 1, JSON.stringify(ocReason));
+  const ocPrecheck = ctx.oppositeClaims('피신고인은 회의실에서 보복 의도로 서류를 집어던지고 폭언하였다고 진술하였다(근거: 02_피신고인_문답조서.txt).', sources, {});
+  assert.equal(ocPrecheck.length, 1, JSON.stringify(ocPrecheck));
+  const ocOk = ctx.oppositeClaims('귀하는 회의실에서 보복 의도로 폭언한 적이 전혀 없다고 부인하였다.', sources, { recipientRole: '피신고인' });
+  assert.equal(ocOk.length, 0, JSON.stringify(ocOk));
+
+  // R04: 존칭 조사 '께서'·'께서는' 3종 검증 동작 + 중첩 전언 오탐 방지
+  const optsResp = { requireCites: false, recipientRole: '피신고인' };
+  assert.equal(ctx.unsupportedAdmissions('귀하께서 회의실에서 보복 의도로 서류를 집어던지고 폭언한 사실을 인정하였다.', sources, optsResp).length, 1);
+  assert.equal(ctx.unsupportedAdmissions('귀하께서는 회의실에서 보복 의도로 서류를 집어던지고 폭언한 사실을 인정하였다.', sources, optsResp).length, 1);
+  assert.equal(ctx.unsupportedAdmissions('신고인은 귀하께서 회의실에서 폭언 사실을 인정하였다고 주장하였다.', sources, optsResp).length, 0);
+  const ccHon = ctx.citeCheck('귀하께서 "큰 소리가 복도까지 들렸다"고 진술하였다.', sources, optsResp);
+  assert.equal(ccHon.roleMismatch?.length, 1, JSON.stringify(ccHon));
+  const ocHon = ctx.oppositeClaims('귀하께서 회의실에서 보복 의도로 서류를 집어던지고 폭언하였다고 진술하였다 [02_피신고인_문답조서.txt].', sources, optsResp);
+  assert.equal(ocHon.length, 1, JSON.stringify(ocHon));
+
+  // R05: 2~3글자 짧은 큰따옴표 원문 인용이 든 정상 문장을 오차단하지 않음
+  const ccShort = ctx.citeCheck('신고인은 피신고인이 "나가라"고 소리쳤다고 신고하였다 [01_신고서.txt].', sources, { requireCites: true });
+  assert.equal(ccShort.quotes.length, 0, JSON.stringify(ccShort));
+});
+
 console.log(`RESULT ok=${ok}/${ok + fail}`);
 process.exit(fail ? 1 : 0);

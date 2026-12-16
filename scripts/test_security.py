@@ -641,6 +641,122 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         for expected in ('12345678901234', '110123456789', '110 987 654321'):
             self.assertIn(expected, accts, accts)
 
+    def test_r01_export_body_text_kind_priority_blocks_field_injection(self):
+        # kind 와 무관한 잉여 필드(parts·slots·text)를 끼워 넣어도 check_review 해시 검증을 우회할 수 없어야 한다
+        report_req = {
+            'kind': 'report',
+            'slots': {'conclusion': '미검증 변조 결론'},
+            'parts': [{'title': 'dummy', 'text': '별도 파트 본문'}],
+        }
+        parts_hash = app._fnv1a_js('dummy\n별도 파트 본문')
+        with self.assertRaises(ValueError):
+            app.check_review({'hash': parts_hash, 'pending': 0, 'items': []}, report_req)
+        slots_hash = app._fnv1a_js(app.export_body_text({'kind': 'report', 'slots': report_req['slots']}))
+        app.check_review({'hash': slots_hash, 'pending': 0, 'items': []}, report_req)
+
+        qa_req = {
+            'kind': 'qa_reporter',
+            'text': '문 1. 질문\n답 : 미검증 변조 답변입니다.',
+            'parts': [],
+            'slots': {'overview': '무관 슬롯'},
+        }
+        with self.assertRaises(ValueError):
+            app.check_review({'hash': app._fnv1a_js(''), 'pending': 0, 'items': []}, qa_req)
+        qa_hash = app._fnv1a_js(qa_req['text'])
+        app.check_review({'hash': qa_hash, 'pending': 0, 'items': []}, qa_req)
+
+        reason_req = {
+            'kind': 'reason',
+            'parts': [{'title': '1. 경위', 'text': '정상 이유문'}],
+            'text': '무관 텍스트',
+            'slots': {'overview': '무관 슬롯'},
+        }
+        self.assertEqual(app.export_body_text(reason_req), '1. 경위\n정상 이유문')
+        with self.assertRaises(ValueError):
+            app.export_body_text({'kind': 'unknown_kind', 'text': 'x'})
+
+    def test_r06_custom_template_report_preserves_canonical_slot_order(self):
+        import hwpx
+        import tempfile
+        import templates_mgr
+        import zipfile
+        rpt = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'templates', 'report.hwpx')
+        with open(rpt, 'rb') as f:
+            raw = f.read()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_custom, orig_out = templates_mgr.CUSTOM_DIR, hwpx.OUTPUTS
+            templates_mgr.CUSTOM_DIR = os.path.join(tmpdir, 'custom_templates')
+            hwpx.OUTPUTS = os.path.join(tmpdir, 'outputs')
+            try:
+                templates_mgr.register_template('report', 'report.hwpx', raw)
+                req = {
+                    'kind': 'report',
+                    'slots': {
+                        'conclusion': 'TOK_CONCLUSION',
+                        'measures': 'TOK_MEASURES',
+                        'review': 'TOK_REVIEW',
+                        'facts': 'TOK_FACTS',
+                        'statements': 'TOK_STATEMENTS',
+                        'basic': 'TOK_BASIC',
+                        'purpose': 'TOK_PURPOSE',
+                        'progress': 'TOK_PROGRESS',
+                        'z_extra': 'TOK_EXTRA',
+                    },
+                    'meta': {'caseNo': '2026-R06-ORDER'},
+                }
+                files = app.export_docs(req)
+                with zipfile.ZipFile(files[0]) as zf:
+                    sec_xml = zf.read('Contents/section0.xml').decode('utf-8')
+                expected_tokens = [
+                    'TOK_PROGRESS', 'TOK_PURPOSE', 'TOK_BASIC', 'TOK_STATEMENTS',
+                    'TOK_FACTS', 'TOK_CONCLUSION', 'TOK_MEASURES', 'TOK_REVIEW', 'TOK_EXTRA',
+                ]
+                pos = [sec_xml.find(tok) for tok in expected_tokens]
+                self.assertTrue(all(p >= 0 for p in pos), pos)
+                self.assertEqual(pos, sorted(pos), '사용자 양식 보고서 슬롯 순서 뒤섞임: %r' % (pos,))
+            finally:
+                templates_mgr.CUSTOM_DIR, hwpx.OUTPUTS = orig_custom, orig_out
+
+    def test_r07_redact_variants_cards_name_leak_and_skills(self):
+        import redact
+        import skills
+        sample = (
+            '물결 주민번호 850312~1234567, 무효 날짜 물결 991399~1234567. '
+            '2그룹 공백 계좌 신한은행 110 123456789, 짧은 오탐 방지 신한은행 110 123, '
+            '콜론 계좌 국민은행: 123456789012, 작성일 2026-03-05. '
+            '결제카드 4111222233334444 승인, 단독 유효카드 4532015112830366 결제.'
+        )
+        orig_ai = redact._llm
+        redact._llm = lambda *a, **kw: None
+        try:
+            found = redact.detect({'pages': [{'lines': [{'text': sample}]}]})
+        finally:
+            redact._llm = orig_ai
+        self.assertEqual(found.get('850312~1234567'), '주민등록번호', found)
+        self.assertNotIn('991399~1234567', found)
+        self.assertEqual(found.get('110 123456789'), '계좌번호', found)
+        self.assertEqual(found.get('123456789012'), '계좌번호', found)
+        self.assertNotIn('110 123', found)
+        self.assertNotIn('2026-03-05', found)
+        self.assertEqual(found.get('4111222233334444'), '카드번호', found)
+        self.assertEqual(found.get('4532015112830366'), '카드번호', found)
+
+        # 파일명 내 계좌·카드 노출 탐지 + 날짜 파일명 오탐 방지
+        self.assertEqual(redact.name_leak('국민은행_110-123-456789_이체내역', []), '110-123-456789')
+        self.assertEqual(redact.name_leak('법인카드_4532015112830366_내역', []), '4532015112830366')
+        self.assertEqual(redact.name_leak('2026-03-05_신고서', []), '')
+
+        # 동봉 스킬(v0.2.5) 제로폭 출처 표기 탐지 + verify_regs 별표 존재 검증
+        pre = skills.precheck('피신고인이 폭언하였다고 진술함 [S\u200b001].', app.NODE)
+        self.assertTrue(pre.get('block') and pre.get('review'), pre)
+        reg_def = [{'name': '복무규정', 'articles': [
+            {'no': '제1조', 'title': '목적', 'text': '제1조(목적) 별표 1에 따른다.'},
+        ]}]
+        bad_annex = skills.verify_regs('복무규정 별표 9에 따라 징계 대상이다.', reg_def)
+        self.assertTrue(any('별표 9' in p for p in bad_annex.get('problems', [])), bad_annex)
+        ok_annex = skills.verify_regs('복무규정 별표 1 및 근로기준법 별표 5를 참고한다.', reg_def)
+        self.assertFalse(any('별표' in p for p in ok_annex.get('problems', [])), ok_annex)
+
 
 if __name__ == '__main__':
     r = unittest.main(argv=[sys.argv[0], '-q'], exit=False, verbosity=1).result

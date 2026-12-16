@@ -250,7 +250,29 @@ def verify_regs(text, regs):
                 items = [it for it in _items(l) if not (l.startswith('[WARN]') and it in ok_elsewhere)]
                 if items:
                     problems.append('「%s」 %s: %s' % (x['name'], label, ', '.join(items)))
+    # 등록 규정에 없는 별표 인용(예: '별표 9', '별표 1의2') 검출 — 외부 법령이 앞에 명시된 경우는 제외한다
+    known_annexes = set()
+    reg_names = {v for r in regs for v in _name_variants(r['name'])}
+    for r in regs:
+        for a in r.get('articles') or []:
+            for am in _ANNEX_RE.finditer(_nfc(a.get('title', '')) + '\n' + _nfc(a.get('text', ''))):
+                known_annexes.add(am.group(1))
+    missing_annexes = []
+    for am in _ANNEX_CTX_RE.finditer(text or ''):
+        prefix = (am.group(1) or '').strip()
+        annex_no = am.group(2)
+        if prefix and _EXT_LAW_SUFFIX.search(prefix) and not any(rn in prefix or prefix in rn for rn in reg_names):
+            continue
+        if annex_no not in known_annexes and annex_no not in missing_annexes:
+            missing_annexes.append(annex_no)
+    if missing_annexes:
+        problems.append('[WARN] 등록 규정에 없는 별표: ' + ', '.join('별표 ' + n for n in missing_annexes))
     return {'regs': result, 'problems': problems}
+
+
+_ANNEX_RE = re.compile(r'별표\s*(\d+(?:의\d+)?)')
+_ANNEX_CTX_RE = re.compile(r'(?:([가-힣A-Za-z0-9·]{2,20})\s+)?별표\s*(\d+(?:의\d+)?)')
+_EXT_LAW_SUFFIX = re.compile(r'(?:법률?|시행령|시행규칙|조례|헌법)$')
 
 
 def _items(line):

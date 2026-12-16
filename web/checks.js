@@ -994,17 +994,27 @@ function mentionOnly(quote, after, pool) {
 // '신고인에게'처럼 상대방을 가리키는 호칭은 말한 사람이 아니므로 건너뛴다.
 // "…"라고 말하였다고 진술하였다 / 말한 것으로 신고되었다: 따온 말을 한 사람과 그 말을 전한 사람이 다르다
 const RETOLD = /^["”'’]?[^.!?。,"“\n]{0,20}?(?:말|발언|욕설|폭언|소리|고함|지시|요구|이야기|얘기|언급|표현|협박|하였|했|들었)[^.!?。,"“\n]{0,15}?(?:다고|다는|것으로)\s*[^.!?。,"“\n]{0,12}?(진술|주장|신고|기재|제보|확인|답|적)/;
+const CITE_REF_RE = /\[([^\[\]\n]{2,160})\]|\(근거\s*[:：]([^()\n]+)\)/g;
+const TOPIC_JOSA_RE = /^(?:께서는|께서도|[은는도])$/;
+const TELLER_JOSA_RE = /^(?:께서는|께서도|[은는])$/;
+function extractCitedFiles(line, sources) {
+  return [...String(line || '').matchAll(CITE_REF_RE)]
+    .map(m => m[1] || m[2])
+    .flatMap(b => b.split(/\s*[,，;]\s*/))
+    .map(p => citeMatch(p, sources))
+    .filter(Boolean);
+}
 function quoteSpeaker(before, after = '', opts = {}) {
   const recip = /^(?:신고인|피신고인)$/.test(opts?.recipientRole || '') ? opts.recipientRole : '';
   const norm = w => (w === '목격자' || w === '관계인') ? '참고인' : (w === '귀하' && recip) ? recip : w;
   const whoPat = recip
-    ? /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인|귀하)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(은|는|이|가)(?![가-힣])/g
-    : /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(은|는|이|가)(?![가-힣])/g;
+    ? /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인|귀하)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(께서는|께서도|께서|은|는|이|가)(?![가-힣])/g
+    : /(?<![가-힣])(피신고인|신고인|참고인|목격자|관계인)(?:\s*측)?(?:\s*\(?[가-힣]{2,4}\)?)?\s*(께서는|께서도|께서|은|는|이|가)(?![가-힣])/g;
   const who = [...before.slice(-100).replace(/^[^]*[.!?。]\s/, '').matchAll(whoPat)];
   const last = norm(who.at(-1)?.[1] || '');
   const told = after.match(RETOLD);
   if (!told) return last;
-  const teller = who.filter(m => /[은는]/.test(m[2])).map(m => norm(m[1])).find(w => w !== last);  // "신고인은 피신고인이 …"의 신고인
+  const teller = who.filter(m => TELLER_JOSA_RE.test(m[2])).map(m => norm(m[1])).find(w => w !== last);  // "신고인은 피신고인이 …"의 신고인
   return teller || (/신고|제보/.test(told[1]) ? '신고인' : '');  // 누가 전했는지 글에 없으면 판단하지 않는다
 }
 // opts: { allowNames: [규정 이름…], laws: false(법령 이름 허용 끄기), recipientRole: '신고인'|'피신고인' }. 허용한 이름은 근거로 세되 첨부가 아니므로 따온 말 대조에는 쓰지 않는다.
@@ -1015,7 +1025,7 @@ function citeCheck(text, sources, opts = {}) {
     const l = raw.trim();
     const hasQuote = /["“'‘『]/.test(l);
     if ((!hasQuote && l.length < 25) || /^[가-하]\.\s*\S{0,30}(관련)?$|^\(\d\)|^※|^\[|^=+/.test(l)) continue;  // 소제목·틀 줄은 건너뛴다
-    const brackets = [...l.matchAll(/\[([^\[\]\n]{2,160})\]|\(근거\s*[:：]([^()\n]+)\)/g)].map(m => m[1] || m[2]);
+    const brackets = [...l.matchAll(CITE_REF_RE)].map(m => m[1] || m[2]);
     const files = [];
     let allowed = 0;
     for (const b of brackets) {
@@ -1025,7 +1035,7 @@ function citeCheck(text, sources, opts = {}) {
         if (hit) files.push(hit); else if (CITE_SKIP.test(part)) continue; else if (allowedCite(part, opts)) allowed++; else if (part.trim()) out.unknown.push(part.trim());
       }
     }
-    const lineQuotes = quotesOf(l).filter(q => /["“]/.test(l) && q.length >= 4).concat(singleQuotes(l).map(x => x.quote));
+    const lineQuotes = doubleQuotesOf(l).concat(singleQuotes(l).map(x => x.quote));
     if (files.length || allowed) out.cited++;
     if (files.length) {
       for (const q of lineQuotes) {
@@ -1042,12 +1052,18 @@ function citeCheck(text, sources, opts = {}) {
     } else {
       if (l.length >= 25 && !allowed && /[다요]\.\s*(\[[^\]]*\]\s*)*$/.test(l)) out.bare++;
       if (sources.length) {
-        // [파일명] 표기 없이 인용한 경우에도 원문 화자와 본문 화자의 역할 불일치를 검출한다
+        // [파일명] 표기 없이 인용한 경우에도 (1) 조사관 질문(문:)에만 있는 표현을 당사자 발화로 옮긴 오인용과
+        // (2) 원문 화자와 본문 화자의 역할 불일치를 검출한다
         for (const q of lineQuotes) {
           const at = l.indexOf(q), after = at < 0 ? '' : l.slice(at + q.length).replace(/^["”'’』]/, '');
           const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, opts);
           if (!PARTY.test(speaker)) continue;
-          const hits = sources.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) }))).filter(h => !h.ask);
+          const allHits = sources.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) })));
+          const hits = allHits.filter(h => !h.ask);
+          if (allHits.length && !hits.length) {
+            if (!mentionOnly(q, after, sources)) out.quotes.push(q);
+            continue;
+          }
           if (hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
             out.quotes.push(q);
             (out.roleMismatch = out.roleMismatch || []).push({ quote: q, speaker, actual: hits[0].detailRole });
@@ -1251,10 +1267,15 @@ function quoteProblem(q, sources) {
   return '자료에서 그대로 찾지 못함';
 }
 
-// 칸에서 따온 말을 꺼낸다. 따옴표가 없거나 겹쳐 있으면 (자료명)·(전해 들음) 같은 괄호를 뺀 칸 글 전체를 따온 말로 본다
+// 본문 줄에서 실제 큰따옴표("…"/“…” )로 감싼 4글자 이상 인용구만 추출한다(줄 전체 폴백 없음).
+function doubleQuotesOf(text) {
+  const cleaned = String(text || '').replace(/\[[^\[\]\n]{2,160}\]/g, ' ');
+  return [...cleaned.matchAll(/["“]([^"”\n]{2,})["”]/g)].map(m => m[1]).filter(q => squash(q).length >= 4);
+}
+// 대조표 칸에서 따온 말을 꺼낸다. 따옴표가 없거나 겹쳐 있으면 (자료명)·(전해 들음) 같은 괄호를 뺀 칸 글 전체를 따온 말로 본다
 function quotesOf(c) {
   c = c.replace(/\[[^\[\]\n]{2,160}\]/g, ' ');  // 칸 끝의 [자료명] 근거 표시는 따온 말이 아니다
-  const qs = [...c.matchAll(/["“]([^"”\n]{2,})["”]/g)].map(m => m[1]).filter(q => squash(q).length >= 4);
+  const qs = doubleQuotesOf(c);
   return qs.length ? qs : [c.replace(/\([^)]*\)/g, ' ').replace(/["“”]/g, '').trim()];
 }
 
@@ -1357,16 +1378,19 @@ function attributed(text, sources, opts = {}) {
   const names = respondentNames(sources);
   const recip = /^(?:신고인|피신고인)$/.test(opts?.recipientRole || '') ? opts.recipientRole : '';
   const whoList = [PARTY, ...(recip ? ['귀하'] : []), ...names];
-  const who = new RegExp(`(${whoList.join('|')})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(은|는|도|이|가)(?=\\s)`, 'g');
+  const who = new RegExp(`(${whoList.join('|')})(?:\\s*\\(?[가-힣○]{2,4}\\)?)?(?:\\s*[가-힣]{2,4})?(께서는|께서도|께서|은|는|도|이|가)(?=[\\s,])`, 'g');
   const head = new RegExp(`^(?:[가-하]|\\d{1,2}|[①-⑮])\\s*[.)]?\\s*(${PARTY})\\s*(?:\\(|[가-힣]{2,4}\\)?\\s*$|$)`);
   let under = '';
   return sentencesOf(text).map(raw => {
     if (/^(?:[가-하]\.|\(\d+\)|#|■|=|[ⅠⅡⅢⅣⅤⅥ])/.test(raw)) under = (raw.match(head) || [])[1] || '';
     const above = under;  // speaker 는 글을 다 나눈 뒤에 불리므로 이 문장의 소제목을 잡아 둔다
-    const line = raw.replace(/\[[^\[\]\n]*\]/g, '').replace(/["“]([^"”\n]*)["”]/g, '$1').trim();
+    const line = raw.replace(/\[[^\[\]\n]*\]/g, '').replace(/\(근거\s*[:：][^()\n]+\)/g, '').replace(/["“]([^"”\n]*)["”]/g, '$1').trim();
     const speaker = at => {
-      const subj = [...line.slice(0, at).matchAll(who)], main = subj.filter(x => /[은는도]/.test(x[2])).at(-1) || (above ? null : subj.at(-1));  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
-      return main ? { who: names.includes(main[1]) ? '피신고인' : (main[1] === '귀하' && recip) ? recip : main[1], from: main.index + main[0].length, sure: /[은는도]/.test(main[2]) } : { who: above, from: 0, sure: true };  // sure: '이/가'는 말 속의 주어일 수 있다
+      const subj = [...line.slice(0, at).matchAll(who)];
+      const topics = subj.filter(x => TOPIC_JOSA_RE.test(x[2]));
+      const main = topics.at(-1) || (above ? null : subj.at(-1));  // "참고인은 피신고인이 …"에서 말한 사람은 참고인이다
+      const sure = main ? (TOPIC_JOSA_RE.test(main[2]) || (main[2] === '께서' && subj.length === 1)) : true;
+      return main ? { who: names.includes(main[1]) ? '피신고인' : (main[1] === '귀하' && recip) ? recip : main[1], from: main.index + main[0].length, sure } : { who: above, from: 0, sure: true };  // sure: '이/가'는 말 속의 주어일 수 있다
     };
     return { raw, line, speaker };
   });
@@ -1457,11 +1481,11 @@ function oppositeClaims(text, sources, opts = {}) {
     return said.get(s);
   };
   for (const { raw, line, speaker } of attributed(text, sources, opts)) {
-    const files = [...raw.matchAll(/\[([^\[\]\n]{2,160})\]/g)].flatMap(m => m[1].split(/\s*[,，;]\s*/)).map(p => citeMatch(p, sources)).filter(Boolean);
-    if (!files.length) continue;
     const told = line.match(TOLD_CLAUSE), who = told && speaker(told.index);
     if (!told || !who.sure || !/^피?신고인$|^참고인$/.test(who.who)) continue;
-    const own = files.filter(f => (f.role || sourceRole(f, sources)) === who.who);
+    const files = extractCitedFiles(raw, sources);
+    const pool = files.length ? files : sources;
+    const own = pool.filter(f => (f.role || sourceRole(f, sources)) === who.who);
     for (const whole of own.length ? answerClauses(line.slice(who.from)).filter(c => TOLD_CLAUSE.test(c)) : []) {
       const parts = whole.replace(/^\([^)]*\)\s*/, '').split(/(?<=[가-힣](?:하며|이며|으며|면서|하고|으나|지만)|것이지|뿐|아니라)[,\s]+/).filter(Boolean);
       let matched = false;

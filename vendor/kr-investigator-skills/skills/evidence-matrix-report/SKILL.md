@@ -75,7 +75,7 @@ node <스킬_폴더>/scripts/gate.mjs <대조표.md> <decisions.json> --skill <�
 ```
 
 - 대조표의 모든 쟁점(`#### 쟁점 N: [I1] 제목` 아래 4열 표)에 결정이 있고, 값이 위 목록 중 하나이며, 본안이 아닌 쟁점에는 결론이 없고, `AI 잠정 의견(조사관 확정 필요)`은 `"잠정안_허용": true`일 때만 통과한다. 대조표에 없는 쟁점, 모르는 항목(오타), 쟁점 제목·표 형식 오류도 막는다.
-- 통과하면 「조사관 확정 사항」 표(와 `--skill`을 주면 아래 3단계 지시)를 표준 출력으로 내고, 막히면 아무것도 내지 않는다(리디렉션한 파일은 0바이트). 종료 코드: `0` 통과 · `1` 차단 · `2` 사용법·파일·인코딩 오류
+- 통과하면 「조사관 확정 사항」 표(와 `--skill`을 주면 1장 절대 준수 원칙과 아래 3단계 지시)를 표준 출력으로 내고, 막히면 아무것도 내지 않는다(리디렉션한 파일은 0바이트). 종료 코드: `0` 통과 · `1` 차단 · `2` 사용법·파일·인코딩 오류
 - 3단계는 이 「조사관 확정 사항」을 기준으로 쓴다. 게이트는 결정 파일이 빈칸 없이 정해진 값으로 채워졌는지를 코드로 확인할 뿐이며, 대화형으로 쓸 때 모델이 멈춤을 건너뛰지 않게 하는 것은 실행 방식(단계별로 지시를 넣는 실행기)의 몫이다.
 
 ### 3단계: 확인된 사실 · 요건별 결론 · 조치사항 작성
@@ -109,7 +109,7 @@ node <스킬_폴더>/scripts/gate.mjs <대조표.md> <decisions.json> --skill <�
 모델의 자가 점검은 근거가 되지 못하므로, 1단계 대조표와 3단계 초안을 낸 뒤 아래 검사기를 실행하고 지적이 0건이 될 때까지 고친다. 다시 쓰기는 2회로 제한하고, 그래도 지적이 남으면 조사관에게 넘긴다. 원문은 `investigation-guardrail`의 `index_sentences.mjs index --prefix …`로 자료마다 다른 접두어를 붙여 색인한 파일을 쓴다.
 
 ```bash
-node <investigation-guardrail_폴더>/scripts/check_draft.mjs --src 신고서.indexed.md --src 진술요지.indexed.md --decisions decisions.json 보고서초안.md
+node <investigation-guardrail_폴더>/scripts/check_draft.mjs --src 신고서.indexed.md --src 진술요지.indexed.md [--reg <규정파일.md>] --decisions decisions.json 보고서초안.md
 python3 <investigation-guardrail_폴더>/scripts/search_regs.py verify <규정파일.md> 보고서초안.md
 ```
 

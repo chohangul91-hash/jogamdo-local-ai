@@ -28,11 +28,28 @@ function contentHash(t) {
 }
 function exportBodyText(payload) {
   if (!payload || typeof payload !== 'object') return '';
-  if (payload.kind === 'reason' || Array.isArray(payload.parts)) {
+  const kind = payload.kind;
+  if (kind) {
+    if (kind === 'reason') {
+      const parts = Array.isArray(payload.parts) ? payload.parts : [];
+      return parts.filter(p => p && typeof p === 'object')
+        .map(p => `${p.title || ''}\n${p.text || ''}`).join('\n\n');
+    }
+    if (kind === 'report' || kind === 'precheck') {
+      const slots = (payload.slots && typeof payload.slots === 'object' && !Array.isArray(payload.slots)) ? payload.slots : {};
+      return Object.keys(slots).sort().filter(k => slots[k] != null)
+        .map(k => `${k}\n${slots[k]}`).join('\n\n');
+    }
+    if (typeof kind === 'string' && (kind.startsWith('qa_') || kind === 'analysis')) {
+      return String(payload.text || '');
+    }
+    return '';
+  }
+  if (Array.isArray(payload.parts)) {
     return (payload.parts || []).filter(p => p && typeof p === 'object')
       .map(p => `${p.title || ''}\n${p.text || ''}`).join('\n\n');
   }
-  if (payload.kind === 'report' || payload.kind === 'precheck' || (payload.slots && typeof payload.slots === 'object' && !Array.isArray(payload.slots))) {
+  if (payload.slots && typeof payload.slots === 'object' && !Array.isArray(payload.slots)) {
     const slots = payload.slots || {};
     return Object.keys(slots).sort().filter(k => slots[k] != null)
       .map(k => `${k}\n${slots[k]}`).join('\n\n');

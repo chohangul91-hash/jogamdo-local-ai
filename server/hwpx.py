@@ -517,6 +517,16 @@ EMPTY_REVIEW = {'report': '가. 관련 규정: [확인 필요]\n나. 인용 또�
                 'precheck': '가. 관련규정 : [확인 필요]\n나. 각하사유 : [확인 필요]'}
 
 
+def ordered_slot_keys(kind, slots):
+    """보고서·사전조사 슬롯을 표준 장절 순서(REPORT_SLOTS)대로 반환하고, 정의되지 않은 추가 키만 뒤에 정렬해 붙인다."""
+    if not isinstance(slots, dict):
+        return []
+    known = list(REPORT_SLOTS.get(kind, {}).keys())
+    seen = set(known)
+    extra = sorted(k for k in slots.keys() if k not in seen)
+    return [k for k in known if k in slots] + extra
+
+
 def missing_slots(kind, slots):
     """AI가 쓰지 않아 비어 있는 보고서 칸 이름 목록"""
     return [label for key, label in REPORT_SLOTS.get(kind, {}).items() if not (slots.get(key) or '').strip()]

@@ -629,8 +629,8 @@ def export_docs(req):
         slots = req.get('slots') or {}
         out_p = path(label)
         if templates_mgr.has_custom(kind):
-            # export_body_text 와 동일하게 해시 검증된 slots 만 사용해 미검증 req['text'] 우회를 차단한다
-            body_text = '\n\n'.join(str(slots[k]) for k in sorted(slots.keys()) if k != 'records' and slots[k] is not None and str(slots[k]))
+            # export_body_text 와 동일하게 해시 검증된 slots 만 사용하되, 출력은 표준 장절 순서(REPORT_SLOTS)대로 배치한다
+            body_text = '\n\n'.join(str(slots[k]) for k in hwpx.ordered_slot_keys(kind, slots) if k != 'records' and slots[k] is not None and str(slots[k]))
             files = [templates_mgr.fill_custom(kind, body_text, meta, out_p)]
         else:
             files = [hwpx.fill_report(kind, slots, meta, out_p, req.get('sources'))]  # 첨부 자료 이름: [자료명] → 각주
@@ -940,14 +940,24 @@ def _fnv1a_js(text):
 
 
 def export_body_text(req):
-    """내보내기 요청 본문(text·slots·parts)을 gates.js exportBodyText 와 같은 규칙으로 직렬화한다."""
+    """내보내기 요청 본문(text·slots·parts)을 export_docs 와 동일한 kind 우선 규칙으로 직렬화한다."""
     if not isinstance(req, dict):
         return ''
     kind = req.get('kind')
-    if kind == 'reason' or isinstance(req.get('parts'), list):
+    if kind:
+        if kind == 'reason':
+            parts = req.get('parts') if isinstance(req.get('parts'), list) else []
+            return '\n\n'.join('%s\n%s' % (p.get('title') or '', p.get('text') or '') for p in parts if isinstance(p, dict))
+        if kind in ('report', 'precheck'):
+            slots = req.get('slots') if isinstance(req.get('slots'), dict) else {}
+            return '\n\n'.join('%s\n%s' % (k, slots[k]) for k in sorted(slots.keys()) if slots[k] is not None)
+        if kind.startswith('qa_') or kind == 'analysis':
+            return str(req.get('text') or '')
+        raise ValueError('알 수 없는 문서 종류: %s' % kind)
+    if isinstance(req.get('parts'), list):
         parts = req.get('parts') or []
         return '\n\n'.join('%s\n%s' % (p.get('title') or '', p.get('text') or '') for p in parts if isinstance(p, dict))
-    if kind in ('report', 'precheck') or isinstance(req.get('slots'), dict):
+    if isinstance(req.get('slots'), dict):
         slots = req.get('slots') or {}
         return '\n\n'.join('%s\n%s' % (k, slots[k]) for k in sorted(slots.keys()) if slots[k] is not None)
     return str(req.get('text') or '')

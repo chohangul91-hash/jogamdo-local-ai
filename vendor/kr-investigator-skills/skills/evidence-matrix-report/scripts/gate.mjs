@@ -19,7 +19,10 @@ const MATRIX_HEAD = ['핵심 사실(일시·행위)', '신고인·참고인 진�
 
 const ISSUE_HEAD_RE = /^#{2,6}[ \t]*쟁점[ \t]*\d+[ \t]*[:：][ \t]*\[(I\d+)\][ \t]*(\S.*?)[ \t]*$/;
 const HEADING_RE = /^#{1,6}[ \t]/;
-const FENCE_RE = /^[ \t]*(```|~~~)/;
+const FENCE_RE = /^(`{3,}|~{3,})/;
+// 보이지 않는 제어문자(Unicode Cf)·한글 채움문자·변이 선택자(VS)·결합문자(CGJ) ([I​2] 쟁점 숨김 우회 차단)
+const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const DISCIPLINE_ACTIONS = ['중징계 요구', '경징계 요구', '징계·시정 요구', '일부 요구 · 일부 기각'];
 
 const USAGE = [
   '사용법: node gate.mjs <대조표.md> <decisions.json> [--skill SKILL.md] > 3단계_입력.md',
@@ -54,9 +57,32 @@ export function parseMatrix(text) {
   const issues = new Map();
   const errors = [];
   let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let fenceStart = 0;
   const heads = [];
-  lines.forEach((line, idx) => {
-    if (FENCE_RE.test(line)) { inFence = !inFence; return; }
+  lines.forEach((rawLine, idx) => {
+    ZERO_WIDTH_RE.lastIndex = 0;
+    if (ZERO_WIDTH_RE.test(rawLine)) {
+      errors.push(`${idx + 1}번째 줄: 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.`);
+    }
+    const line = rawLine.replace(ZERO_WIDTH_RE, '');
+    const trimmed = line.trim();
+    const fm = trimmed.match(FENCE_RE);
+    if (fm) {
+      const rest = trimmed.slice(fm[1].length);
+      if (!inFence) {
+        if (!(fm[1][0] === '`' && rest.includes('`'))) {
+          inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length; fenceStart = idx + 1;
+          return;
+        }
+      } else if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && /^[ \t]*$/.test(rest)) {
+        inFence = false;
+        return;
+      } else {
+        return;
+      }
+    }
     if (inFence || !HEADING_RE.test(line)) return;
     heads.push(idx);
     const m = line.match(ISSUE_HEAD_RE);
@@ -67,6 +93,9 @@ export function parseMatrix(text) {
       errors.push(`${idx + 1}번째 줄: 쟁점 제목 형식이 다릅니다(「#### 쟁점 N: [I1] 제목」 형식으로): ${line.trim()}`);
     }
   });
+  if (inFence) {
+    errors.push(`${fenceStart}번째 줄: 닫히지 않은 코드 블록(\`\`\`/~~~)이 있습니다.`);
+  }
   if (!issues.size && !errors.length) {
     errors.push('대조표에서 「#### 쟁점 N: [I1] 제목」 형식의 쟁점 제목을 찾지 못했습니다.');
   }
@@ -86,9 +115,15 @@ export function parseMatrix(text) {
       errors.push(`[${id}] 대조표 머리글이 다릅니다. 「| ${MATRIX_HEAD.join(' | ')} |」 4열로 쓰세요.`);
       continue;
     }
+    const sepCells = cells(block[headAt + 1] || '');
+    const sepOk = sepCells.length === MATRIX_HEAD.length && sepCells.every((c) => /^:?-{3,}:?$/.test(c));
     const rows = block.slice(headAt + 2).filter((l) => l.trim().startsWith('|'));
-    if (!/^\|?[ \t]*:?-{3,}/.test((block[headAt + 1] || '').trim()) || !rows.length) {
-      errors.push(`[${id}] 대조표에 구분 줄(| :--- |)이나 사실 행이 없습니다.`);
+    const validRows = rows.filter((r) => {
+      const cols = cells(r);
+      return cols.length >= MATRIX_HEAD.length && cols.some((c) => c.length > 0);
+    });
+    if (!sepOk || !validRows.length) {
+      errors.push(`[${id}] 대조표에 4열 구분 줄(| :--- | … |)이나 내용이 있는 사실 행이 없습니다.`);
     }
   }
   return { issues, errors };
@@ -128,7 +163,19 @@ export function checkDecisions(dec, issues) {
     if (d.논거 !== undefined && typeof d.논거 !== 'string') errors.push(`[${id}] 논거 는 문자열이어야 함`);
   }
   if (!ACTIONS.includes(dec.전체_조치)) errors.push(`전체_조치 "${dec.전체_조치 ?? ''}" 는 ${quoteList(ACTIONS)} 중 하나여야 함`);
+  else if (dec.전체_조치 === ACTIONS[0] && !allowDraft) errors.push(`전체_조치 "${ACTIONS[0]}" 은 "잠정안_허용": true 일 때만 쓸 수 있음`);
   if (typeof dec.제도개선_권고 !== 'boolean') errors.push('제도개선_권고 는 true 또는 false');
+  // 쟁점별 결론과 전체 조치의 명백한 모순 차단
+  if (!errors.length) {
+    const mainVerdicts = [...issues.keys()].map((id) => got[id]).filter((d) => d.처리 === '본안').map((d) => d.결론);
+    const hasAdmitted = mainVerdicts.some((v) => v === '인정' || v === '일부 인정');
+    const hasAllowableBasis = hasAdmitted || mainVerdicts.includes(VERDICTS[0]);
+    if (DISCIPLINE_ACTIONS.includes(dec.전체_조치) && !hasAllowableBasis) {
+      errors.push(`모순된 결정: 인정·일부 인정된 본안 쟁점이 없는데 전체_조치가 "${dec.전체_조치}"입니다.`);
+    } else if (dec.전체_조치 === '기각(종결)' && hasAdmitted) {
+      errors.push('모순된 결정: 인정·일부 인정된 본안 쟁점이 있는데 전체_조치가 "기각(종결)"입니다.');
+    }
+  }
   return errors;
 }
 
@@ -155,29 +202,38 @@ export function stage3Input(issues, dec) {
   ].join('\n');
 }
 
-// SKILL.md 에서 "### 3단계" 부터 다음 "### " 또는 "## " 제목 전까지
+// SKILL.md 에서 "1. 절대 준수 원칙"과 "### 3단계" 지시를 함께 뽑아 3단계 입력에 넣는다
 export function stage3Instructions(skillText) {
   const lines = skillText.split('\n');
   const start = lines.findIndex((l) => /^###[ \t]+3단계/.test(l));
   if (start < 0) return '';
   let end = lines.findIndex((l, i) => i > start && /^#{2,3}[ \t]/.test(l));
   if (end < 0) end = lines.length;
-  return lines.slice(start, end).join('\n').trim();
+  const stage3 = lines.slice(start, end).join('\n').trim();
+  const pStart = lines.findIndex((l) => /^##[ \t]+1\.[ \t]*절대[ \t]*준수[ \t]*원칙/.test(l));
+  if (pStart < 0) return stage3;
+  let pEnd = lines.findIndex((l, i) => i > pStart && /^##[ \t]/.test(l));
+  if (pEnd < 0) pEnd = lines.length;
+  const principles = lines.slice(pStart, pEnd).join('\n').trim();
+  return `${principles}\n\n${stage3}`;
 }
 
 function parseArgs(argv) {
-  const opts = { files: [], skill: '' };
+  const opts = { files: [], skill: '', hasSkill: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--skill') {
       if (i + 1 >= argv.length) return { error: true };
       opts.skill = argv[++i];
-    } else if (arg.startsWith('--skill=')) opts.skill = arg.slice('--skill='.length);
-    else if (arg.startsWith('-')) return { error: true };
+      opts.hasSkill = true;
+    } else if (arg.startsWith('--skill=')) {
+      opts.skill = arg.slice('--skill='.length);
+      opts.hasSkill = true;
+    } else if (arg.startsWith('-')) return { error: true };
     else opts.files.push(arg);
   }
-  if (!opts.help && opts.files.length !== 2) return { error: true };
+  if (!opts.help && (opts.files.length !== 2 || (opts.hasSkill && !opts.skill))) return { error: true };
   return opts;
 }
 
@@ -203,6 +259,10 @@ function main() {
   }
 
   const { issues, errors } = parseMatrix(matrixText);
+  ZERO_WIDTH_RE.lastIndex = 0;
+  if (ZERO_WIDTH_RE.test(decisionsText)) {
+    errors.push('decisions.json 에 보이지 않는 제어문자(제로폭·양방향 문자 등)가 들어 있습니다.');
+  }
   let dec = null;
   try {
     dec = JSON.parse(decisionsText);
