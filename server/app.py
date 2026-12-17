@@ -16,6 +16,7 @@ import threading
 import time
 import unicodedata
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
@@ -150,13 +151,13 @@ def extract_xlsx(z):
     names = z.namelist()
     shared = []
     if 'xl/sharedStrings.xml' in names:
-        root = ET.fromstring(z.read('xl/sharedStrings.xml'))
+        root = ET.fromstring(hwpx.read_member(z, z.getinfo('xl/sharedStrings.xml')))
         for si in root:
             shared.append(''.join(t.text or '' for t in si.iter() if t.tag.endswith('}t')))
     out = []
     for i, sheet in enumerate(_numbered(names, r'xl/worksheets/sheet(\d+)\.xml$'), 1):
         out.append('[시트 %d]' % i)
-        root = ET.fromstring(z.read(sheet))
+        root = ET.fromstring(hwpx.read_member(z, z.getinfo(sheet)))
         for row in root.iter():
             if not row.tag.endswith('}row'):
                 continue
@@ -167,7 +168,10 @@ def extract_xlsx(z):
                 kind = c.get('t')
                 v = next((x.text for x in c if x.tag.endswith('}v')), None)
                 if kind == 's' and v is not None:
-                    cells.append(shared[int(v)])
+                    idx = int(v)
+                    if idx < 0 or idx >= len(shared):
+                        raise ExtractError('파일이 손상되었거나 형식이 맞지 않습니다')
+                    cells.append(shared[idx])
                 elif kind == 'inlineStr':
                     cells.append(''.join(t.text or '' for t in c.iter() if t.tag.endswith('}t')))
                 else:
@@ -191,19 +195,30 @@ def extract(name, data):
             text = '[스캔 PDF — 문자 인식 결과. 오탈자가 있을 수 있으니 원본과 대조하세요]\n' + text
     elif ext in ('.docx', '.hwpx', '.pptx', '.xlsx'):
         try:
-            z = zipfile.ZipFile(_bytes_io(data))
-        except zipfile.BadZipFile:
+            with zipfile.ZipFile(_bytes_io(data)) as z:
+                hwpx.check_zip(z)
+                names = z.namelist()
+                if ext == '.docx':
+                    text = xml_paragraphs(hwpx.read_member(z, z.getinfo('word/document.xml')))
+                elif ext == '.hwpx':
+                    text = '\n'.join(
+                        xml_paragraphs(hwpx.read_member(z, z.getinfo(n)))
+                        for n in _numbered(names, r'Contents/section(\d+)\.xml$')
+                    )
+                elif ext == '.pptx':
+                    text = '\n'.join(
+                        '[슬라이드 %d]\n%s' % (i, xml_paragraphs(hwpx.read_member(z, z.getinfo(n))))
+                        for i, n in enumerate(_numbered(names, r'ppt/slides/slide(\d+)\.xml$'), 1)
+                    )
+                else:
+                    text = extract_xlsx(z)
+        except ExtractError:
+            raise
+        except hwpx.FillError as e:
+            raise ExtractError(str(e))
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, KeyError, ET.ParseError,
+                IndexError, ValueError, RuntimeError, EOFError, zlib.error, NotImplementedError):
             raise ExtractError('파일이 손상되었거나 형식이 맞지 않습니다')
-        names = z.namelist()
-        if ext == '.docx':
-            text = xml_paragraphs(z.read('word/document.xml'))
-        elif ext == '.hwpx':
-            text = '\n'.join(xml_paragraphs(z.read(n)) for n in _numbered(names, r'Contents/section(\d+)\.xml$'))
-        elif ext == '.pptx':
-            text = '\n'.join('[슬라이드 %d]\n%s' % (i, xml_paragraphs(z.read(n)))
-                             for i, n in enumerate(_numbered(names, r'ppt/slides/slide(\d+)\.xml$'), 1))
-        else:
-            text = extract_xlsx(z)
     elif ext == '.hwp':
         text = kordoc_convert(data, ext)
     elif ext in IMAGE_EXT:

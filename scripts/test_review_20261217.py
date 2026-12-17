@@ -839,5 +839,160 @@ console.log(JSON.stringify({{ names, citeRes, admitBad }}));
         self.assertEqual(res['admitBad'], [], f'R05 공문서체 인정 오차단: {res["admitBad"]}')
 
 
+class TestReview3d34127(unittest.TestCase):
+    """리뷰(3d34127) 결함 R01~R04 영구 회귀 검증."""
+
+    def _zip_bytes(self, entries, compress=None):
+        import io, zipfile
+        buf = io.BytesIO()
+        mode = zipfile.ZIP_DEFLATED if compress is None else compress
+        with zipfile.ZipFile(buf, 'w', compression=mode) as z:
+            for name, content in entries:
+                z.writestr(name, content)
+        return buf.getvalue()
+
+    def test_r01_zip_extract_bomb_and_malformed_document_resilience(self):
+        """R01: ZIP 폭탄·손상 docx/hwpx/pptx/xlsx는 모두 ExtractError로 전환되어 폴더 일괄 읽기가 중단되지 않아야 한다."""
+        import app as srv_app
+        import hwpx
+
+        # 1) 과대 압축 해제(ZIP 폭탄) 차단
+        bomb = self._zip_bytes([('word/document.xml', b'<w:t>' + (b'A' * (hwpx.MAX_MEMBER_UNCOMPRESSED + 1024)) + b'</w:t>')])
+        with self.assertRaises(srv_app.ExtractError):
+            srv_app.extract('bomb.docx', bomb)
+
+        # 2) 파일 수 초과(ZIP 폭탄) 차단
+        many = self._zip_bytes([(f'f{i}.txt', b'x') for i in range(hwpx.MAX_MEMBERS + 5)])
+        with self.assertRaises(srv_app.ExtractError):
+            srv_app.extract('many.hwpx', many)
+
+        # 3) word/document.xml 누락 docx → KeyError 대신 ExtractError
+        missing_doc = self._zip_bytes([('other.xml', b'<root/>')])
+        with self.assertRaises(srv_app.ExtractError):
+            srv_app.extract('missing.docx', missing_doc)
+
+        # 4) 손상 XML hwpx/pptx → ET.ParseError 대신 ExtractError
+        broken_hwpx = self._zip_bytes([('Contents/section0.xml', b'<sec><broken')])
+        with self.assertRaises(srv_app.ExtractError):
+            srv_app.extract('broken.hwpx', broken_hwpx)
+        broken_pptx = self._zip_bytes([('ppt/slides/slide1.xml', b'<sld><broken')])
+        with self.assertRaises(srv_app.ExtractError):
+            srv_app.extract('broken.pptx', broken_pptx)
+
+        # 5) sharedStrings 범위 초과/음수 인덱스 xlsx → IndexError 대신 ExtractError
+        for bad_idx in ('999', '-1'):
+            bad_xlsx = self._zip_bytes([
+                ('xl/sharedStrings.xml', b'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>ok</t></si></sst>'),
+                ('xl/worksheets/sheet1.xml', (
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    f'<sheetData><row><c t="s"><v>{bad_idx}</v></c></row></sheetData></worksheet>'
+                ).encode('utf-8')),
+            ])
+            with self.assertRaises(srv_app.ExtractError, msg=f'xlsx bad index {bad_idx}'):
+                srv_app.extract('bad.xlsx', bad_xlsx)
+
+        # 6) 정상 docx·xlsx는 그대로 추출되고, 일괄 읽기 루프에서 손상 파일 뒤 정상 파일이 계속 처리된다
+        good_docx = self._zip_bytes([
+            ('word/document.xml', b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>\xec\xa0\x95\xec\x83\x81 \xeb\xac\xb8\xec\x84\x9c</w:t></w:r></w:p></w:body></w:document>'),
+        ])
+        good_xlsx = self._zip_bytes([
+            ('xl/sharedStrings.xml', b'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>\xed\x95\xad\xeb\xaa\xa9A</t></si></sst>'),
+            ('xl/worksheets/sheet1.xml', b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c t="s"><v>0</v></c></row></sheetData></worksheet>'),
+        ])
+        self.assertEqual(srv_app.extract('ok.docx', good_docx), '정상 문서')
+        self.assertIn('항목A', srv_app.extract('ok.xlsx', good_xlsx))
+
+        results = []
+        for fname, blob in (('bad.docx', missing_doc), ('bad.hwpx', broken_hwpx), ('ok.docx', good_docx)):
+            try:
+                results.append((fname, 'ok', srv_app.extract(fname, blob)))
+            except srv_app.ExtractError as e:
+                results.append((fname, 'err', str(e)))
+        self.assertEqual([r[1] for r in results], ['err', 'err', 'ok'])
+        self.assertEqual(results[2][2], '정상 문서')
+
+    def test_r02_comma_trailing_neutral_act_does_not_mask_preceding_severe_act(self):
+        """R02: 쉼표 열거 후행 중립 행위가 앞선 미언급·부인 중대비위에 병합되어 누락되어서는 안 된다."""
+        res = run_node_js(r"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON });
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const srcA = [{ name: '피신고인_문답조서.txt', role: '피신고인', text:
+  '문. 회의에서 어떤 일이 있었습니까?\n답. 언성을 높인 사실은 인정합니다.' }];
+const srcB = [{ name: '피신고인_문답조서.txt', role: '피신고인', text:
+  '문. 당시 경위를 말씀해 주세요.\n답. 일정 변경을 지시한 사실은 인정합니다. 서류 위조나 따돌림은 전혀 없습니다.' }];
+const mustCatch = [
+  [srcA, '피신고인은 따돌림을 주도한 사실, 언성을 높인 사실을 인정하였다.'],
+  [srcA, '피신고인은 폭행을 가한 사실, 언성을 높인 점을 시인하였다.'],
+  [srcB, '피신고인은 서류를 위조한 사실, 일정 변경을 지시한 점을 인정하였다.'],
+  [srcB, '피신고인은 따돌림을 주도한 사실, 일정 변경 지시 사실을 인정하였다.'],
+  [srcB, '피신고인은 금품을 수수한 사실, 회의 일정을 조정한 사실을 인정하였다.'],
+];
+const mustPass = [
+  [srcA, '피신고인은 언성을 높인 사실을 인정하였다.'],
+  [srcA, '피신고인은 당시 회의실에서, 언성을 높인 사실을 인정하였다.'],
+  [srcB, '피신고인은 서류를 위조한 사실은 부인하고, 일정 변경을 지시한 점만 인정하였다.'],
+];
+console.log(JSON.stringify({
+  missed: mustCatch.filter(([s, o]) => ctx.unsupportedAdmissions(o, s).length === 0).map(x => x[1]),
+  falseBlocked: mustPass.filter(([s, o]) => ctx.unsupportedAdmissions(o, s).length > 0).map(x => x[1]),
+}));
+""")
+        self.assertEqual(res['missed'], [], f'R02 쉼표 후행 중립 행위 병합 미탐: {res["missed"]}')
+        self.assertEqual(res['falseBlocked'], [], f'R02 정상 인정 오차단: {res["falseBlocked"]}')
+
+    def test_r03_single_sentence_partial_denial_conjunctions(self):
+        """R03: 단문 부분 부인(부인하고/하며/하나/하되/하면서/했고/했으나/하였고/하였으나 등)은 절을 분리해 인정분만 통과시켜야 한다."""
+        res = run_node_js(r"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON });
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const pairs = [
+  ['폭언한 사실은 부인하고, 일정 변경 지시 사실만 인정합니다.', '피신고인은 일정 변경 지시 사실만 인정하였다.', '피신고인은 폭언한 사실을 인정하였다.'],
+  ['허위 보고는 부인하나, 무단 결근은 인정합니다.', '피신고인은 무단 결근 사실을 인정하였다.', '피신고인은 허위 보고 사실을 인정하였다.'],
+  ['폭행 사실은 부인하되, 언성을 높인 점은 인정합니다.', '피신고인은 언성을 높인 점을 인정하였다.', '피신고인은 폭행 사실을 인정하였다.'],
+  ['금품 수수는 부인하면서 식사 동석 사실만 인정합니다.', '피신고인은 식사 동석 사실만 인정하였다.', '피신고인은 금품 수수 사실을 인정하였다.'],
+  ['서류 위조는 부인했고, 결재 누락만 인정했습니다.', '피신고인은 결재 누락 사실을 인정하였다.', '피신고인은 서류 위조 사실을 인정하였다.'],
+  ['따돌림 지시는 부정하며, 일정 조정 사실만 인정합니다.', '피신고인은 일정 조정 사실만 인정하였다.', '피신고인은 따돌림 지시 사실을 인정하였다.'],
+  ['갑질 주장은 반박하였으나, 고성 발언은 인정하였습니다.', '피신고인은 고성 발언을 인정하였다.', '피신고인은 갑질 사실을 인정하였다.'],
+];
+const falseBlocked = [], missed = [];
+for (const [ans, okOut, badOut] of pairs) {
+  const src = [{ name: '피신고인_문답조서.txt', role: '피신고인', text: '문. 혐의에 대해 진술하세요.\n답. ' + ans }];
+  if (ctx.unsupportedAdmissions(okOut, src).length > 0) falseBlocked.push(ans);
+  if (ctx.unsupportedAdmissions(badOut, src).length === 0) missed.push(ans);
+}
+console.log(JSON.stringify({ falseBlocked, missed }));
+""")
+        self.assertEqual(res['falseBlocked'], [], f'R03 단문 부분 부인 과탐: {res["falseBlocked"]}')
+        self.assertEqual(res['missed'], [], f'R03 단문 부분 부인 중 부인 행위 미탐: {res["missed"]}')
+
+    def test_r04_bundle_source_pairs_and_gates_docs_aligned(self):
+        """R04: check_bundle.source_pairs() 범위 확대 및 gates.js·README.md G6 주석/설명 정합."""
+        scripts_dir = os.path.join(ROOT, 'scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import check_bundle
+        zip_targets = {zname for _, zname in check_bundle.source_pairs()}
+        for expected in (
+            'JoGamDo/config/agency.json',
+            'JoGamDo/mcp/package.json',
+            'JoGamDo/mcp/package-lock.json',
+            'JoGamDo/사용 안내.txt',
+        ):
+            self.assertIn(expected, zip_targets, f'source_pairs 누락: {expected}')
+
+        gates_js = read_text('web/gates.js')
+        self.assertIn('G4 원문 확인·승인 해시 연동으로 통합', gates_js)
+        readme = read_text('README.md')
+        self.assertNotIn('확인 대기열·승인·판단 체크리스트', readme)
+        # 기존 export 심볼 보존 확인
+        exports = run_node_js(r"""
+const g = require('./web/gates.js');
+console.log(JSON.stringify(['JUDGMENT_TASKS','JUDGMENT_CHECKLIST','needsJudgment','judgmentValid','judgmentRecord'].filter(k => k in g)));
+""")
+        self.assertEqual(exports, ['JUDGMENT_TASKS', 'JUDGMENT_CHECKLIST', 'needsJudgment', 'judgmentValid', 'judgmentRecord'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

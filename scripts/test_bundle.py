@@ -117,8 +117,8 @@ class BundleCheck(unittest.TestCase):
                         raw = sf.read()
                     if tamper and n == tamper:
                         raw = raw + b'\n# stale\n'
-                    # PowerShell BOM 추가 시에도 본문 일치로 통과해야 한다
-                    if n.endswith('.ps1') and not raw.startswith(b'\xef\xbb\xbf'):
+                    # PowerShell 및 사용 안내.txt UTF-8 BOM 추가 시에도 본문 일치로 통과해야 한다
+                    if (n.endswith('.ps1') or n.endswith('사용 안내.txt')) and not raw.startswith(b'\xef\xbb\xbf'):
                         raw = b'\xef\xbb\xbf' + raw
                     z.writestr(n, raw)
                 else:
@@ -143,7 +143,15 @@ class BundleCheck(unittest.TestCase):
 
     def test_check_source_covers_vendor_templates_and_bat(self):
         sys.path.insert(0, HERE)
-        for target in ('JoGamDo/vendor/kr-investigator-skills/VERSION', 'JoGamDo/templates/report.hwpx', 'JoGamDo/로컬AI 켜기.bat'):
+        for target in (
+            'JoGamDo/vendor/kr-investigator-skills/VERSION',
+            'JoGamDo/templates/report.hwpx',
+            'JoGamDo/로컬AI 켜기.bat',
+            'JoGamDo/config/agency.json',
+            'JoGamDo/mcp/package.json',
+            'JoGamDo/mcp/package-lock.json',
+            'JoGamDo/사용 안내.txt',
+        ):
             self.make_with_real_sources(lite=True, tamper=target)
             rc, rep = self.run_check('--lite', '--check-source')
             self.assertEqual(rc, 1, f'{target}: {rep}')

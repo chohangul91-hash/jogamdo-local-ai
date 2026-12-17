@@ -41,7 +41,9 @@ def repo_files():
 def source_pairs():
     # 번들 코드·벤더 스킬·양식·윈도우 실행 스크립트가 현재 저장소 소스와 일치하는지 검사할 (저장소 경로, zip 내 경로) 목록
     pairs = []
-    for pat in ('server/*.py', 'server/node_offline_guard.cjs', 'server/winredact.ps1', 'web/*.html', 'web/*.js', 'web/assets/*', 'templates/*.hwpx'):
+    for pat in ('server/*.py', 'server/node_offline_guard.cjs', 'server/winredact.ps1',
+                'web/*.html', 'web/*.js', 'web/assets/*', 'templates/*.hwpx',
+                'config/agency.json', 'mcp/package.json', 'mcp/package-lock.json'):
         for p in sorted(glob.glob(os.path.join(ROOT, pat))):
             if os.path.isfile(p) and not os.path.basename(p).startswith('.'):
                 rel = os.path.relpath(p, ROOT).replace(os.sep, '/')
@@ -60,6 +62,9 @@ def source_pairs():
         for p in sorted(glob.glob(os.path.join(ROOT, pat))):
             if os.path.isfile(p):
                 pairs.append((p, TOP + os.path.basename(p)))
+    readme = os.path.join(ROOT, 'win', 'README.txt')
+    if os.path.isfile(readme):
+        pairs.append((readme, TOP + '사용 안내.txt'))
     return pairs
 
 

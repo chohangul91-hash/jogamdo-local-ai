@@ -1346,7 +1346,7 @@ function quotesOf(c) {
 // (답 전체는 사건 자료에 그대로 들어가 모델과 조사관이 따로 본다).
 // 행위를 부정하는 말이 아닌 부정 표현: "적절하지 않은 말", "결재 없이", "고의가 아닌 실수로", "해서는 안 될 말"
 const SOFT_NEG = /(?:적절|정당|온당|합당|타당|바람직|신중|공정|올바르|옳|좋|곱)(?:하)?지(?:는|도|가)?\s*(?:않|못)\S*|없이|수(?:가|는|도)?\s*없어서?(?=\s)|지\s*(?:않|말)(?:아야|았어야)\s*(?:할|했을|하는)|(?:서는|면)\s*안\s*[되될됐]\S*|(?:고의|의도|일부러|악의|진심|본의)\S*\s*(?:아닌|없는|없던|아니게)|모르게/g;
-const DENY_WORD = /않|없|아니|아닙|아녜|(?<!잘)못(?=\s|[하했합])|(?<![가-힣])안\s*(?:했|하|한|그|때|밀|던)|몰랐|모릅|무근|부인(?:합|하|했)/;
+const DENY_WORD = /않|없|아니|아닙|아녜|(?<!잘)못(?=\s|[하했합])|(?<![가-힣])안\s*(?:했|하|한|그|때|밀|던)|몰랐|모릅|무근|(?:부인|반박)(?:합|하|했|해)|부정(?:합|했|해|한다|하(?:고|며|나|되|면서|였|지|는|겠))/;
 // 기억·의도를 부정하는 말은 행위를 부인한 것이 아니다
 const NOT_ACT = /기억|생각나|떠오르|의도|고의|악의|뜻은|모르|모릅|몰랐/;
 const SELF_SUBJ = /(?:^|\s)(?:제가|저는|저도|저희가|저희는|본인이|본인은|본인도|내가|나는|제\s)/;
@@ -1367,7 +1367,7 @@ const MITIGATE = /죄송|미안|사과|반성|후회|잘못(?:했|하였|한|을
 
 // 답을 뜻이 바뀌는 자리(문장 끝, ~지만, ~는데, 부정어 뒤 ~고/여/서)에서 나눈다: "욕은 했지만 | 때리지는 않았습니다", "화를 참지 못하고 | 욕을 한 사실은 맞습니다"
 const answerClauses = text => String(text || '').normalize('NFC').replace(/\s*\n\s*/g, ' ')
-  .split(/(?<=[.!?。])\s+|(?<=지만|다만|[는은한인던]데|[했았었였겠]으나)[,\s]+|(?<=(?:않|없|아니|못하|않았|없었|아니었|못했)(?:고|으며|며|여서|여|아서|어서))[,\s]+/)
+  .split(/(?<=[.!?。])\s+|(?<=지만|다만|[는은한인던]데|[했았었였겠]으나)[,\s]+|(?<=(?:않|없|아니|못하|않았|없었|아니었|못했)(?:고|으며|며|여서|여|아서|어서))[,\s]+|(?<=(?:부인|부정|반박)(?:하(?:고|며|나|되|면서)|(?:했|하였)(?:고|으며|으나)))[,\s]+/)
   .map(c => c.trim()).filter(Boolean);
 const deniesAct = c => { const t = c.replace(SOFT_NEG, ' '); return DENY_WORD.test(t) && !NOT_ACT.test(t); };
 const aboutOther = c => OTHER_SUBJ.test(c) && !SELF_SUBJ.test(c) && !THEIR_WORDS.test(c);
@@ -1428,6 +1428,14 @@ function isSubstantiveClaimSeg(seg) {
   const s = String(seg || '').normalize('NFC').trim();
   if (!s || CLAIM_COMMA_CONTRAST_RE.test(s)) return false;
   return ADVERSE.test(s) || conceptTags(s).size > 0 || CLAIM_COMMA_FACT_RE.test(s);
+}
+const CLAIM_COMMA_MOD_RE = /^(?:즉|특히|예컨대|가령|예를\s*들어|구체적으로)(?![가-힣])|(?:에서|에게|으로|까지|부터|동안|당시|직후|직전|과정에서|자리에서|중|중에|가운데)$/;
+function isTrailingClaimSeg(seg, hadNomTail = false) {
+  const s = String(seg || '').normalize('NFC').trim();
+  if (!s || CLAIM_COMMA_CONTRAST_RE.test(s) || CLAIM_COMMA_MOD_RE.test(s)) return false;
+  const last = s.charCodeAt(s.length - 1) - 0xAC00;
+  if ((last >= 0 && last <= 11171 && last % 28 === 4) || /[은는던]$/.test(s)) return true;
+  return hadNomTail && actPieces(s).size > 0;
 }
 function headPredicateClause(claim) {
   let s = String(claim || '').normalize('NFC').replace(/[,，·\s]+$/, '');
@@ -1558,7 +1566,7 @@ function omissionSupportsClaim(head, entry, isAdmitted) {
 // 접속 결합된 복수 행위("반말을 하며 폭행한", "지각을 하고 근무일지를 허위로 조작한")를 행위 단위별로 분해해 모든 단위가 개별 입증될 때만 통과시킨다.
 const CLAIM_CONJ_SPLIT_RE = /(?<=(?:하며|하면서|하고|하였고|했고|되었고|됐고|[았었였]고|[가-힣](?:으)?며|[가-힣]면서|뿐만\s*아니라|뿐\s*아니라|은\s*물론|는\s*물론))[,，]?\s+|\s+(?:및|뿐만\s*아니라|뿐\s*아니라)\s+|(?<=[을를에]\s+[가-힣]{1,3}(?<![다라냐자신보경참사공권비창재])고)[,，]?\s+/;
 const GENERIC_EVAL_ACT_RE = /^(?:부적절|부당|잘못|문제|과도|경솔|불미스럽|부적합)(?:하|한|된|스러운|스런)?\s*(?:언행|말|발언|행동|행위|태도|처신)(?:을|를|이|가)?\s*(?:하|한|했|하였)?$/;
-function splitClaimUnits(head) {
+function splitClaimUnits(head, hadNomTail = false) {
   const base = String(head || '').normalize('NFC').trim();
   if (!base) return [];
   const isClaimSeg = s => ADVERSE.test(s) || conceptTags(s).size > 0;
@@ -1571,15 +1579,16 @@ function splitClaimUnits(head) {
       if (rawSubs.length >= 2) {
         const merged = [];
         let leadMod = '';
-        for (const seg of rawSubs) {
-          if (!isSubstantiveClaimSeg(seg)) {
+        rawSubs.forEach((seg, idx) => {
+          const substantive = isSubstantiveClaimSeg(seg) || (idx === rawSubs.length - 1 && merged.length >= 1 && isTrailingClaimSeg(seg, hadNomTail));
+          if (!substantive) {
             if (!merged.length) leadMod = leadMod ? `${leadMod}, ${seg}` : seg;
             else merged[merged.length - 1] = `${merged[merged.length - 1]}, ${seg}`;
           } else {
             merged.push(leadMod ? `${leadMod}, ${seg}` : seg);
             leadMod = '';
           }
-        }
+        });
         if (leadMod && merged.length) merged[merged.length - 1] = `${merged[merged.length - 1]}, ${leadMod}`;
         if (merged.length >= 2) {
           stage1.push(...merged);
@@ -1752,7 +1761,7 @@ function unsupportedAdmissions(text, sources, opts = {}) {
       if (negative) {
         ok = denied.some(d => omissionSupportsClaim(head, d, false)) || admitted.some(a => omissionSupportsClaim(head, a, true));
       } else {
-        const units = splitClaimUnits(head);
+        const units = splitClaimUnits(head, CLAIM_NOM_TAIL_RE.test(claim.replace(/[,，·\s]+$/, '')));
         ok = units.length > 0 && units.every(unit => {
           const uConcepts = conceptTags(unit);
           const unitAdverse = ADVERSE.test(unit) || uConcepts.size > 0 || (units.length === 1 && ADVERSE.test(claim));
