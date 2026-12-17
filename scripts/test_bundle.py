@@ -141,6 +141,22 @@ class BundleCheck(unittest.TestCase):
         self.assertIn('JoGamDo/web/checks.js', rep)
         self.assertIn('판정: 실패', rep)
 
+    def test_check_source_covers_vendor_templates_and_bat(self):
+        sys.path.insert(0, HERE)
+        for target in ('JoGamDo/vendor/kr-investigator-skills/VERSION', 'JoGamDo/templates/report.hwpx', 'JoGamDo/로컬AI 켜기.bat'):
+            self.make_with_real_sources(lite=True, tamper=target)
+            rc, rep = self.run_check('--lite', '--check-source')
+            self.assertEqual(rc, 1, f'{target}: {rep}')
+            self.assertIn(target, rep)
+
+    def test_firewall_discovers_nested_runtime_exes(self):
+        with open(os.path.join(ROOT, 'win', 'firewall.ps1'), encoding='utf-8-sig') as f:
+            ps = f.read()
+        self.assertIn('Get-TargetPrograms', ps)
+        self.assertIn("Filter '*.exe' -Recurse", ps)
+        for d in ('python', 'node', 'ollama', 'llama'):
+            self.assertIn(f"'{d}'", ps)
+
 
 
 LOCKCHECK = os.path.join(HERE, 'check_lockfile.py')

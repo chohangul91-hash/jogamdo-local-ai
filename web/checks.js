@@ -1420,17 +1420,30 @@ function actPieces(t) {
 const sharesAct = (a, b) => { const y = actPieces(b); return [...actPieces(a)].some(x => y.has(x)); };
 // 한국어 SOV 주절 극성 판정: 인정 동사 직전 명사화 표지(사실을·점을·사실임을 등)와 선행 부정·양보 부사절(~지 않고·~없는데도·~않은 채·~없이 등)을 분리해 핵심 서술절만 남긴다.
 const CLAIM_NOM_TAIL_RE = /(?:^|\s)(?:사실|점|것|바|경위|부분|행위|혐의|내용|여부|태도|행동|언행|말|발언|잘못|책임)(?:에\s*(?:대해(?:서)?|대한|관해(?:서)?|관한)|을\s*(?:모두|전부|일부)|임을|임은|임이|임|이라는|이라고|이라|은|는|이|가|을|를|에|도|만|의)?\s*$/;
-const CLAIM_ADV_SPLIT_RE = /(?:(?:지(?:는|도|만)?\s*(?:않|아니하|못)(?:고|으며|며|은\s*채|은\s*상태에서|은데도|았는데도|었는데도|았음에도|었음에도|았으나|었으나|게))|(?:(?:않|아니하|못|없|아니)(?:고|으며|며|은\s*채|는\s*채|은\s*상태에서|는\s*상태에서|는데도|은데도|았는데도|었는데도|었음에도|았음에도|음에도|았으나|었으나|게))|(?:(?:[가-힣]|도)\s*없이)|[,，])\s+/;
+const CLAIM_ADV_SPLIT_RE = /(?:(?:지(?:는|도|만)?\s*(?:않|아니하|못)(?:고|으며|며|면서|면서도|은\s*채|은\s*상태에서|은데도|았는데도|었는데도|았음에도|었음에도|았으나|었으나|으나|지만|았지만|었지만|는데|게))|(?:(?:않|아니하|못|없|아니)(?:고|으며|며|면서|면서도|은\s*채|는\s*채|은\s*상태에서|는\s*상태에서|는데도|은데도|았는데도|었는데도|었음에도|았음에도|음에도|았으나|었으나|으나|지만|았지만|었지만|였지만|는데|게))|(?:(?:부인|부정|반박|다투|거부)(?:하)?(?:고|며|으며|면서|면서도|으나|았으나|었으나|했지만|하였으나|지만|는데|는\s*한편|는\s*반면))|(?:(?:[가-힣]|도)\s*없이)|(?:(?:지만|으나|는데|는데도|은데도|더라도|지라도|음에도|에도\s*불구하고|는\s*한편|는\s*반면)[,，]))[,，]?\s+/;
 const HEAD_NEG_END_RE = /(?:지(?:는|도|만)?\s*(?:않|아니하|못)(?:은|는|던|았|었|았었|었었|다|다고|다는|음|음을|음은|음이|았음|었음|았음을|었음을|았다는|었다는|았다고|었다고)?|(?:않|아니하|못|없|아니)(?:은|는|던|았|었|였|다|다고|다는|음|음을|음은|음이|았음|었음|았음을|었음을|았다는|었다는|았다고|었다고|함|했|한)|못한|못했|못하였|없는|없던|없었|없음|없음을|없다는|없다고|아닌|아니었|아님|아니라는)$/;
+const CLAIM_COMMA_FACT_RE = /(?:사실|점|것|바|행위|혐의|발언|언행|말)(?:[은는이가을를도]|\s*등)?$|(?:하며|하면서|하고|하였고|했고|되었고|됐고|[았었였]고|[가-힣](?:으)?며|[가-힣]면서)$/;
+const CLAIM_COMMA_CONTRAST_RE = /(?:부인|부정|반박|거부|아니라고|없다고|않았다고|않는다고|못했다고|기억나지|모른다고)/;
+function isSubstantiveClaimSeg(seg) {
+  const s = String(seg || '').normalize('NFC').trim();
+  if (!s || CLAIM_COMMA_CONTRAST_RE.test(s)) return false;
+  return ADVERSE.test(s) || conceptTags(s).size > 0 || CLAIM_COMMA_FACT_RE.test(s);
+}
 function headPredicateClause(claim) {
-  let s = String(claim || '').normalize('NFC').replace(/[,·\s]+$/, '');
+  let s = String(claim || '').normalize('NFC').replace(/[,，·\s]+$/, '');
   for (let i = 0; i < 2; i++) {
-    const next = s.replace(CLAIM_NOM_TAIL_RE, '').replace(/[,·\s]+$/, '');
+    const next = s.replace(CLAIM_NOM_TAIL_RE, '').replace(/[,，·\s]+$/, '');
     if (next === s || !next) break;
     s = next;
   }
   const parts = s.split(CLAIM_ADV_SPLIT_RE).map(p => p.trim()).filter(Boolean);
-  return parts.at(-1) || s;
+  let head = parts.at(-1) || s;
+  if (/[,，]/.test(head)) {
+    const segs = head.split(/\s*[,，]\s*/).map(p => p.trim()).filter(Boolean);
+    while (segs.length > 1 && !isSubstantiveClaimSeg(segs[0])) segs.shift();
+    head = segs.join(', ');
+  }
+  return head;
 }
 function isHeadOmissionClaim(claim) {
   const head = headPredicateClause(claim);
@@ -1543,24 +1556,51 @@ function omissionSupportsClaim(head, entry, isAdmitted) {
   return false;
 }
 // 접속 결합된 복수 행위("반말을 하며 폭행한", "지각을 하고 근무일지를 허위로 조작한")를 행위 단위별로 분해해 모든 단위가 개별 입증될 때만 통과시킨다.
-const CLAIM_CONJ_SPLIT_RE = /(?<=(?:하며|하면서|하고|하였고|했고|되었고|됐고|[았었였]고|[가-힣](?:으)?며|[가-힣]면서|뿐만\s*아니라|뿐\s*아니라|은\s*물론|는\s*물론))\s+|\s+(?:및|뿐만\s*아니라|뿐\s*아니라)\s+|(?<=[을를에]\s+[가-힣]{1,3}(?<![다라냐자신보경참사공권비창재])고)\s+/;
+const CLAIM_CONJ_SPLIT_RE = /(?<=(?:하며|하면서|하고|하였고|했고|되었고|됐고|[았었였]고|[가-힣](?:으)?며|[가-힣]면서|뿐만\s*아니라|뿐\s*아니라|은\s*물론|는\s*물론))[,，]?\s+|\s+(?:및|뿐만\s*아니라|뿐\s*아니라)\s+|(?<=[을를에]\s+[가-힣]{1,3}(?<![다라냐자신보경참사공권비창재])고)[,，]?\s+/;
 const GENERIC_EVAL_ACT_RE = /^(?:부적절|부당|잘못|문제|과도|경솔|불미스럽|부적합)(?:하|한|된|스러운|스런)?\s*(?:언행|말|발언|행동|행위|태도|처신)(?:을|를|이|가)?\s*(?:하|한|했|하였)?$/;
 function splitClaimUnits(head) {
   const base = String(head || '').normalize('NFC').trim();
   if (!base) return [];
-  const parts = base.split(CLAIM_CONJ_SPLIT_RE).map(p => p.trim()).filter(Boolean);
+  const isClaimSeg = s => ADVERSE.test(s) || conceptTags(s).size > 0;
+  // 1차: 접속 표현 분리 후, 쉼표(,)로 대등한 두 행위·사실이 나열된 경우("서류를 위조한 사실, 거친 표현을 사용한 점")도 단위별로 분리한다.
+  // 앞쪽 조각이 시간·장소·상황 부사구("당시 회의 중, 거친 표현을 사용한 점")면 뒤쪽 행위와 합쳐 오탐을 막는다.
+  const stage1 = [];
+  for (const part of base.split(CLAIM_CONJ_SPLIT_RE).map(p => p.trim()).filter(Boolean)) {
+    if (/[,，]/.test(part)) {
+      const rawSubs = part.split(/\s*[,，]\s*/).map(s => s.trim()).filter(Boolean);
+      if (rawSubs.length >= 2) {
+        const merged = [];
+        let leadMod = '';
+        for (const seg of rawSubs) {
+          if (!isSubstantiveClaimSeg(seg)) {
+            if (!merged.length) leadMod = leadMod ? `${leadMod}, ${seg}` : seg;
+            else merged[merged.length - 1] = `${merged[merged.length - 1]}, ${seg}`;
+          } else {
+            merged.push(leadMod ? `${leadMod}, ${seg}` : seg);
+            leadMod = '';
+          }
+        }
+        if (leadMod && merged.length) merged[merged.length - 1] = `${merged[merged.length - 1]}, ${leadMod}`;
+        if (merged.length >= 2) {
+          stage1.push(...merged);
+          continue;
+        }
+      }
+    }
+    stage1.push(part);
+  }
   const out = [];
-  for (const p of parts) {
+  for (const p of stage1) {
     if (p.includes('·')) {
       const sub = p.split(/\s*·\s*/).map(s => s.trim()).filter(Boolean);
-      if (sub.length >= 2 && sub.some(s => ADVERSE.test(s) || conceptTags(s).size > 0)) {
+      if (sub.length >= 2 && sub.some(isClaimSeg)) {
         const leadObj = sub[0].match(/^(.+?)\s+\S+$/)?.[1] || '';
         sub.forEach((s, idx) => out.push(idx > 0 && leadObj && !/\s/.test(s) ? `${leadObj} ${s}` : s));
         continue;
       }
     }
     const gw = p.match(/^(.+?)(?:과|와)\s+(.+)$/);
-    if (gw && (ADVERSE.test(gw[1]) || conceptTags(gw[1]).size > 0) && (ADVERSE.test(gw[2]) || conceptTags(gw[2]).size > 0)) {
+    if (gw && isClaimSeg(gw[1]) && isClaimSeg(gw[2])) {
       out.push(gw[1].trim(), gw[2].trim());
       continue;
     }

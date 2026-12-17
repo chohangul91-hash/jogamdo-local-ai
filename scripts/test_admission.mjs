@@ -355,6 +355,16 @@ t('소제목이 여럿이면 문장마다 바로 위 소제목의 사람 말로 
   assert.equal(C.unsupportedAdmissions(wrong, S).length, 1);
 });
 
+t('쉼표 열거 역순 묶음(중대 부인, 경미 인정)을 분리해 잡고, 부인·양보·상황 부사구 쉼표는 오탐하지 않는다', () => {
+  const D = [{ name: '진술조서_이서연.txt', role: '피신고인', text: '문: 당시 경위를 진술하세요.\n답: 거친 표현을 사용한 점은 인정합니다. 그러나 서류를 위조한 사실은 전혀 없습니다.' }];
+  assert.equal(C.unsupportedAdmissions('피신고인 이서연은 서류를 위조한 사실, 거친 표현을 사용한 점을 인정하였다.', D).length, 1);
+  assert.equal(C.unsupportedAdmissions('피신고인 이서연은 서류를 위조하였고, 거친 표현을 사용한 점을 인정하였다.', D).length, 1);
+  assert.equal(C.unsupportedAdmissions('피신고인 이서연은 당시 회의 중, 서류를 위조한 사실, 거친 표현을 사용한 점을 인정하였다.', D).length, 1);
+  assert.deepEqual(C.unsupportedAdmissions('피신고인 이서연은 당시 회의 중, 거친 표현을 사용한 점을 인정하였다.', D), []);
+  assert.deepEqual(C.unsupportedAdmissions('피신고인 이서연은 서류를 위조한 사실은 부인하고, 거친 표현을 사용한 점만 인정하였다.', D), []);
+  assert.deepEqual(C.unsupportedAdmissions('피신고인 이서연은 정확한 표현은 기억나지 않지만, 거친 표현을 사용한 점은 인정하였다.', D), []);
+});
+
 let pass = 0;
 for (const [name, fn] of tests) {
   try { fn(); pass++; console.log(`[ok] ${name}`); } catch (e) { console.log(`[실패] ${name}: ${String(e.message).replace(/\n+/g, ' ').slice(0, 500)}`); }

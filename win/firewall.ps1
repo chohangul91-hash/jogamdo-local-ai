@@ -8,9 +8,27 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $B = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Group = 'JoGamDo 폐쇄망 잠금'
-$Programs = @('python\python.exe', 'node\node.exe', 'ollama\ollama.exe', 'llama\llama-server.exe')
+# 휴대용 런타임 폴더(python·node·ollama·llama) 아래의 모든 .exe 를 동적으로 수집한다
+# (pythonw.exe, ollama\lib\ollama\llama-server.exe 등 하위 실행파일 누락 방지)
+$ProgramDirs = @('python', 'node', 'ollama', 'llama')
 # 루프백은 규칙 대상에서 뺀다(조감도 서버·Ollama·브라우저가 이 PC 안에서 주고받는 통신은 그대로 둔다)
 $Remote = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::', '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+
+function Get-TargetPrograms {
+    $prefix = $B.TrimEnd('\', '/') + '\'
+    $found = @()
+    foreach ($dir in $ProgramDirs) {
+        $root = Join-Path $B $dir
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($f in (Get-ChildItem -LiteralPath $root -Filter '*.exe' -Recurse -File -ErrorAction SilentlyContinue)) {
+            $rel = if ($f.FullName.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $f.FullName.Substring($prefix.Length)
+            } else { $f.FullName }
+            $found += $rel
+        }
+    }
+    return @($found | Sort-Object -Unique)
+}
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -19,7 +37,7 @@ function Test-Admin {
 
 function Get-LockState {
     $rules = @(Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' })
-    $present = @($Programs | Where-Object { Test-Path -LiteralPath (Join-Path $B $_) })
+    $present = @(Get-TargetPrograms)
     $covered = @()
     foreach ($r in $rules) {
         $app = ($r | Get-NetFirewallApplicationFilter).Program
@@ -36,7 +54,7 @@ if ($Mode -ne 'status' -and -not (Test-Admin)) {
 
 if ($Mode -eq 'on') {
     Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    foreach ($p in $Programs) {
+    foreach ($p in (Get-TargetPrograms)) {
         $full = Join-Path $B $p
         if (-not (Test-Path -LiteralPath $full)) { continue }
         New-NetFirewallRule -Group $Group -DisplayName "$Group - $p" -Direction Outbound -Action Block `

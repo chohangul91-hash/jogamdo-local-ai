@@ -39,14 +39,27 @@ def repo_files():
 
 
 def source_pairs():
-    # 번들 코드가 현재 저장소 소스와 바이트 단위(UTF-8 BOM 제외)로 일치하는지 검사할 (저장소 경로, zip 내 경로) 목록
+    # 번들 코드·벤더 스킬·양식·윈도우 실행 스크립트가 현재 저장소 소스와 일치하는지 검사할 (저장소 경로, zip 내 경로) 목록
     pairs = []
-    for pat in ('server/*.py', 'server/node_offline_guard.cjs', 'server/winredact.ps1', 'web/*.html', 'web/*.js'):
+    for pat in ('server/*.py', 'server/node_offline_guard.cjs', 'server/winredact.ps1', 'web/*.html', 'web/*.js', 'web/assets/*', 'templates/*.hwpx'):
         for p in sorted(glob.glob(os.path.join(ROOT, pat))):
-            rel = os.path.relpath(p, ROOT).replace(os.sep, '/')
-            pairs.append((p, TOP + rel))
-    for p in sorted(glob.glob(os.path.join(ROOT, 'win/*.ps1'))):
-        pairs.append((p, TOP + os.path.basename(p)))
+            if os.path.isfile(p) and not os.path.basename(p).startswith('.'):
+                rel = os.path.relpath(p, ROOT).replace(os.sep, '/')
+                pairs.append((p, TOP + rel))
+    vendor_root = os.path.join(ROOT, 'vendor', 'kr-investigator-skills')
+    if os.path.isdir(vendor_root):
+        for dp, dns, fns in os.walk(vendor_root):
+            dns[:] = sorted(d for d in dns if d != '__pycache__' and not d.startswith('.'))
+            for fn in sorted(fns):
+                if fn.startswith('.') or fn.endswith('.pyc'):
+                    continue
+                p = os.path.join(dp, fn)
+                rel = os.path.relpath(p, ROOT).replace(os.sep, '/')
+                pairs.append((p, TOP + rel))
+    for pat in ('win/*.ps1', 'win/*.bat'):
+        for p in sorted(glob.glob(os.path.join(ROOT, pat))):
+            if os.path.isfile(p):
+                pairs.append((p, TOP + os.path.basename(p)))
     return pairs
 
 
