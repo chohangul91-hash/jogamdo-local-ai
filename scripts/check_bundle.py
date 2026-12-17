@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""윈도우 번들 zip 산출물 검사기. zip 을 풀지 않고 필수/금지 항목을 확인해 보고서와 해시 목록을 쓴다.
+"""윈도우 번들 zip 산출물 검사기. zip 을 풀지 않고 필수/금지 항목과 저장소 소스 일치 여부를 확인해 보고서와 해시 목록을 쓴다.
 
-사용: python3 -I -B scripts/check_bundle.py <zip> [--lite] [--model NS:TAG] [--report PATH]
+사용: python3 -I -B scripts/check_bundle.py <zip> [--lite] [--model NS:TAG] [--report PATH] [--check-source]
 종료 코드: 통과 0, 실패 1
 """
 import argparse
@@ -36,6 +36,22 @@ def repo_files():
         for p in sorted(glob.glob(os.path.join(ROOT, pat))):
             out.append(TOP + os.path.relpath(p, ROOT).replace(os.sep, '/'))
     return out
+
+
+def source_pairs():
+    # 번들 코드가 현재 저장소 소스와 바이트 단위(UTF-8 BOM 제외)로 일치하는지 검사할 (저장소 경로, zip 내 경로) 목록
+    pairs = []
+    for pat in ('server/*.py', 'server/node_offline_guard.cjs', 'server/winredact.ps1', 'web/*.html', 'web/*.js'):
+        for p in sorted(glob.glob(os.path.join(ROOT, pat))):
+            rel = os.path.relpath(p, ROOT).replace(os.sep, '/')
+            pairs.append((p, TOP + rel))
+    for p in sorted(glob.glob(os.path.join(ROOT, 'win/*.ps1'))):
+        pairs.append((p, TOP + os.path.basename(p)))
+    return pairs
+
+
+def sha256_nobom(data):
+    return hashlib.sha256(data.lstrip(b'\xef\xbb\xbf')).hexdigest()
 
 
 def forbidden_reason(name):
@@ -82,6 +98,7 @@ def main():
     ap.add_argument('--lite', action='store_true', help='모델 매니페스트를 필수로 보지 않음')
     ap.add_argument('--model', default=DEFAULT_MODEL, help='NS:TAG (기본 %s)' % DEFAULT_MODEL)
     ap.add_argument('--report', help='보고서 경로 (기본 <zip>.report.txt)')
+    ap.add_argument('--check-source', action='store_true', help='번들 핵심 코드가 현재 저장소 소스와 일치하는지 SHA-256 검사')
     a = ap.parse_args()
     if ':' not in a.model:
         ap.error('--model 은 NS:TAG 형식이어야 합니다')
@@ -93,7 +110,7 @@ def main():
     if not a.lite:
         need.append('JoGamDo/models/manifests/registry.ollama.ai/library/%s/%s' % (ns, tag))
 
-    forbidden, total, count, per_top, lines = [], 0, 0, {}, []
+    forbidden, stale, total, count, per_top, lines = [], [], 0, 0, {}, []
     with zipfile.ZipFile(a.zip) as z:
         infos = z.infolist()
         names = set(i.filename for i in infos)
@@ -111,13 +128,23 @@ def main():
         missing = [n for n in need if n not in names]
         if not any(n.startswith(SHARP) and n.endswith('.node') for n in names):
             missing.append(SHARP + '*.node')
+        if a.check_source:
+            for src_path, zip_name in source_pairs():
+                if zip_name not in names:
+                    stale.append((zip_name, '번들에 없음'))
+                    continue
+                with open(src_path, 'rb') as sf:
+                    src_h = sha256_nobom(sf.read())
+                zip_h = sha256_nobom(z.read(zip_name))
+                if src_h != zip_h:
+                    stale.append((zip_name, '저장소 소스와 해시 불일치'))
         for i in sorted((i for i in infos if not i.filename.endswith('/')), key=lambda i: i.filename):
             with z.open(i) as fp:
                 lines.append('%s  %s\n' % (sha256_stream(fp), i.filename))
 
     with open(a.zip, 'rb') as fp:
         zip_sha = sha256_stream(fp)
-    ok = not missing and not forbidden
+    ok = not missing and not forbidden and not stale
     rep = ['조감도 번들 검사 보고서',
            '검사 시각: %s' % datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
            '압축 파일: %s' % os.path.basename(a.zip),
@@ -133,6 +160,9 @@ def main():
     rep += ['    - ' + m for m in missing]
     rep += ['', '[금지 항목]', '  없음' if not forbidden else '  발견 %d건:' % len(forbidden)]
     rep += ['    - %s (%s)' % f for f in forbidden]
+    if a.check_source:
+        rep += ['', '[소스 일치]', '  OK' if not stale else '  불일치 %d건:' % len(stale)]
+        rep += ['    - %s (%s)' % s for s in stale]
     rep += ['', '판정: 통과' if ok else '판정: 실패']
     with open(report_path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(rep) + '\n')

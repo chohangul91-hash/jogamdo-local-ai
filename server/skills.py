@@ -340,7 +340,10 @@ def verify_regs(text, regs):
 
 
 _ANNEX_RE = re.compile(r'별표\s*(?:제\s*)?(\d+(?:\s*의\s*\d+)?)')
-_ART_CHAIN_GAP_RE = re.compile(r'^(?:[ \t,·~\-()]|및|와|과|또는|내지|부터|까지|의|\([^()]{0,30}\))*\Z')
+_ART_LAW_GAP_RE = re.compile(r'^(?:[ \t()]|\([^()]{0,30}\)|에[ \t]*(?:규정된|따른|따라|의한|의하여|정한|관한)|에서[ \t]*(?:정한|규정한)|상|의|중|내의?)*\Z')
+_ART_CHAIN_GAP_RE = re.compile(r'^(?:[ \t,·/~\-∼～()]|및|와|과|또는|내지|부터|까지|의|\([^()]{0,30}\))*\Z')
+_ART_RANGE_GAP_RE = re.compile(r'(?:[~∼～\-]|내지|부터)')
+_PLAIN_ART_NUM_RE = re.compile(r'^제(\d+)조$')
 
 
 def _explicit_reg_articles(text, regs):
@@ -368,6 +371,8 @@ def _explicit_reg_articles(text, regs):
     last_reg = None
     last_ext = None
     last_end = -1
+    after_law = False
+    prev_art_num = None
     for tm in tok_re.finditer(text):
         kind = tm.lastgroup
         if kind == 'bracket':
@@ -378,12 +383,18 @@ def _explicit_reg_articles(text, regs):
             else:
                 last_law = last_ext = ('ext', inner)
             last_end = tm.end()
+            after_law = True
+            prev_art_num = None
         elif kind == 'reg':
             last_law = last_reg = ('reg', variant_to_reg[tm.group('reg')])
             last_end = tm.end()
+            after_law = True
+            prev_art_num = None
         elif kind == 'ext':
             last_law = last_ext = ('ext', tm.group('ext'))
             last_end = tm.end()
+            after_law = True
+            prev_art_num = None
         elif kind == 'backref':
             btxt = tm.group('backref')
             if re.search(r'(?:법률?|시행령|시행규칙|조례)$', btxt):
@@ -392,10 +403,15 @@ def _explicit_reg_articles(text, regs):
                 last_law = last_reg or last_law
             if last_law is not None:
                 last_end = tm.end()
+                after_law = True
+                prev_art_num = None
         elif kind == 'art':
             gap = text[last_end:tm.start()] if last_end >= 0 else ''
-            if last_law is not None and '\n' not in gap and _ART_CHAIN_GAP_RE.match(gap):
+            gap_ok = (after_law and bool(_ART_LAW_GAP_RE.match(gap))) or (not after_law and bool(_ART_CHAIN_GAP_RE.match(gap)))
+            if last_law is not None and '\n' not in gap and gap_ok:
+                was_after_law = after_law
                 last_end = tm.end()
+                after_law = False
                 if last_law[0] == 'reg':
                     rname = last_law[1]
                     full = re.sub(r'\s+', '', tm.group('art'))
@@ -403,6 +419,19 @@ def _explicit_reg_articles(text, regs):
                     s = out.setdefault(rname, set())
                     s.add(full)
                     s.add(base)
+                    m_num = _PLAIN_ART_NUM_RE.match(base)
+                    if m_num:
+                        cur_num = int(m_num.group(1))
+                        if not was_after_law and prev_art_num is not None and _ART_RANGE_GAP_RE.search(gap) and 1 < cur_num - prev_art_num <= 30:
+                            for k in range(prev_art_num + 1, cur_num):
+                                s.add(f'제{k}조')
+                        prev_art_num = cur_num
+                    else:
+                        prev_art_num = None
+                else:
+                    prev_art_num = None
+            else:
+                prev_art_num = None
     return out
 
 

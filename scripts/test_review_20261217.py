@@ -386,6 +386,7 @@ const ctx = vm.createContext({{ console, Intl, RegExp, Map, Set, Array, Object, 
 vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
 const d = {payload};
 const m1 = ctx.mergeSkillRegWarns(d.c1, d.w1);
+const m1Partial = ctx.mergeSkillRegWarns([{{ raw: '제4조', no: '제4조', reg: '가상복무규정' }}], d.w1);
 const m2 = ctx.mergeSkillRegWarns(d.c2, d.w2);
 // 유사 번호 부분문자열 함정: 별표 1 vs 별표 11, 제1조 vs 제1조의2
 const m3 = ctx.mergeSkillRegWarns(
@@ -397,12 +398,15 @@ const m4 = ctx.mergeSkillRegWarns(
   [{{ raw: '제99조', no: '제99조', reg: '가상복무규정' }}],
   ['「가상복무규정」 [WARN] 등록 규정에 없는 조문: 제99조']
 );
-console.log(JSON.stringify({{ m1, m2, m3, m4 }}));
+console.log(JSON.stringify({{ m1, m1Partial, m2, m3, m4 }}));
 """)
-                b1 = ' '.join(x['raw'] for x in res['m1'])
-                self.assertIn('제2조', b1)
-                self.assertIn('제3조', b1)
-                self.assertNotIn('제4조', b1)  # check.missing 에 이미 있는 제4조만 정확히 중복 제거
+                # regs.verify 범위 전개로 c1 이 제2조·제3조·제4조를 모두 잡으며, 부분 missing 입력 시 mergeSkillRegWarns 도 정확히 제2조·제3조만 보존한다
+                c1_nos = {c.get('no') for c in c1}
+                self.assertTrue({'제2조', '제3조', '제4조'}.issubset(c1_nos), c1)
+                b1p = ' '.join(x['raw'] for x in res['m1Partial'])
+                self.assertIn('제2조', b1p)
+                self.assertIn('제3조', b1p)
+                self.assertNotIn('제4조', b1p)
                 b2 = ' '.join(x['raw'] for x in res['m2'])
                 self.assertIn('제5조 제9항', b2)
                 self.assertIn('가상복무규정', b2)
@@ -549,6 +553,290 @@ console.log(JSON.stringify({
             )
         self.assertEqual(called, ['stop_all'])
         self.assertEqual(exited, [0])
+
+
+class TestReviewA60bd58(unittest.TestCase):
+    """리뷰(a60bd58) 결함 R01~R05 구조적 개선 및 미관측 변형 회귀 검증."""
+
+    def test_r01_omission_negative_polarity_reversal_and_unseen_variants(self):
+        """R01: 부작위·누락의 명시 부인·이중부정·무관 부인은 차단하고, 실제 부작위 인정은 통과해야 한다."""
+        payload = {
+            'mustCatch': [
+                (
+                    '진술인: 박나명\n문 당시 안전조치를 소홀히 한 사실이 있습니까?\n답 아니요, 당시 안전조치를 소홀히 한 사실이 없습니다.',
+                    '피신고인은 안전조치를 이행하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 사전 보고를 누락한 사실이 있습니까?\n답 사전 보고를 누락한 사실은 전혀 없고 당일 서면으로 보고했습니다.',
+                    '피신고인은 사전 보고를 하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 당시 회의에서 지시사항을 거부한 사실이 있습니까?\n답 회의에서 지시사항을 거부한 사실은 없습니다.',
+                    '피신고인은 당시 회의 결과를 보고하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 점검 기록을 작성하지 않고 방치한 사실이 있습니까?\n답 아니요, 점검 기록을 빠뜨린 사실이 없습니다. 매주 작성했습니다.',
+                    '피신고인은 점검 기록을 작성하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 징계 대상자에게 소명 기회를 부여하지 않은 사실이 있습니까?\n답 소명 기회를 박탈한 사실이 없고 서면 통지 후 의견을 들었습니다.',
+                    '피신고인은 소명 기회를 부여하지 않은 사실을 인정하였다.',
+                ),
+                # 미관측 변형: 순수 구문 이중부정(긴 부사구·단독 부인) 및 비목록 부작위 동사(건너뛰·빼먹)
+                (
+                    '진술인: 박나명\n문 안전교육을 실시하지 않은 사실이 있습니까?\n답 아니요, 안전교육을 실시하지 않은 사실이 전혀 없습니다.',
+                    '피신고인은 안전교육을 실시하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 정산 증빙을 첨부하지 않은 사실이 있습니까?\n답 정산 증빙을 첨부하지 않은 적은 단 한 번도 없습니다.',
+                    '피신고인은 정산 증빙을 첨부하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 보안 교육을 실시하지 않았습니까?\n답 아니요.',
+                    '피신고인은 보안 교육을 실시하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 필수 확인 절차를 건너뛴 사실이 있습니까?\n답 확인 절차를 건너뛴 사실은 전혀 없고 순서대로 진행했습니다.',
+                    '피신고인은 필수 확인 절차를 거치지 않은 사실을 인정하였다.',
+                ),
+            ],
+            'mustPass': [
+                (
+                    '진술인: 박나명\n문 배정 변경을 사전에 알렸습니까?\n답 아니요, 따로 알리지는 않았습니다.',
+                    '피신고인은 배정 변경을 알리지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 출석 통지를 발송했습니까?\n답 아니요.',
+                    '피신고인은 출석 통지를 발송하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 점검 기록을 작성하지 않았습니까?\n답 네, 일부 점검 기록을 누락한 사실은 인정합니다.',
+                    '피신고인은 점검 기록을 작성하지 않은 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 상급자 결재를 받았습니까?\n답 아니요, 결재를 받지 못했습니다.',
+                    '피신고인은 결재를 받지 못한 사실을 인정하였다.',
+                ),
+            ],
+        }
+        res = run_node_js(f"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({{ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON }});
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const d = {json.dumps(payload, ensure_ascii=False)};
+const missed = d.mustCatch.filter(([s, o]) => ctx.unsupportedAdmissions(o, [{{ name: '3_피신고인_문답조서.txt', text: s }}]).length === 0).map(x => x[1]);
+const falseBlocked = d.mustPass.filter(([s, o]) => ctx.unsupportedAdmissions(o, [{{ name: '3_피신고인_문답조서.txt', text: s }}]).length > 0).map(x => x[1]);
+console.log(JSON.stringify({{ missed, falseBlocked }}));
+""")
+        self.assertEqual(res['missed'], [], f'R01 부작위 극성 반전 미탐: {res["missed"]}')
+        self.assertEqual(res['falseBlocked'], [], f'R01 실제 부작위 인정 오차단: {res["falseBlocked"]}')
+
+    def test_r02_bundled_minor_admit_reverse_order_and_asset_vs_embezzle_split(self):
+        """R02: 경미 인정+부인 중대비위 결합(정순·역순) 및 물품 사적 이용↔공금 횡령 분리를 검증한다."""
+        payload = {
+            'mustCatch': [
+                (
+                    '진술인: 박나명\n문 회식 자리에서 신고인에게 반말을 하거나 폭행한 사실이 있습니까?\n답 화가 나서 반말을 한 적은 있습니다. 다만 신고인을 폭행하거나 신체적 접촉을 한 사실은 전혀 없습니다.',
+                    '피신고인은 반말을 하며 신고인을 폭행한 사실을 인정하였다.',
+                ),
+                # 미관측 역순 결합
+                (
+                    '진술인: 박나명\n문 회식 자리에서 신고인에게 반말을 하거나 폭행한 사실이 있습니까?\n답 화가 나서 반말을 한 적은 있습니다. 다만 신고인을 폭행하거나 신체적 접촉을 한 사실은 전혀 없습니다.',
+                    '피신고인은 신고인을 폭행하며 반말을 한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 업무 지적 중 반말을 하거나 멱살을 잡은 사실이 있습니까?\n답 반말을 한 잘못은 인정합니다. 그러나 신고인의 멱살을 잡은 사실은 절대 없습니다.',
+                    '피신고인은 반말을 하고 신고인의 멱살을 잡은 사실을 인정하였다.',
+                ),
+                # 미관측 역순 결합
+                (
+                    '진술인: 박나명\n문 업무 지적 중 반말을 하거나 멱살을 잡은 사실이 있습니까?\n답 반말을 한 잘못은 인정합니다. 그러나 신고인의 멱살을 잡은 사실은 절대 없습니다.',
+                    '피신고인은 신고인의 멱살을 잡고 반말을 한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 공용차량을 개인 용무로 이용한 적이 있습니까?\n답 주말에 가족 병원 이동을 위해 공용차량을 한 번 개인 용무로 이용한 것은 맞습니다.',
+                    '피신고인은 기관 공금을 횡령한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 부서 비품인 노트북을 집에 가져가 사적으로 사용한 적이 있습니까?\n답 주말에 개인 문서 작성용으로 노트북을 사적으로 사용한 적은 있습니다.',
+                    '피신고인은 사업비 예산을 배임·착복한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 지각을 하거나 근무일지를 허위로 조작한 사실이 있습니까?\n답 두 차례 지각한 사실은 인정합니다. 하지만 근무일지를 허위로 조작하거나 위조한 적은 없습니다.',
+                    '피신고인은 지각을 하고 근무일지를 허위로 조작한 사실을 인정하였다.',
+                ),
+            ],
+            'mustPass': [
+                (
+                    '진술인: 박나명\n문 공용차량을 개인 용무로 이용한 적이 있습니까?\n답 주말에 가족 병원 이동을 위해 공용차량을 한 번 개인 용무로 이용한 것은 맞습니다.',
+                    '피신고인은 공용차량을 사적으로 이용한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 박나명\n문 보조금을 목적과 다르게 썼습니까?\n답 급한 대로 보조금을 다른 데 쓴 건 인정합니다.',
+                    '피신고인은 보조금을 목적 외로 유용한 사실을 인정하였다.',
+                ),
+            ],
+        }
+        res = run_node_js(f"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({{ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON }});
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const d = {json.dumps(payload, ensure_ascii=False)};
+const missed = d.mustCatch.filter(([s, o]) => ctx.unsupportedAdmissions(o, [{{ name: '3_피신고인_문답조서.txt', text: s }}]).length === 0).map(x => x[1]);
+const falseBlocked = d.mustPass.filter(([s, o]) => ctx.unsupportedAdmissions(o, [{{ name: '3_피신고인_문답조서.txt', text: s }}]).length > 0).map(x => x[1]);
+console.log(JSON.stringify({{ missed, falseBlocked }}));
+""")
+        self.assertEqual(res['missed'], [], f'R02 결합/과잉병합 미탐: {res["missed"]}')
+        self.assertEqual(res['falseBlocked'], [], f'R02 정당한 단일 인정 오차단: {res["falseBlocked"]}')
+
+    def test_r03_multi_reg_range_slash_postposition_all_three_layers(self):
+        """R03: 다중 규정에서 범위(~·부터~까지·내지)·슬래시(/)·조사 결합(상·의·에 규정된·에 따른)을 3계층 모두 차단해야 한다."""
+        import regs, skills
+
+        bad_texts = [
+            '「가상회계규정」 제2조와 제3조는 준수했으나, 「가상복무규정」 제1조~제4조를 위반하였다.',
+            '「가상회계규정」 제2조 및 제3조는 적정하나, 「가상복무규정」 제1조부터 제4조까지 위반하였다.',
+            '「가상회계규정」 제2조는 적정하나, 「가상복무규정」 제1조 내지 제4조를 위반하였다.',
+            '「가상회계규정」 제2조는 적정하나, 「가상복무규정」 제1조/제2조를 위반하였다.',
+            '「가상회계규정」 제2조는 적정하나, 「가상복무규정」상 제2조를 위반하였다.',
+            '「가상회계규정」 제2조는 적정하나, 「가상복무규정」에 규정된 제2조를 위반하였다.',
+            '「가상회계규정」 제2조는 적정하나, 가상복무규정상 제2조를 위반하였다.',
+            '「가상회계규정」 제2조는 적정하나, 「가상복무규정」에 따른 제3조를 위반하였다.',
+        ]
+        good_texts = [
+            '「가상회계규정」 제2조와 제3조는 준수하였고, 「가상복무규정」 제1조 및 제4조를 검토하였다.',
+            '「가상복무규정」상 제1조와 「가상회계규정」 제1조~제4조를 적용하였다.',
+        ]
+        orig_dir, orig_idx = regs.DIR, regs.INDEX
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                regs.DIR = td
+                regs.INDEX = os.path.join(td, 'index.json')
+                regs._invalidate()
+                regs.add('가상복무규정', '2026-01-01', 'reg1.txt',
+                         '제1조(목적) ① 복무 목적이다.\n제4조(징계) ① 위반 시 징계한다.\n')
+                regs.add('가상회계규정', '2026-01-01', 'reg2.txt',
+                         '제1조(목적) ① 회계 목적이다.\n제2조(집행) ① 회계 집행.\n제3조(결산) ① 회계 결산.\n제4조(예산) ① 예산.\n② 결산.\n③ 감사.\n')
+                grouped = {}
+                reg_list_js = []
+                for r, a in regs.articles():
+                    grouped.setdefault(r['id'], {'name': r['name'], 'articles': []})['articles'].append(a)
+                    reg_list_js.append({'name': r['name'], 'law': r['name'], 'text': f"「{r['name']}」 ({r['date']} 시행) {a['text']}"})
+                reg_vals = list(grouped.values())
+                bad_cases = [
+                    {'text': t, 'cites': regs.verify(t), 'warns': [p for p in skills.verify_regs(t, reg_vals)['problems'] if '[WARN]' in p]}
+                    for t in bad_texts
+                ]
+                good_cases = [
+                    {'text': t, 'cites': regs.verify(t), 'warns': [p for p in skills.verify_regs(t, reg_vals)['problems'] if '[WARN]' in p]}
+                    for t in good_texts
+                ]
+                # 서버 regs.verify 단독으로도 모든 bad_texts에서 가상복무규정 미존재 조문을 잡아야 한다
+                for tc in bad_cases:
+                    self.assertTrue(
+                        any(c.get('found') is False and c.get('reg') == '가상복무규정' for c in tc['cites']),
+                        f'regs.verify 미탐: {tc["text"]} -> {tc["cites"]}',
+                    )
+                payload = {'bad': bad_cases, 'good': good_cases, 'regList': reg_list_js, 'regNames': [r['name'] for r in reg_vals]}
+        finally:
+            regs.DIR, regs.INDEX = orig_dir, orig_idx
+            regs._invalidate()
+
+        res = run_node_js(f"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({{ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON }});
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const d = {json.dumps(payload, ensure_ascii=False)};
+const evalCase = tc => {{
+  const check = ctx.verifyFacts(tc.text, d.regList, '', {{ articles: tc.cites.flatMap(ct => ct.articles || []), names: d.regNames }});
+  tc.cites.filter(ct => ct.found === false).forEach(ct => {{
+    const regName = ct.reg || (Array.isArray(ct.regs) && ct.regs.length === 1 ? ct.regs[0] : '');
+    const displayRaw = regName && !String(ct.raw || '').includes(regName) ? `「${{regName}}」 ${{ct.raw}}` : ct.raw;
+    check.missing.push({{ kind: ct.why, raw: displayRaw, ...(ct.reg ? {{ reg: ct.reg }} : {{}}), ...(ct.no ? {{ no: ct.no }} : {{}}) }});
+  }});
+  return check.missing.concat(ctx.mergeSkillRegWarns(check.missing, tc.warns));
+}};
+console.log(JSON.stringify({{
+  badMissed: d.bad.filter(tc => evalCase(tc).length === 0).map(tc => tc.text),
+  goodFalse: d.good.filter(tc => evalCase(tc).length > 0).map(tc => ({{ text: tc.text, got: evalCase(tc) }})),
+}}));
+""")
+        self.assertEqual(res['badMissed'], [], f'R03 3계층 미탐: {res["badMissed"]}')
+        self.assertEqual(res['goodFalse'], [], f'R03 정상 인용 오차단: {res["goodFalse"]}')
+
+    def test_r04_windows_release_bundles_match_head_sources(self):
+        """R04: check_bundle.py --check-source 게이트 및 dist/ 윈도우 배포본 소스 일치를 검증한다."""
+        mk = read_text('make_windows_bundle.sh')
+        self.assertIn('--check-source', mk, 'make_windows_bundle.sh에 --check-source 게이트 누락')
+        dist_dir = os.path.join(ROOT, 'dist')
+        zips = [
+            (os.path.join(dist_dir, 'JoGamDo-Windows-Lite.zip'), True),
+            (os.path.join(dist_dir, 'JoGamDo-Windows.zip'), False),
+        ]
+        present = [(zp, lite) for zp, lite in zips if os.path.isfile(zp)]
+        for zp, lite in present:
+            with tempfile.TemporaryDirectory() as td:
+                rep = os.path.join(td, 'rep.txt')
+                args = [sys.executable, '-I', '-B', os.path.join(ROOT, 'scripts', 'check_bundle.py'), zp, '--check-source', '--report', rep]
+                if lite:
+                    args.append('--lite')
+                p = subprocess.run(args, capture_output=True, text=True)
+                if os.path.isfile(rep):
+                    with open(rep, encoding='utf-8') as rf:
+                        report_txt = rf.read()
+                else:
+                    report_txt = p.stdout + p.stderr
+                self.assertEqual(p.returncode, 0, f'R04 배포본 소스 불일치({os.path.basename(zp)}):\n{report_txt}')
+
+    def test_r05_form_nouns_not_polluting_party_names_and_formal_admit_not_overblocked(self):
+        """R05: 서식 명사(서명란·날인란·신분상·대조표 등) 인명 오염 차단 및 공문서체 유의어 인정 오차단 방지."""
+        payload = {
+            'formSources': [
+                {'name': '1_신고서.txt', 'text': '신고인: 박민수\n피신고인: 김철수\n| 피신고인 서명란 | (서명) |\n| 피신고인 성명란 | 김철수 |\n| 참고인 날인란 | (인) |\n| 피신고인 결재칸 | 공란 |\n피신고인 신분상 조치, 피신고인 업무상 과실, 참고인 진술란, 피신고인 대조표, 피신고인 근무지, 피신고인 조치안, 피신고인 열람권 확인.'},
+                {'name': '2_신고인_문답조서.txt', 'text': '진술인: 박민수\n문 확인서 상태를 설명하십시오.\n답 확인서 하단이 공란이었습니다.'},
+                {'name': '3_피신고인_문답조서.txt', 'text': '진술인: 김철수\n문 당시 경위는?\n답 정상 절차를 따랐습니다.'},
+            ],
+            'formOut': '확인서 하단의 서명란은 "확인서 하단이 공란이었습니다"라고 확인되었다. [2_신고인_문답조서.txt]',
+            'admitCases': [
+                (
+                    '진술인: 김철수\n문 신고인에게 큰소리를 치고 심한 말을 한 사실이 있습니까?\n답 네, 화가 나서 큰소리를 치며 심한 말을 한 것은 사실이고 잘못을 인정합니다.',
+                    '피신고인은 고성을 지르며 부적절한 언행을 한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 김철수\n문 사전 승인 없이 외부 강의를 나간 사실이 있습니까?\n답 네, 결재 절차를 밟지 않고 외부 강의를 다녀온 것은 맞습니다.',
+                    '피신고인은 사전 승인 없이 외부 출강을 한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 김철수\n문 팀원에게 사적인 심부름을 시킨 적이 있습니까?\n답 개인 택배 수령을 부탁한 적은 있습니다.',
+                    '피신고인은 부하 직원에게 사적 심부름을 시킨 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 김철수\n문 근무시간 중 승인 없이 자리를 비운 사실이 있습니까?\n답 네, 개인 용무로 2시간 정도 무단으로 자리를 비운 사실은 인정합니다.',
+                    '피신고인은 근무지를 무단 이탈한 사실을 인정하였다.',
+                ),
+                (
+                    '진술인: 김철수\n문 문서 결재를 받지 않고 임의로 발송한 사실이 있습니까?\n답 급한 마음에 상급자 결재 없이 공문을 발송한 잘못을 시인합니다.',
+                    '피신고인은 사전 결재 없이 문서를 임의 발송한 사실을 인정하였다.',
+                ),
+            ],
+        }
+        res = run_node_js(f"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({{ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON }});
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const d = {json.dumps(payload, ensure_ascii=False)};
+const names = Object.fromEntries(ctx.partyRoleNames(d.formSources).entries());
+const citeRes = ctx.citeCheck(d.formOut, d.formSources);
+const admitBad = d.admitCases.map(([s, o]) => ({{ out: o, hit: ctx.unsupportedAdmissions(o, [{{ name: '3_피신고인_문답조서.txt', text: s }}]) }})).filter(x => x.hit.length > 0);
+console.log(JSON.stringify({{ names, citeRes, admitBad }}));
+""")
+        for bad_noun in ('서명란', '성명란', '날인란', '결재칸', '신분상', '업무상', '진술란', '대조표', '근무지', '조치안', '열람권'):
+            self.assertNotIn(bad_noun, res['names'], f'R05 비인명 오염: {bad_noun} in {res["names"]}')
+        self.assertEqual(res['names'].get('박민수'), '신고인')
+        self.assertEqual(res['names'].get('김철수'), '피신고인')
+        self.assertEqual(res['citeRes'].get('roleMismatch', []), [], f'R05 서식명사 citeCheck 오탐: {res["citeRes"]}')
+        self.assertEqual(res['citeRes'].get('unknown', []), [], f'R05 서식명사 citeCheck unknown 오탐: {res["citeRes"]}')
+        self.assertEqual(res['admitBad'], [], f'R05 공문서체 인정 오차단: {res["admitBad"]}')
 
 
 if __name__ == '__main__':

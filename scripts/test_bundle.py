@@ -106,6 +106,41 @@ class BundleCheck(unittest.TestCase):
                 self.assertEqual(h, hashlib.sha256(z.read(p)).hexdigest())
             self.assertEqual(len(lines), len([n for n in z.namelist() if not n.endswith('/')]))
 
+    def make_with_real_sources(self, lite=False, tamper=None):
+        import check_bundle
+        src_map = {zip_name: src_path for src_path, zip_name in check_bundle.source_pairs()}
+        names = set(required(lite=lite)) | set(src_map.keys())
+        with zipfile.ZipFile(self.zip, 'w') as z:
+            for n in sorted(names):
+                if n in src_map:
+                    with open(src_map[n], 'rb') as sf:
+                        raw = sf.read()
+                    if tamper and n == tamper:
+                        raw = raw + b'\n# stale\n'
+                    # PowerShell BOM 추가 시에도 본문 일치로 통과해야 한다
+                    if n.endswith('.ps1') and not raw.startswith(b'\xef\xbb\xbf'):
+                        raw = b'\xef\xbb\xbf' + raw
+                    z.writestr(n, raw)
+                else:
+                    z.writestr(n, 'x:' + n)
+            z.writestr(zipfile.ZipInfo('JoGamDo/data/'), '')
+
+    def test_check_source_passes_when_matching(self):
+        sys.path.insert(0, HERE)
+        self.make_with_real_sources(lite=True)
+        rc, rep = self.run_check('--lite', '--check-source')
+        self.assertEqual(rc, 0, rep)
+        self.assertIn('[소스 일치]\n  OK', rep)
+
+    def test_check_source_fails_when_stale(self):
+        sys.path.insert(0, HERE)
+        self.make_with_real_sources(lite=True, tamper='JoGamDo/web/checks.js')
+        rc, rep = self.run_check('--lite', '--check-source')
+        self.assertEqual(rc, 1, rep)
+        self.assertIn('[소스 일치]', rep)
+        self.assertIn('JoGamDo/web/checks.js', rep)
+        self.assertIn('판정: 실패', rep)
+
 
 
 LOCKCHECK = os.path.join(HERE, 'check_lockfile.py')

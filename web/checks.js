@@ -61,7 +61,10 @@ const LAW_SAME = new RegExp(`(?:^|[^가-힣])(?:같은|동|위|이|그|본|해�
 const LAW_NOT = /^(?:방법|불법|위법|적법|편법|수법|해법|문법)$/;
 // "관련 규정 제5조"의 '관련'처럼 이름이 아닌 꾸밈말
 const LAW_VAGUE = /^(?:관련|관계|상위|내부|현행|적용|근거|등록|기관|소속|아래|다음|각|모든|및|또는|등)$|[은는이가을를의에한된할인와과로]$/;
-const CITE_JOIN = /^(?:\s*(?:,|·|~|및|와|과|또는|내지|부터|까지)\s*)+$/;
+const CITE_JOIN = /^(?:\s*(?:,|·|\/|~|∼|～|-|및|와|과|또는|내지|부터|까지)\s*)+$/;
+const CITE_RANGE_RE = /[~∼～\-]|내지|부터/;
+// 규정명 뒤에 붙는 조사·관형절("「규정」상", "「규정」에 규정된", "복무규정의")을 벗겨 규정 귀속을 유지한다.
+const LAW_MOD_TAIL = new RegExp(`(?<=」|(?:${LAW_WORD}))(?:\\s*(?:에\\s*(?:규정된|따른|따라|의한|의하여|정한|관한)|에서\\s*(?:정한|규정한)|상|의|중|내의?))+\\s*$`);
 const lawWords = s => String(s || '').normalize('NFC').replace(/\.[A-Za-z0-9]{2,5}$/, '').replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[「」『』·ㆍ・"'“”‘’]/g, '').split(/[\s_,-]+/).filter(w => w && !/^\d+$/.test(w));
 // 이름이 같은 규정인지: 낱말 단위 뒤쪽 묶음으로 본다("조사감사규정" = "가상 조사감사규정"). 글자 단위로 자르면 '윤리위원회 규정'이 '위원회 규정'과 맞아 버린다.
 function sameLaw(a, b) {
@@ -72,7 +75,7 @@ function sameLaw(a, b) {
 }
 // 조항 번호 바로 앞 글에서 규정 이름을 읽는다 → { name, at } | { same: true } | null(이름 없음)
 function lawBefore(before) {
-  const b = before.replace(/(?:\s*\([^()]*\))+\s*$/, '');  // 「규정」 (2026-01-01 시행) 제24조
+  const b = before.replace(/(?:\s*\([^()]*\))+\s*$/, '').replace(LAW_MOD_TAIL, '');  // 「규정」 (2026-01-01 시행) 제24조, 「규정」상 제2조
   let m = b.match(/「([^」]{2,60})」\s*$/);
   if (m) return { name: m[1], at: m.index };
   if (LAW_SAME.test(b)) return { same: true };
@@ -117,12 +120,22 @@ function parseArticles(t, src) {
     const c = { raw: m[0], a: m[1], e: m[2] || '', t: m[3] || '', h: m[4] || '', o: m[5] || '', m: m[6] || '', law: null };
     const line = t.slice(Math.max(t.lastIndexOf('\n', m.index) + 1, m.index - 90), m.index);
     const law = lawBefore(line);
+    const gap = prev ? t.slice(prev.end, m.index) : '';
     if (law?.name) law.name = alias.get(lawWords(law.name).join('')) || law.name;
     if (law?.name) { c.law = law.name; c.raw = t.slice(m.index - line.length + law.at, m.index + m[0].length); }
     else if (law?.same) c.law = last;
-    else if (prev && CITE_JOIN.test(t.slice(prev.end, m.index))) c.law = prev.law;
+    else if (prev && CITE_JOIN.test(gap)) c.law = prev.law;
     if (law?.name) last = law.name;
-    prev = { law: c.law, end: m.index + m[0].length };
+    // 결과물 쪽 범위 인용("제1조~제4조", "제1조부터 제4조까지", "제1조 내지 제4조")의 중간 조문(제2조, 제3조)을 같은 규정 귀속으로 전개한다.
+    if (!src && prev && CITE_JOIN.test(gap) && CITE_RANGE_RE.test(gap) && !prev.e && !c.e && c.law && prev.law && sameLaw(c.law, prev.law)) {
+      const n1 = +prev.a, n2 = +c.a;
+      if (n2 - n1 > 1 && n2 - n1 <= 30) {
+        for (let k = n1 + 1; k < n2; k++) {
+          out.push({ raw: `「${c.law}」 제${k}조`, a: String(k), e: '', t: '', h: '', o: '', m: '', law: c.law });
+        }
+      }
+    }
+    prev = { law: c.law, end: m.index + m[0].length, a: c.a, e: c.e };
     if (heads.has(m)) {
       const nextHead = all.slice(i + 1).find(x => heads.has(x));
       let body = t.slice(m.index + m[0].length, nextHead ? t.lastIndexOf('\n', nextHead.index) + 1 || nextHead.index : t.length);
@@ -999,8 +1012,8 @@ const TOPIC_JOSA_RE = /^(?:께서는|께서도|에서는|에서도|[은는도])$
 const TELLER_JOSA_RE = /^(?:께서는|께서도|에서는|에서도|에서|[은는도])$/;
 const ROLE_WORD_RE = /^(?:피?신고인|참고인|피해자|관계인|목격자|진술인|진정인|피진정인|고소인|피고소인|작성자|담당자|조사관|위원회|기관|소속|성명|이름)$/;
 const NON_PERSON_NOUN_RE = /^(?:조서|확인서|진술서|신고서|보고서|답변서|소명서|의견서|탄원서|내용|발언|행위|행동|언행|혐의|취지|입장|태도|소명|소속|직위|직책|직급|관계|경위|부분|사항|여부|자료|측|주장|답변|진술|문답|서면|기록|사건|조사|감사|결정|조치|처분|징계|이유|요지|원문|첨부|제출|회신|공문|규정|법령|조항|증거|정황|사정|사실|경과|개요|기초|결론|검토|목록|당사자|상대방|대리인|변호인|근무지|부서|팀장|과장|부장|차장|대리|주임|사원|대표|직원|본인|자신|전부|일부|양측|모두|당시|이후|이전|폭언|욕설|지시|피해|사과|변명|해명|면담|통화|협박|폭행|강요|모욕|요구|보복|차별|괴롭힘|따돌림|성희롱|갑질|성추행|폭력|배제|투척|고함|막말|비하|강압|회유|은폐|조작|횡령|배임|유용|금품|뇌물|청탁|접대|향응|분쟁|갈등|다툼|언쟁|충돌|접촉|반박|부인|인정|시인|반성|합의|민원|고소|고발|진정|신고|결재|보고|회의|업무|근무|훈련|출장|계약|정산|예산|전력|경력|비위|태만|유기|남용|월권|반출|유출|누설|파기|폐기|삭제|인멸|변조|훼손|착복|편취|기망|위력|위계|특혜|알선|묵인|방조|결석|출석|불응|불참|지각|결근|조퇴|외출|이탈|견책|감봉|정직|해임|파면|주의|경고|훈계|시정|권고|수사|기소)$/;
-// 생산적 한자어 비인명 형태(추상·문서·상태·비위 복합어)를 구조적으로 배제하되 실제 한국어 성명(김민성·강민서·김하율·박겨울 등)은 보존한다.
-const NON_PERSON_COMPOUND_RE = /^(?:[가-힣]{1,3}(?:감|력|적|률|증|죄|료|물|품|법|책|급)|(?:문답|정황|진단|경위|소견|감정|진술|확인|신고|답변|소명|의견|탄원|보고|결재|통지|통보|요청|회신|품의|지출|처분|징계|의결|결정|판결|고소|고발|진정|반성|시말|경고|사직|복직|휴직|퇴직|출장|휴가|근태|평가|심사|검토|감사|조사|합의|계약|협약|위임|동의|서약|청구|신청|접수|명세|내역|사유|설명|계획|결과|요약|개요|제보|각)서|(?:고의|과실|신빙|일관|객관|주관|공정|부당|위법|불법|적법|정당|타당|상당|가능|개연|필요|중대|긴급|시급|반복|상습|지속|보복|차별|편파|의도|계획|악의|적극|소극|우발|강제|위력|위계|합리|적절|유효|실효|진정|진실|사실|허위|부정|관련|연관|유사|책임|확실|명확)성|(?:전임|후임|행위|가해|피해|제보|당사|관련|책임|결재|담당|신청|응답|불응|결석|출석|참석|제출|작성|피조|조사|대상|관계|이해)자|(?:미|불|비|무단|직무|직권|권한)[가-힣]{1,3}|[가-힣]{1,2}(?:비위|출석|참석|제출|응답|이행|협조|반출|이탈|결근|태만|유기|남용|누설|유출|파기|폐기|은폐|변조|위조|조작|훼손|청탁|특혜|알선|보복|강요|강압|회유|추행|희롱|폭행|폭언|욕설|모욕|비하|협박|위협|차별|배제|유용|횡령|배임|수수|향응|접대|위반|혐의|처분|징계))$/;
+// 생산적 한자어 비인명 형태(추상·문서·서식·관점·상태·비위 복합어)를 구조적으로 배제하되 실제 한국어 성명(김민성·강민서·김하율·박겨울 등)은 보존한다.
+const NON_PERSON_COMPOUND_RE = /^(?:[가-힣]{1,3}(?:감|력|적|률|증|죄|료|물|품|법|책|급)|(?:서명|성명|날인|확인|진술|기재|비고|참조|답변|소명|의견|신고|접수|내용|사유|결재|검토|조치|처분|날짜|일자|연락|주소|소속|직위|직급|관계|첨부|기타|특이|작성|제출|조사|감사|평가|심사|판정|결론|주문|이유|요지|증거|참고)(?:란|칸)|(?:신분|정황|경위|업무|직무|직위|직책|절차|형식|사실|법률|규정|제도|운영|관리|인사|징계|재산|금전|신체|정신|건강|안전|계약|회계|예산|관행|관례|통상|외관|구조|성격|특성|실무|현장|기록|서류|문서|직접|간접|명목|실질|외형|법적|도덕|윤리|행정|민사|형사)상|(?:대조|비교|일람|집계|평가|심사|배정|시간|일정|양정|징계|기준|근태|출근|명단|내역|통계|성적|점수)표|(?:근무|소재|거주|출장|발생|현장|배치|안내|통지|발송|수신|작성|기재|진술|신고|조사|회신)지|(?:조치|처분|징계|개선|시정|대응|해결|계획|수정|검토|의결|처리|합의|조정|권고)안|(?:진술|신고|조사|감사|징계|처분|소명|답변|제출|접수|결재|보고|출석|통보|열람|복사|반론|거부|조력|청구|신청|이의|재심)권|(?:문답|정황|진단|경위|소견|감정|진술|확인|신고|답변|소명|의견|탄원|보고|결재|통지|통보|요청|회신|품의|지출|처분|징계|의결|결정|판결|고소|고발|진정|반성|시말|경고|사직|복직|휴직|퇴직|출장|휴가|근태|평가|심사|검토|감사|조사|합의|계약|협약|위임|동의|서약|청구|신청|접수|명세|내역|사유|설명|계획|결과|요약|개요|제보|각)서|(?:고의|과실|신빙|일관|객관|주관|공정|부당|위법|불법|적법|정당|타당|상당|가능|개연|필요|중대|긴급|시급|반복|상습|지속|보복|차별|편파|의도|계획|악의|적극|소극|우발|강제|위력|위계|합리|적절|유효|실효|진정|진실|사실|허위|부정|관련|연관|유사|책임|확실|명확)성|(?:전임|후임|행위|가해|피해|제보|당사|관련|책임|결재|담당|신청|응답|불응|결석|출석|참석|제출|작성|피조|조사|대상|관계|이해)자|(?:미|불|비|무단|직무|직권|권한)[가-힣]{1,3}|[가-힣]{1,2}(?:비위|출석|참석|제출|응답|이행|협조|반출|이탈|결근|태만|유기|남용|누설|유출|파기|폐기|은폐|변조|위조|조작|훼손|청탁|특혜|알선|보복|강요|강압|회유|추행|희롱|폭행|폭언|욕설|모욕|비하|협박|위협|차별|배제|유용|횡령|배임|수수|향응|접대|위반|혐의|처분|징계))$/;
 function extractCitedFiles(line, sources) {
   return [...String(line || '').matchAll(CITE_REF_RE)]
     .map(m => m[1] || m[2])
@@ -1345,9 +1358,9 @@ const ADMIT_CLEAR = /(?<![불미])인정(?:합니다|해요|하고|하며|하겠
 const PAST = '[' + Array.from({ length: 399 }, (_, i) => String.fromCharCode(0xAC00 + i * 28 + 20)).filter(c => !'있겠'.includes(c)).join('') + ']';  // 지난 일을 말하는 글자(했·렀·쳤 …): 받침 ㅆ 가운데 있·겠만 뺀다
 const ADMIT_GUESS = new RegExp(`(?<!인\\s{0,2})(?:것|거|건)\\s*같|${PAST}을\\s*(?:수도|지도|것|거|겁)|(?:적|사실|바)(?:이|은|도)?\\s*있`);
 const PAST_END = new RegExp(`${PAST}(?:습니다만?|어요|지요|죠|지만|는데|으나)[,.!]?$`);
-const ADVERSE = /욕|폭언|고함|막말|반말|비속어|모욕|비하|협박|위협|소리(?:를|도)?\s*(?:질|지르|쳤)|때[리렸린]|폭행|밀[었쳤친치]|던[졌진지]|꼬집|만[졌진지]|성희롱|추행|성폭력|성비위|폭력|괴롭힘|갑질|차별|배제|제외했|따돌|뺐|누락|빠뜨|허위|조작|위조|변조|위변조|파기|폐기|삭제|은폐|인멸|훼손|횡령|유용|착복|배임|기망|사적으로|개인적?\s*(?:용도|카드|계좌|으로)|(?:결재|승인|허락|동의)\s*없이|금품|뇌물|접대|향응|강요|강압|회유|보복|불이익|편파|청탁|알선|특혜|부정\s*(?:채용|청탁|선발|집행|수급|청구|입학|행위)|직권\s*남용|권한\s*남용|월권|비밀\s*누설|정보\s*유출|누설|유출|무단\s*(?:반출|이탈|결근|열람|사용|지출|결재)|방조|묵인|직무\s*(?:유기|태만)|고의로|임의로|부당하|위법|불법|실수로|새끼|병신|미친|꺼져|닥[쳐치]|XX|××/;
+const ADVERSE = /욕|폭언|고함|막말|반말|비속어|모욕|비하|협박|위협|소리(?:를|도)?\s*(?:질|지르|쳤)|때[리렸린]|폭행|밀[었쳤친치]|던[졌진지]|꼬집|만[졌진지]|성희롱|추행|성폭력|성비위|폭력|괴롭힘|갑질|차별|배제|제외했|따돌|뺐|누락|빠뜨|허위|조작|위조|변조|위변조|파기|폐기|삭제|은폐|인멸|훼손|횡령|유용|착복|배임|기망|사적으로|사적(?:인)?\s*(?:심부름|부탁|용무)|개인(?:적|적인)?\s*(?:용도|용무|카드|계좌|으로|택배|심부름)|외부\s*(?:강의|출강|강연)|겸직|(?:결재|승인|허락|동의)\s*없이|금품|뇌물|접대|향응|강요|강압|회유|보복|불이익|편파|청탁|알선|특혜|부정\s*(?:채용|청탁|선발|집행|수급|청구|입학|행위)|직권\s*남용|권한\s*남용|월권|비밀\s*누설|정보\s*유출|누설|유출|무단(?:으로)?\s*(?:반출|이탈|결근|열람|사용|지출|결재|자리)|방조|묵인|직무\s*(?:유기|태만)|고의로|임의로|부당하|위법|불법|실수로|새끼|병신|미친|꺼져|닥[쳐치]|XX|××/;
 const YES = /^(?:네|예|넵|그렇습니다|그랬습니다|맞습니다|사실입니다)(?=$|[\s,.])/;
-const ASK_ACT = new RegExp(`(?:한|된|은|던|친|린|준|쓴|간|낸|본)\\s*(?:사실|적|것|일)|${PAST}(?:습니까|나요|어요|지요|죠)`);  // "~한 사실이 있습니까", "~하였습니까"
+const ASK_ACT = new RegExp(`(?:한|된|은|던|친|린|준|쓴|간|낸|본|킨|긴|빈|신|진|민|핀|틴|닌|딘|운|온)\\s*(?:사실|적|것|일)|${PAST}(?:습니까|나요|어요|지요|죠)`);  // "~한 사실이 있습니까", "~하였습니까"
 const ASK_OPEN = /어떤|어떻게|어떠[하했한]|어땠|무엇|무슨|왜|언제|누가|누구|어디|몇|얼마|이유|경위|설명|말씀/;
 const ASK_FORMAL = /거부권|변호인|조력|신뢰관계인|열람|날인|조서/;  // 조사 절차를 묻는 말
 const MITIGATE = /죄송|미안|사과|반성|후회|잘못(?:했|하였|한|을|이|입|은)/;
@@ -1391,7 +1404,7 @@ function actPieces(t) {
       .replace(EMPTY_WORD, '')
       .replace(/(?:하였|했|하지|한|하는)?(?:습니[까다]만?|지만|는데|어요|아요|여요|지요|죠)?$/, '');
     if (!base) continue;
-    const vMatch = base.match(/^([가-힣])(?:았|었|였|은|을)$/);  // 잡았/잡은, 받았/받은 등 1음절 어간 용언
+    const vMatch = base.match(/^([가-힣])(?:았|었|였|은|을|지)$/);  // 잡았/잡은/잡지, 받았/받은/받지 등 1음절 어간 용언
     const w = base.replace(/(?:에서(?:는|도)?|에게(?:는|도)?|으로(?:는|도)?|부터|까지|께서(?:는|도)?|[은는이가을를의에로과와도만])$/, '');
     if (!w || EMPTY_WORD.test(w) || CONTEXT_WORD_RE.test(w)) continue;
     if (vMatch) out.add('v:' + vMatch[1]);
@@ -1443,15 +1456,18 @@ function statedSupportsClaim(claim, c, claimAdverse) {
   const matched = tokens.filter(hit).length;
   return matched >= Math.ceil(tokens.length * 0.6);
 }
-// 실제 인정(admitted)에만 적용하는 조사·감사 도메인 분리 개념 동치군(반말↔욕설, 폭언↔폭행, 금품↔향응처럼 쟁점이 다른 행위는 엄격 분리).
+// 실제 인정(admitted)에만 적용하는 조사·감사 도메인 분리 개념 동치군(반말↔욕설, 폭언↔폭행, 금품↔향응, 물품 사적 이용↔공금 횡령처럼 쟁점이 다른 행위는 엄격 분리).
 const ACT_CONCEPTS = [
   ['@VERBAL_ABUSE', /욕설|(?<![가-힣])욕(?=[을를은는이가도하했한\s,.]|$)|쌍시옷|비속어|막말|폭언|모욕|비하|거친\s*(?:말|표현|언행)|심한\s*(?:말|욕|표현)/],
   ['@BRIBE', /금품|현금|돈(?:을|이|은)?\s*(?:받|수수|건네|챙)|봉투|상품권|뇌물|선물(?:을|이|은)?\s*(?:받|수수)|사례금|뒷돈|리베이트|금전(?:을|적)?\s*(?:수수|수령|받)/],
   ['@ASSAULT', /폭행|구타|때[리렸린]|(?:어깨|얼굴|머리|등|팔|다리|몸|뺨|가슴|손)[를을의]?\s*(?:세게\s*)?(?:친|쳤|치|때|밀|잡아당|가격)|밀[었쳤친]|가격(?:하|했|한)|신체(?:적)?\s*(?:접촉|폭력|가해|유형력)|유형력/],
   ['@FORGERY', /허위(?:로)?\s*(?:작성|기재|보고|청구|입력|서류|공문|문서)|거짓(?:으로)?\s*(?:작성|기재|보고|청구|입력|적)|사실과\s*다르게\s*(?:작성|기재|보고|적)|위조|변조|조작|꾸며\s*(?:적|쓰|작성|만들)/],
   ['@ENTERTAIN', /향응|술접대|식사\s*접대|골프\s*접대|유흥\s*접대|접대(?:를|도)?\s*(?:받|수수|응)|술자리(?:를|에서)?\s*(?:제공받|접대|얻어먹)/],
-  ['@AWOL', /무단\s*(?:이탈|결근|외출|조퇴)|(?:승인|허락|보고|결재)\s*없이\s*(?:자리|근무지|사무실|직장)[를을]?\s*(?:비우|비웠|비운|이탈|떠나|떠났|떠난)|근무\s*시간(?:에|중)\s*(?:자리|근무지)[를을]?\s*(?:비우|비웠|비운|이탈)/],
-  ['@PRIVATE_USE', /(?:공용|관용|법인|회사|공적)\s*(?:차량|카드|자금|물품|예산|비품|계좌|공금).{0,16}(?:개인|사적|목적\s*외|임의|돌려)|사적(?:으로)?\s*(?:이용|사용|유용|쓰|썼|쓴|몰|몬)|개인\s*(?:용도|용무|물품|목적)(?:로|으로)?\s*(?:이용|사용|구입|쓰|썼|쓴|몰|몬)|횡령|유용|착복/],
+  ['@AWOL', /무단\s*(?:이탈|결근|외출|조퇴)|무단(?:으로)?\s*(?:자리|근무지|사무실|직장)[를을]?\s*(?:비우|비웠|비운|이탈|떠나|떠났|떠난)|(?:자리|근무지|사무실|직장)[를을]?\s*무단(?:으로)?\s*(?:비우|비웠|비운|이탈|떠나|떠났|떠난)|(?:승인|허락|보고|결재)\s*없이\s*(?:자리|근무지|사무실|직장)[를을]?\s*(?:비우|비웠|비운|이탈|떠나|떠났|떠난)|근무\s*시간(?:에|중)\s*(?:자리|근무지)[를을]?\s*(?:비우|비웠|비운|이탈)/],
+  ['@ASSET_MISUSE', /(?:공용|관용|기관|회사|부서|업무용)\s*(?:차량|자동차|승합차|노트북|컴퓨터|장비|비품|물품|시설|기기).{0,22}(?:개인|사적|목적\s*외|임의)|(?:차량|노트북|컴퓨터|장비|비품|물품|시설|기기)[를을]?\s*(?:개인\s*(?:용무|용도|목적)|사적(?:으로)?)\s*(?:이용|사용|쓰|썼|쓴|몰|몬|반출|대여)/],
+  ['@EMBEZZLE', /(?:공금|예산|자금|사업비|보조금|회비|법인\s*카드|기관\s*계좌|기금|지원금).{0,22}(?:개인|사적|목적\s*(?:외|과\s*다르)|임의|다른\s*데|돌려|유용|횡령|착복|배임)|횡령|착복|배임|(?:공금|예산|자금|사업비|보조금|회비|기금)\s*유용/],
+  ['@OUTSIDE_LECTURE', /외부\s*(?:강의|출강|강연|자문|기고|활동)|겸직(?:\s*(?:허가|승인|위반|활동))?/],
+  ['@PERSONAL_ERRAND', /사적(?:인|으로)?\s*(?:심부름|부탁|용무\s*(?:지시|부탁|수행))|개인(?:적|적인)?\s*(?:택배|심부름|업무|용무|물건|일)[를을]?\s*(?:수령|부탁|지시|시키|시켰|시킨|처리|배달|심부름)|(?:택배\s*수령|아이\s*하원|등하원|차량\s*운전|사적\s*업무)[를을]?\s*(?:부탁|지시|시키|시켰|시킨)/],
   ['@LEAK', /(?:비밀|정보|자료|문서|시험\s*문제|입찰\s*정보)[를을]?\s*(?:외부|제3자|업체|타인|학생)?(?:에|에게)?\s*(?:무단\s*)?(?:유출|누설|반출|알려\s*주|건네|넘기|보여\s*주|귀띔)/],
 ];
 function conceptTags(t) {
@@ -1461,12 +1477,111 @@ function conceptTags(t) {
   return out;
 }
 const sharesConcept = (a, b) => { const y = conceptTags(b); return [...conceptTags(a)].some(x => y.has(x)); };
-function admittedSupportsClaim(claim, head, c, claimAdverse, explicitDeny) {
-  if (sharesAct(head, c) || sharesAct(claim, c)) {
-    // 비위 인정 주장은 중립 업무 시인("채용 심사를 진행했습니다")의 명사 겹침만으로 통과시키지 않고, 비위 표지·개념 또는 주절 술어 일치를 요구한다.
-    if (!claimAdverse || ADVERSE.test(c) || conceptTags(c).size > 0 || statedSupportsClaim(claim, c, false)) return true;
+// 주절 부작위("안전조치를 이행하지 않은 사실을 인정하였다") 대조: 소홀·누락·거부·이중부정의 부인은 부작위 인정이 아니라 부작위 부인이다.
+const OMISSION_FAULT_RE = /소홀|누락|빠뜨|빠트|빼먹|건너뛰|생략|태만|유기|방치|방임|해태|박탈|거부|불응|불이행|미(?:이행|실시|보고|작성|통보|제출|부여|준수|조치|확인|점검|기재|신고|결재|승인|지급|반환|첨부|구비|비치|교육|안내|고지|등록|청구|납부|흡)|불충분|게을리|외면|묵살|묵인|방관|위반|어[기겼긴]|회피|기피|배제|차단|방해|불참|결석|결근/;
+const OMISSION_ADMIT_RE = /누락|빠뜨|빠트|빼먹|건너뛰|생략|소홀|태만|유기|방치|방임|해태|미(?:이행|실시|보고|작성|통보|제출|부여|준수|조치|확인|점검|기재|신고|결재|승인|지급|반환|첨부|구비|비치|교육|안내|고지|등록|청구|납부|흡)|불이행|불충분|없이|못\s*(?:한|했|하)|하지\s*않|안\s*(?:한|했)/;
+const DOUBLE_NEG_OMISSION_RE = /(?:지(?:는|도|만)?\s*(?:않|아니하|못)(?:은|았|었|다|다는|다고)?|안\s*(?:한|했)|못\s*(?:한|했))[^.!?。,]{0,24}(?:없|아니|아닙|부인|무근)/;
+const OMISSION_LIGHT_VERB_RE = /^(?:이행|실시|수행|진행|부여|제공|마련|취|조치|처리|이루)$/;
+const BARE_DENIAL_RE = /^(?:아니(?:요|오|야|에요|예요|다|니다)?|아닙니다|안\s*(?:했|하였|하)(?:습니다|어요|아요|다)?|못\s*(?:했|하였|하)(?:습니다|어요|아요|다)?|(?:전혀|절대|일절)?\s*없(?:습니다|어요|다)?|그런\s*(?:적|사실)[이가은는도]?\s*(?:(?:전혀|절대|일절)\s*)?없(?:습니다|어요|다)?)[.!?,~\s]*$/;
+const isBareDenial = r => bareAnswer(r) || BARE_DENIAL_RE.test(String(r || '').normalize('NFC').trim());
+function isDoubleNegOmission(raw, q = '') {
+  const r = String(raw || '').normalize('NFC');
+  const rSoft = r.replace(SOFT_NEG, ' ');
+  if (DOUBLE_NEG_OMISSION_RE.test(rSoft)) return true;
+  if (OMISSION_FAULT_RE.test(r) && DENY_WORD.test(rSoft) && !NOT_ACT.test(r)) return true;
+  const qSoft = String(q || '').normalize('NFC').replace(SOFT_NEG, ' ');
+  if (isBareDenial(r) && (OMISSION_FAULT_RE.test(q) || DENY_WORD.test(qSoft))) return true;
+  return false;
+}
+function omissionActionPhrase(head) {
+  let s = String(head || '').normalize('NFC').replace(SOFT_NEG, ' ').trim();
+  s = s.replace(/((?:^|\s)[가-힣])지(?:는|도|만)?\s*(?:않|아니하|못)(?:은|는|던|았|었|았었|었었|다|다고|다는|음|음을|음은|음이|았음|었음|았음을|었음을|았다는|었다는|았다고|었다고)?$/, '$1지');
+  s = s.replace(HEAD_NEG_END_RE, '').trim();
+  s = s.replace(/([가-힣]{2,})하$/, '$1').replace(/(?:^|\s)하$/, '').trim();
+  return s;
+}
+function omissionSupportsClaim(head, entry, isAdmitted) {
+  const posHead = omissionActionPhrase(head);
+  const rawWords = posHead.split(/[^가-힣]+/).filter(Boolean);
+  const tokens = [];
+  let lastRaw = '';
+  for (const w of rawWords) {
+    if (LIGHT_PRED_RE.test(w)) continue;
+    const pcs = actPieces(w);
+    if (pcs.size) { tokens.push(pcs); lastRaw = w; }
   }
-  return !explicitDeny && (sharesConcept(head, c) || sharesConcept(claim, c));
+  if (!tokens.length) return false;
+  const raw = String(entry.raw || '').normalize('NFC');
+  const q = String(entry.q || '').normalize('NFC');
+  const bare = isAdmitted ? bareAnswer(raw) : isBareDenial(raw);
+  const qSoft = q.replace(SOFT_NEG, ' ');
+  if (!isAdmitted) {
+    if (isDoubleNegOmission(raw, q)) return false;
+    const qSafe = !!q && !OMISSION_FAULT_RE.test(q) && !DENY_WORD.test(qSoft);
+    const ctx = bare ? (raw + ' ' + q) : (qSafe ? (raw + ' ' + q) : raw);
+    const target = actPieces(ctx);
+    const rawTarget = actPieces(raw);
+    const hit = pcs => [...pcs].some(x => target.has(x));
+    const rawHit = pcs => [...pcs].some(x => rawTarget.has(x));
+    if (!bare && !tokens.some(rawHit)) return false;
+    const matched = tokens.filter(hit).length;
+    if (hit(tokens.at(-1)) && matched >= Math.ceil(tokens.length * 0.6)) return true;
+    if (tokens.length >= 2 && OMISSION_LIGHT_VERB_RE.test(lastRaw) && tokens.slice(0, -1).every(hit)) return true;
+    return false;
+  }
+  const admitsOmission = OMISSION_ADMIT_RE.test(raw) || (bare && OMISSION_ADMIT_RE.test(q));
+  if (!admitsOmission) return false;
+  const ctx = raw + (q ? ' ' + q : '');
+  const target = actPieces(ctx);
+  const rawTarget = actPieces(raw);
+  const hit = pcs => [...pcs].some(x => target.has(x));
+  const rawHit = pcs => [...pcs].some(x => rawTarget.has(x));
+  if (!bare && !tokens.some(rawHit)) return false;
+  const matched = tokens.filter(hit).length;
+  if (matched >= Math.ceil(tokens.length * 0.6)) return true;
+  if (tokens.length >= 2 && tokens.slice(0, -1).every(hit)) return true;
+  return false;
+}
+// 접속 결합된 복수 행위("반말을 하며 폭행한", "지각을 하고 근무일지를 허위로 조작한")를 행위 단위별로 분해해 모든 단위가 개별 입증될 때만 통과시킨다.
+const CLAIM_CONJ_SPLIT_RE = /(?<=(?:하며|하면서|하고|하였고|했고|되었고|됐고|[았었였]고|[가-힣](?:으)?며|[가-힣]면서|뿐만\s*아니라|뿐\s*아니라|은\s*물론|는\s*물론))\s+|\s+(?:및|뿐만\s*아니라|뿐\s*아니라)\s+|(?<=[을를에]\s+[가-힣]{1,3}(?<![다라냐자신보경참사공권비창재])고)\s+/;
+const GENERIC_EVAL_ACT_RE = /^(?:부적절|부당|잘못|문제|과도|경솔|불미스럽|부적합)(?:하|한|된|스러운|스런)?\s*(?:언행|말|발언|행동|행위|태도|처신)(?:을|를|이|가)?\s*(?:하|한|했|하였)?$/;
+function splitClaimUnits(head) {
+  const base = String(head || '').normalize('NFC').trim();
+  if (!base) return [];
+  const parts = base.split(CLAIM_CONJ_SPLIT_RE).map(p => p.trim()).filter(Boolean);
+  const out = [];
+  for (const p of parts) {
+    if (p.includes('·')) {
+      const sub = p.split(/\s*·\s*/).map(s => s.trim()).filter(Boolean);
+      if (sub.length >= 2 && sub.some(s => ADVERSE.test(s) || conceptTags(s).size > 0)) {
+        const leadObj = sub[0].match(/^(.+?)\s+\S+$/)?.[1] || '';
+        sub.forEach((s, idx) => out.push(idx > 0 && leadObj && !/\s/.test(s) ? `${leadObj} ${s}` : s));
+        continue;
+      }
+    }
+    const gw = p.match(/^(.+?)(?:과|와)\s+(.+)$/);
+    if (gw && (ADVERSE.test(gw[1]) || conceptTags(gw[1]).size > 0) && (ADVERSE.test(gw[2]) || conceptTags(gw[2]).size > 0)) {
+      out.push(gw[1].trim(), gw[2].trim());
+      continue;
+    }
+    out.push(p);
+  }
+  return out.length ? out : [base];
+}
+function admittedSupportsUnit(unit, c, unitAdverse, unitExplicitDeny) {
+  const uConcepts = conceptTags(unit);
+  if (uConcepts.size > 0) {
+    if (sharesConcept(unit, c) && (!unitExplicitDeny || sharesAct(unit, c))) return true;
+    return statedSupportsClaim(unit, c, false) && (!unitExplicitDeny || sharesConcept(unit, c));
+  }
+  if (sharesAct(unit, c)) {
+    if (unitExplicitDeny && !statedSupportsClaim(unit, c, false)) return false;
+    if (!unitAdverse || ADVERSE.test(c) || conceptTags(c).size > 0 || statedSupportsClaim(unit, c, false)) return true;
+  }
+  return false;
+}
+function admittedSupportsClaim(claim, head, c, claimAdverse, explicitDeny) {
+  return splitClaimUnits(head).every(u => admittedSupportsUnit(u, c, claimAdverse || ADVERSE.test(u) || conceptTags(u).size > 0, explicitDeny));
 }
 const bareAnswer = c => !wordPieces(c).size;  // "네, 맞습니다", "제가 했습니다"처럼 질문을 봐야 무슨 일인지 정해지는 답
 const withAsk = (c, question) => (bareAnswer(c) ? c + ' ' + question : c);
@@ -1579,7 +1694,7 @@ function isNonAssertiveClause(line, start, end) {
 function unsupportedAdmissions(text, sources, opts = {}) {
   const answers = respondentAnswers(sources);
   if (!answers.length) return [];
-  const pick = f => answers.flatMap(b => f(b).map(c => withAsk(c, b.question)));
+  const pick = f => answers.flatMap(b => f(b).map(raw => ({ raw, q: b.question || '', text: withAsk(raw, b.question) })));
   const admitted = pick(b => admittedClauses(b.text, b.question));
   const denied = pick(b => answerClauses(b.text).filter(deniesAct));
   const stated = pick(b => answerClauses(b.text).filter(c => !deniesAct(c) && !aboutOther(c)));  // 다툼 없는 설명("업무 지시 발언은 했습니다")
@@ -1593,12 +1708,22 @@ function unsupportedAdmissions(text, sources, opts = {}) {
       const claim = line.slice(s.from, m.index);
       const head = headPredicateClause(claim);
       const negative = isHeadOmissionClaim(claim);  // 주절 자체가 부작위("알리지 않은 사실을 인정하였다")일 때만 참
-      const claimAdverse = ADVERSE.test(head) || ADVERSE.test(claim);
-      const explicitDeny = denied.some(c => sharesAct(head, c));
-      const ok = negative
-        ? denied.some(c => sharesWord(head, c)) || admitted.some(c => sharesWord(head, c))
-        : admitted.some(c => admittedSupportsClaim(claim, head, c, claimAdverse, explicitDeny))
-          || (!denied.some(c => sharesWord(head, c)) && stated.some(c => statedSupportsClaim(claim, c, claimAdverse)));
+      let ok = false;
+      if (negative) {
+        ok = denied.some(d => omissionSupportsClaim(head, d, false)) || admitted.some(a => omissionSupportsClaim(head, a, true));
+      } else {
+        const units = splitClaimUnits(head);
+        ok = units.length > 0 && units.every(unit => {
+          const uConcepts = conceptTags(unit);
+          const unitAdverse = ADVERSE.test(unit) || uConcepts.size > 0 || (units.length === 1 && ADVERSE.test(claim));
+          const unitExplicitDeny = denied.some(d => !isDoubleNegOmission(d.raw, d.q) && (sharesAct(unit, d.text) || (uConcepts.size > 0 && sharesConcept(unit, d.text))));
+          if (GENERIC_EVAL_ACT_RE.test(unit) && !unitExplicitDeny) {
+            return admitted.some(a => ADVERSE.test(a.text) || conceptTags(a.text).size > 0 || MITIGATE.test(a.text));
+          }
+          return admitted.some(a => admittedSupportsUnit(unit, a.text, unitAdverse, unitExplicitDeny))
+            || (!unitExplicitDeny && !denied.some(d => !isDoubleNegOmission(d.raw, d.q) && sharesWord(unit, d.text)) && stated.some(st => statedSupportsClaim(unit, st.text, unitAdverse)));
+        });
+      }
       if (!ok) { out.push(line.slice(0, 120)); break; }
     }
   }

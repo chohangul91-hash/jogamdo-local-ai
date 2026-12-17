@@ -430,11 +430,15 @@ def _match_reg(r, name):
 _CITE = re.compile(r'(?:「([^」]{2,40})」\s*)?(제\s*\d+\s*조(?:\s*의\s*\d+)?|\[?\s*별\s*[표지]\s*(?:제\s*)?\d+(?:\s*의\s*\d+)?(?:\s*호)?\]?)')
 # "같은 규정 제5조", "동법 제3조": 바로 앞에 이름으로 인용한 규정을 가리킨다.
 _SAME_REG = re.compile(r'(?:같은|동)\s*(?:규정|법률|법|시행령|시행규칙|규칙|지침|정관)\s*$|동법\s*$')
-# "「규정」 제23조 제1항 제3호, 제24조 및 제25조": 앞 조문과 이 조문 사이에 항·호와 이음말만 있으면 같은 규정이다.
+# "「규정」 제23조 제1항 제3호, 제24조 및 제25조": 앞 조문과 이 조문 사이에 괄호 제목·항·호와 이음말만 있으면 같은 규정이다.
 # 줄바꿈은 이음말로 치지 않는다(다음 줄의 "제N조"는 다른 자료일 수 있다).
-_JOIN = re.compile(r'^(?:[ \t]*제[ \t]*\d+[ \t]*[항호목](?:[ \t]*의[ \t]*\d+)?)*(?:[ \t,·~\-]|및|와|과|또는|내지|부터|까지)*\Z')
+_JOIN = re.compile(r'^(?:[ \t]*\([^()\n]{1,40}\))?(?:[ \t]*제[ \t]*\d+[ \t]*[항호목](?:[ \t]*의[ \t]*\d+)?)*(?:[ \t,·/~\-∼～]|및|와|과|또는|내지|부터|까지)*\Z')
+_RANGE_GAP = re.compile(r'(?:[~∼～\-]|내지|부터)')
+_PLAIN_ART_NO = re.compile(r'^제(\d+)조$')
 # "「규정」 제5조 제1항에 따른 별표 9", "「규정」 제5조의 별표 2": 조문 직후 수식어 연결구를 거쳐 이어지는 별표·별지도 같은 규정으로 귀속한다.
-_ANNEX_JOIN = re.compile(r'^(?:[ \t]*제[ \t]*\d+[ \t]*[항호목](?:[ \t]*의[ \t]*\d+)?)*(?:[ \t,·~\-]|및|와|과|또는|내지|부터|까지|의|에[ \t]*따른|에[ \t]*따라|에[ \t]*의한|에[ \t]*의하여|에서[ \t]*정한|에서[ \t]*규정한|관련|에[ \t]*관한|상|의[ \t]*규정에[ \t]*따른)*\Z')
+_ANNEX_JOIN = re.compile(r'^(?:[ \t]*\([^()\n]{1,40}\))?(?:[ \t]*제[ \t]*\d+[ \t]*[항호목](?:[ \t]*의[ \t]*\d+)?)*(?:[ \t,·/~\-∼～]|및|와|과|또는|내지|부터|까지|의|에[ \t]*따른|에[ \t]*따라|에[ \t]*의한|에[ \t]*의하여|에서[ \t]*정한|에서[ \t]*규정한|관련|에[ \t]*관한|상|의[ \t]*규정에[ \t]*따른)*\Z')
+# 규정명·낫표 뒤에 붙는 조사·관형절("「규정」상", "「규정」에 규정된", "복무규정의")을 벗겨 규정 귀속을 유지한다.
+_LAW_MOD_TAIL = re.compile(r'(」|시행규칙|시행령|규정|회칙|정관|법률|법|규칙|지침|기준|세칙|요강|강령|조례|훈령|예규|내규|규약)(?:\s*(?:에\s*(?:규정된|따른|따라|의한|의하여|정한|관한)|에서\s*(?:정한|규정한)|상|의|중|내의?))+\s*$')
 # 이름은 적혀 있지만 등록 규정과 맞지 않는 인용("가상협회 회칙 제1조" 등)인지 알아보는 꼬리말. 이런 인용 뒤의
 # "같은 규정"은 그 미등록 규정을 가리키므로 앞서 맞춘 규정으로 이어 주면 안 된다.
 _REG_WORD = re.compile(r'(?:규정|회칙|정관|법률|법|시행령|시행규칙|규칙|지침|기준|세칙|요강|강령)\s*$')
@@ -486,31 +490,41 @@ def named_cites(text, regs):
 
 
 def _resolve_cites(text, regs):
-    """글 속 인용마다 (match, 가리키는 등록 규정 목록(없으면 빈 목록), 조문번호)"""
-    prev_regs, prev_end, last_named = [], -1, []
+    """글 속 인용마다 (원문 조각, 가리키는 등록 규정 목록(없으면 빈 목록), 조문번호)"""
+    prev_regs, prev_end, prev_no, last_named = [], -1, '', []
     pats, memo = _tail_patterns(regs), {}
     for m in _CITE.finditer(text):
         no = norm_no(m.group(2).strip('[]'))
         before = text[max(0, m.start() - 60):m.start()]  # 앞 60자 중 같은 줄만(처음부터 줄바꿈을 찾으면 긴 글에서 느리다)
         before = re.sub(r'(?:\s*\([^()]*\))+\s*$', '', before[before.rfind('\n') + 1:])  # 「규정」 (2026-01-01 시행) 제24조
-        bracket = m.group(1) or (re.search(r'「([^」]{2,40})」\s*$', before) or [None, None])[1]
+        before_clean = _LAW_MOD_TAIL.sub(r'\1', before)
+        bracket = m.group(1) or (re.search(r'「([^」]{2,40})」\s*$', before_clean) or [None, None])[1]
+        gap = text[prev_end:m.start()] if prev_end >= 0 else ''
         if bracket:  # 「규정명」 제N조: 괄호 안 이름으로 찾는다(등록 안 된 규정이면 빈 목록 → 쓰지 않음)
             hit = [r for r in regs if _match_reg(r, bracket)] if len(_short(bracket)) >= _NAME_TAIL_MIN else []
-        elif _SAME_REG.search(before):
+        elif _SAME_REG.search(before_clean):
             hit = last_named
         else:
-            if before not in memo:
-                memo[before] = _regs_by_tail(before, pats)
-            hit = memo[before]
-            gap = text[prev_end:m.start()] if prev_end >= 0 else ''
+            if before_clean not in memo:
+                memo[before_clean] = _regs_by_tail(before_clean, pats)
+            hit = memo[before_clean]
             if not hit and prev_regs and (_JOIN.match(gap) or (no.startswith('별') and '\n' not in gap and _ANNEX_JOIN.match(gap))):
                 hit = prev_regs
-        yield m, hit, no
+        # 범위 인용("제1조~제4조", "제1조부터 제4조까지", "제1조 내지 제4조")의 중간 조문을 같은 규정으로 전개한다.
+        if hit and prev_regs and {r['id'] for r in hit} == {r['id'] for r in prev_regs} and '\n' not in gap and _JOIN.match(gap) and _RANGE_GAP.search(gap):
+            m1, m2 = _PLAIN_ART_NO.match(prev_no), _PLAIN_ART_NO.match(no)
+            if m1 and m2:
+                a1, a2 = int(m1.group(1)), int(m2.group(1))
+                if 1 < a2 - a1 <= 30:
+                    for k in range(a1 + 1, a2):
+                        kno = f'제{k}조'
+                        yield kno, hit, kno
+        yield m.group(0).strip(), hit, no
         if hit:
             last_named = hit
-        elif bracket or _REG_WORD.search(before):
+        elif bracket or _REG_WORD.search(before_clean):
             last_named = []  # 이름을 적었는데 등록 규정이 아니면 '직전 규정'을 비운다(다음 "같은 규정"이 엉뚱하게 이어지지 않게)
-        prev_regs, prev_end = hit, m.end()
+        prev_regs, prev_end, prev_no = hit, m.end(), no
 
 
 # 긴 검색어 처리. 화면은 사건 자료 전체(수만~수십만 자)를 검색어로 넘기는데, 예전에는 앞 6,000자만 써서
@@ -774,8 +788,8 @@ def verify(text):
     text = unicodedata.normalize('NFC', text)
     regs = list({r['id']: r for r, _ in arts}.values())
     out = []
-    for m, hit, no in _resolve_cites(text, regs):
-        c = {'raw': m.group(0).strip(), 'no': no, 'found': None}
+    for raw, hit, no in _resolve_cites(text, regs):
+        c = {'raw': raw, 'no': no, 'found': None}
         if hit:
             ids = {r['id'] for r in hit}
             c['regs'] = [r['name'] for r in hit]
