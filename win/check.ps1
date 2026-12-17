@@ -56,10 +56,14 @@ $activeEngine = 'ollama'
 $cfgCtx = 32768
 $cfgThreads = 0
 try {
-    $cfg = Invoke-RestMethod -Uri 'http://127.0.0.1:11435/api/config' -Headers @{ 'X-Local-AI' = '1' } -TimeoutSec 3
-    if ($cfg.engine) { $activeEngine = $cfg.engine }
-    if ($cfg.ctx) { $cfgCtx = [int]$cfg.ctx }
-    if ($cfg.threads) { $cfgThreads = [int]$cfg.threads }
+    $homeResp = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:11435/' -TimeoutSec 3
+    $tokMatch = [regex]::Match($homeResp.Content, '<meta\s+name="local-ai-token"\s+content="([^"]+)"')
+    if ($tokMatch.Success) {
+        $cfg = Invoke-RestMethod -Uri 'http://127.0.0.1:11435/api/config' -Headers @{ 'X-Local-AI' = $tokMatch.Groups[1].Value } -TimeoutSec 3
+        if ($cfg.engine) { $activeEngine = $cfg.engine }
+        if ($cfg.ctx) { $cfgCtx = [int]$cfg.ctx }
+        if ($cfg.threads) { $cfgThreads = [int]$cfg.threads }
+    }
 } catch { }
 Step 'AI 엔진' {
     try {

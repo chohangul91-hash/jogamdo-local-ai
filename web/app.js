@@ -1761,19 +1761,21 @@ function updateBadges() {
 /* ---------- 첨부 ---------- */
 // 자료 등록부 역할 선택 드롭다운(화면에서 자동 추정하고 사람이 고칠 수 있게 한다).
 function makeRoleSelect(role, onChange) {
+  const roles = sourceRolesList();
+  const cur = (role === '모름' || roles.includes(role)) ? role : '기타';
   const sel = document.createElement('select');
   sel.className = 'role-sel';
-  sel.dataset.role = role || '기타';
-  sel.title = role === '모름' ? '역할을 확인해 골라 주세요 (신고인/피신고인/참고인 등)' : '자료 역할 (자동 추정 · 클릭해 변경)';
-  if (role === '모름') {
+  sel.dataset.role = cur;
+  sel.title = cur === '모름' ? '역할을 확인해 골라 주세요 (신고인/피신고인/참고인 등)' : '자료 역할 (자동 추정 · 클릭해 변경)';
+  if (cur === '모름') {
     const unk = document.createElement('option');
     unk.value = '모름'; unk.textContent = '모름(확인 필요)'; unk.selected = true;
     sel.appendChild(unk);
   }
-  sourceRolesList().forEach(v => {
+  roles.forEach(v => {
     const opt = document.createElement('option');
     opt.value = v; opt.textContent = v;
-    if (v === role) opt.selected = true;
+    if (v === cur) opt.selected = true;
     sel.appendChild(opt);
   });
   sel.onchange = () => {
@@ -1799,7 +1801,8 @@ function renderPending() {
     else if (a.error) errCnt++;
     else {
       totalTok += tokens((a.text || '').length);
-      const cur = a.role || inferSourceRole(a, pending);
+      const validRole = a.role === '모름' ? '모름' : normalizeSourceRole(a.role);
+      const cur = validRole || inferSourceRole(a, pending);
       a.role = cur;
       if (cur === '모름') unknownCnt++;
     }
@@ -2907,8 +2910,20 @@ async function runTask(c, task, bubble, userText, ctx) {
   });
   if (SKILLS?.available && /제\s*\d+\s*조|별표\s*(?:제\s*)?\d+/.test(content)) {
     const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
-    if (vr && !vr.error && (vr.problems || []).length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + vr.problems.map(x => '· ' + x).join('\n'));
-    else if (vr?.error) console.warn('skills verify-regs', vr.error);
+    if (vr && !vr.error && (vr.problems || []).length) {
+      const warns = vr.problems.filter(p => p.includes('[WARN]'));
+      const checks = vr.problems.filter(p => !p.includes('[WARN]'));
+      if (warns.length) {
+        notes.push(`⚠ 조문 검증 차단(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + warns.map(x => '· ' + x).join('\n'));
+        const existingRaws = new Set(check.missing.map(f => String(f.raw || '').replace(/\s+/g, '')));
+        for (const w of warns) {
+          const normW = w.replace(/\s+/g, '');
+          const dup = [...existingRaws].some(r => r && normW.includes(r));
+          if (!dup) bIssues.push({ gate: 'G4', kind: w.includes('별표') ? '등록 규정에 없는 별표' : '규정 조문 불일치', raw: w.slice(0, 120) });
+        }
+      }
+      if (checks.length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + checks.map(x => '· ' + x).join('\n'));
+    } else if (vr?.error) console.warn('skills verify-regs', vr.error);
   }
   // 원문 대조(B) 불일치 목록: 찾지 못한 값(이름·날짜·금액·조항) + 근거 검사 문제. 하나라도 있으면 사람이 승인하기 전까지 내보내기를 막는다
   // 같은 따온 말이 단계 검사와 전체 대조에 모두 걸리면 한 번만 올린다
@@ -3358,7 +3373,7 @@ $('rfAttachChat').onclick = async () => {
   try { pc = await api('/api/precheck', { method: 'POST', body: JSON.stringify({ text: content }) }); } catch {}
   if (pc?.block?.length) return showRfStatus('[차단] ' + pc.block.join(' '), true);
   if (!precheckGate(stem + '.txt', pc)) return;
-  pending.push({ name: stem + '.txt', size: new Blob([content]).size, text: content, loading: false, role: 'other' });
+  pending.push({ name: stem + '.txt', size: new Blob([content]).size, text: content, loading: false, role: '기타' });
   renderPending();
   rfdlg.close();
   $('input').focus();

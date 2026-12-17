@@ -93,6 +93,10 @@ def install():
     _ORIG_CONNECT_EX = socket.socket.connect_ex
     _ORIG_CREATE_CONNECTION = socket.create_connection
     _ORIG_GETADDRINFO = socket.getaddrinfo
+    _ORIG_GETHOSTBYNAME = socket.gethostbyname
+    _ORIG_GETHOSTBYNAME_EX = socket.gethostbyname_ex
+    _ORIG_GETHOSTBYADDR = socket.gethostbyaddr
+    _ORIG_GETNAMEINFO = socket.getnameinfo
     _ORIG_URLOPEN = urllib.request.urlopen
     orig_sendto = socket.socket.sendto
     orig_sendmsg = getattr(socket.socket, 'sendmsg', None)  # 윈도우 파이썬에는 sendmsg 가 없다(있을 때만 감싼다)
@@ -127,6 +131,23 @@ def install():
         _assert_loopback(host, 'socket.getaddrinfo')
         return _ORIG_GETADDRINFO(host, port, *args, **kwargs)
 
+    def _guarded_gethostbyname(hostname):
+        _assert_loopback(hostname, 'socket.gethostbyname')
+        return _ORIG_GETHOSTBYNAME(hostname)
+
+    def _guarded_gethostbyname_ex(hostname):
+        _assert_loopback(hostname, 'socket.gethostbyname_ex')
+        return _ORIG_GETHOSTBYNAME_EX(hostname)
+
+    def _guarded_gethostbyaddr(ip_address):
+        _assert_loopback(ip_address, 'socket.gethostbyaddr')
+        return _ORIG_GETHOSTBYADDR(ip_address)
+
+    def _guarded_getnameinfo(sockaddr, flags):
+        if isinstance(sockaddr, tuple) and sockaddr:
+            _assert_loopback(sockaddr[0], 'socket.getnameinfo')
+        return _ORIG_GETNAMEINFO(sockaddr, flags)
+
     def _guarded_urlopen(url, *args, **kwargs):
         raw = url.full_url if hasattr(url, 'full_url') else str(url)
         parsed = urlparse(raw)
@@ -142,6 +163,10 @@ def install():
         socket.socket.sendmsg = _guarded_sendmsg
     socket.create_connection = _guarded_create_connection
     socket.getaddrinfo = _guarded_getaddrinfo
+    socket.gethostbyname = _guarded_gethostbyname
+    socket.gethostbyname_ex = _guarded_gethostbyname_ex
+    socket.gethostbyaddr = _guarded_gethostbyaddr
+    socket.getnameinfo = _guarded_getnameinfo
     urllib.request.urlopen = _guarded_urlopen
     _inject_node_guard()
     _INSTALLED = True

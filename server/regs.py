@@ -63,7 +63,8 @@ def _invalidate():
 
 
 def norm_no(no):
-    return re.sub(r'\s+', '', no)
+    s = re.sub(r'\s+', '', no)
+    return re.sub(r'^(별[표지])제(\d+(?:의\d+)?)호?$', r'\1\2', s)
 
 
 # 별표 머리: "[별표 1]", "■ 관련 법령 시행령 [별표 1] <개정 …>" (본문 속 "[별표 1]과 같다"는 제외)
@@ -426,12 +427,14 @@ def _match_reg(r, name):
 # 자동 검색의 '명시 인용'은 규정 이름이 붙은 조문만 쓴다. 사건 자료에 정관·다른 규정이 들어 있으면 이름 없는
 # "제7조" 가 수십 번 나오는데, 이를 등록된 모든 규정의 같은 번호 조문과 맞추면 관련 없는 조문이 글자 예산을
 # 먼저 채워 BM25 결과가 밀려났다. (lookup·verify 는 사람이 직접 친 번호라 cited() 를 그대로 쓴다.)
-_CITE = re.compile(r'(?:「([^」]{2,40})」\s*)?(제\s*\d+\s*조(?:\s*의\s*\d+)?|\[?\s*별\s*[표지]\s*\d+(?:\s*의\s*\d+)?\]?)')
+_CITE = re.compile(r'(?:「([^」]{2,40})」\s*)?(제\s*\d+\s*조(?:\s*의\s*\d+)?|\[?\s*별\s*[표지]\s*(?:제\s*)?\d+(?:\s*의\s*\d+)?(?:\s*호)?\]?)')
 # "같은 규정 제5조", "동법 제3조": 바로 앞에 이름으로 인용한 규정을 가리킨다.
 _SAME_REG = re.compile(r'(?:같은|동)\s*(?:규정|법률|법|시행령|시행규칙|규칙|지침|정관)\s*$|동법\s*$')
 # "「규정」 제23조 제1항 제3호, 제24조 및 제25조": 앞 조문과 이 조문 사이에 항·호와 이음말만 있으면 같은 규정이다.
 # 줄바꿈은 이음말로 치지 않는다(다음 줄의 "제N조"는 다른 자료일 수 있다).
 _JOIN = re.compile(r'^(?:[ \t]*제[ \t]*\d+[ \t]*[항호목](?:[ \t]*의[ \t]*\d+)?)*(?:[ \t,·~\-]|및|와|과|또는|내지|부터|까지)*\Z')
+# "「규정」 제5조 제1항에 따른 별표 9", "「규정」 제5조의 별표 2": 조문 직후 수식어 연결구를 거쳐 이어지는 별표·별지도 같은 규정으로 귀속한다.
+_ANNEX_JOIN = re.compile(r'^(?:[ \t]*제[ \t]*\d+[ \t]*[항호목](?:[ \t]*의[ \t]*\d+)?)*(?:[ \t,·~\-]|및|와|과|또는|내지|부터|까지|의|에[ \t]*따른|에[ \t]*따라|에[ \t]*의한|에[ \t]*의하여|에서[ \t]*정한|에서[ \t]*규정한|관련|에[ \t]*관한|상|의[ \t]*규정에[ \t]*따른)*\Z')
 # 이름은 적혀 있지만 등록 규정과 맞지 않는 인용("가상협회 회칙 제1조" 등)인지 알아보는 꼬리말. 이런 인용 뒤의
 # "같은 규정"은 그 미등록 규정을 가리키므로 앞서 맞춘 규정으로 이어 주면 안 된다.
 _REG_WORD = re.compile(r'(?:규정|회칙|정관|법률|법|시행령|시행규칙|규칙|지침|기준|세칙|요강|강령)\s*$')
@@ -499,7 +502,8 @@ def _resolve_cites(text, regs):
             if before not in memo:
                 memo[before] = _regs_by_tail(before, pats)
             hit = memo[before]
-            if not hit and prev_regs and _JOIN.match(text[prev_end:m.start()]):
+            gap = text[prev_end:m.start()] if prev_end >= 0 else ''
+            if not hit and prev_regs and (_JOIN.match(gap) or (no.startswith('별') and '\n' not in gap and _ANNEX_JOIN.match(gap))):
                 hit = prev_regs
         yield m, hit, no
         if hit:
@@ -780,6 +784,6 @@ def verify(text):
             if live:
                 c['articles'] = [{'reg': r['name'], 'text': a['text']} for r, a in live]
             else:
-                c['why'] = '삭제된 조문' if same else '등록 규정에 없는 조문'
+                c['why'] = '삭제된 조문' if same else ('등록 규정에 없는 별표' if no.startswith('별') else '등록 규정에 없는 조문')
         out.append(c)
     return out

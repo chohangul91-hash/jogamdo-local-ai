@@ -998,7 +998,7 @@ const CITE_REF_RE = /\[([^\[\]\n]{2,160})\]|\(근거\s*[:：]([^()\n]+)\)/g;
 const TOPIC_JOSA_RE = /^(?:께서는|께서도|에서는|에서도|[은는도])$/;
 const TELLER_JOSA_RE = /^(?:께서는|께서도|에서는|에서도|에서|[은는도])$/;
 const ROLE_WORD_RE = /^(?:피?신고인|참고인|피해자|관계인|목격자|진술인|진정인|피진정인|고소인|피고소인|작성자|담당자|조사관|위원회|기관|소속|성명|이름)$/;
-const NON_PERSON_NOUN_RE = /^(?:조서|확인서|진술서|신고서|보고서|답변서|소명서|의견서|탄원서|내용|발언|행위|혐의|취지|입장|태도|소명|소속|직위|관계|경위|부분|사항|여부|자료|측|주장|답변|진술|문답|서면|기록|사건|조사|결정|조치|이유|요지|원문|첨부|제출|회신|공문|규정|법령|조항|증거|정황|사정|사실|경과|개요|기초|결론|검토|목록|당사자|상대방|대리인|변호인|근무지|부서|팀장|과장|부장|차장|대리|주임|사원|대표|직원|본인|자신|전부|일부|양측|모두|당시|이후|이전)$/;
+const NON_PERSON_NOUN_RE = /^(?:조서|확인서|진술서|신고서|보고서|답변서|소명서|의견서|탄원서|내용|발언|행위|행동|언행|혐의|취지|입장|태도|소명|소속|직위|직책|직급|관계|경위|부분|사항|여부|자료|측|주장|답변|진술|문답|서면|기록|사건|조사|감사|결정|조치|처분|징계|이유|요지|원문|첨부|제출|회신|공문|규정|법령|조항|증거|정황|사정|사실|경과|개요|기초|결론|검토|목록|당사자|상대방|대리인|변호인|근무지|부서|팀장|과장|부장|차장|대리|주임|사원|대표|직원|본인|자신|전부|일부|양측|모두|당시|이후|이전|폭언|욕설|지시|피해|사과|변명|해명|면담|통화|협박|폭행|강요|모욕|요구|보복|차별|괴롭힘|따돌림|성희롱|갑질|성추행|폭력|배제|투척|고함|막말|비하|강압|회유|은폐|조작|횡령|배임|유용|금품|뇌물|청탁|접대|향응|분쟁|갈등|다툼|언쟁|충돌|접촉|반박|부인|인정|시인|반성|합의|민원|고소|고발|진정|신고|결재|보고|회의|업무|근무|훈련|출장|계약|정산|예산|전력|경력)$/;
 function extractCitedFiles(line, sources) {
   return [...String(line || '').matchAll(CITE_REF_RE)]
     .map(m => m[1] || m[2])
@@ -1008,9 +1008,12 @@ function extractCitedFiles(line, sources) {
 }
 function partyRoleNames(sources = []) {
   const seen = new Map();
-  const add = (name, role) => {
+  const compoundRe = new RegExp(`^(?:${COMPOUND})`);
+  const add = (name, role, strictSurname = false) => {
     const n = String(name || '').normalize('NFC').trim();
     if (!/^[가-힣]{2,4}$/.test(n) || NOT_NAMES.has(n) || GENERIC.has(n) || ROLE_WORD_RE.test(n) || NAME_COMMON.has(n) || NON_PERSON_NOUN_RE.test(n) || NAME_END_NOT.test(n)) return;
+    // 호칭·직급·괄호 없이 '역할어 + 공백 + 낱말 + 조사'만으로 추출할 때는 2음절 일반 명사 오염을 막고 한국어 성씨 구조(3자 성씨 또는 4자 복성)만 허용한다.
+    if (strictSurname && !((n.length === 3 && SURNAMES.includes(n[0])) || (n.length === 4 && compoundRe.test(n)))) return;
     if (!seen.has(n)) seen.set(n, new Set());
     seen.get(n).add(role);
   };
@@ -1022,21 +1025,22 @@ function partyRoleNames(sources = []) {
   const docNoun = '(?:문답조서|진술조서|진술서|확인서|신고서|답변서|소명서|의견서|탄원서)';
   const nameJosa = '(?:께서는|께서도|께서|은|는|이|가|을|를|에게|의|과|와|도)';
   const rolePats = roleSpecs.flatMap(([role, rPat]) => [
-    [role, new RegExp(`(?:^|[\\n|,\\s])${rPat}\\s*(?:성명)?\\s*[:：|]\\s*([가-힣]{2,4})(?=[\\s()（）/,|]|$)`, 'gm')],
-    [role, new RegExp(`(?<![가-힣])${rPat}\\s*[(（]\\s*([가-힣]{2,4}?)(?=(?:씨|님|\\s+(?:${PERSON_TITLE})|\\s*[)）,·/]))`, 'g')],
-    [role, new RegExp(`(?:^|[\\n|,])\\s*${rPat}\\s+([가-힣]{2,4})(?=\\s*(?:[()（）/,|\\n]|$))`, 'gm')],
-    [role, new RegExp(`(?<![가-힣])${rPat}\\s+([가-힣]{2,4})(?=(?:\\s+(?:${PERSON_TITLE}|씨|님|${docNoun})|(?:씨|님)(?=[\\s,.)가-힣]|$)|${nameJosa}(?=[\\s,.)]|$)|\\s*[()（）]))`, 'gm')],
+    [role, new RegExp(`(?:^|[\\n|,\\s])${rPat}\\s*(?:성명)?\\s*[:：|]\\s*([가-힣]{2,4})(?=[\\s()（）/,|]|$)`, 'gm'), false],
+    [role, new RegExp(`(?<![가-힣])${rPat}\\s*[(（]\\s*([가-힣]{2,4}?)(?=(?:씨|님|\\s+(?:${PERSON_TITLE})|\\s*[)）,·/]))`, 'g'), false],
+    [role, new RegExp(`(?:^|[\\n|,])\\s*${rPat}\\s+([가-힣]{2,4})(?=\\s*(?:[()（）/,|\\n]|$))`, 'gm'), false],
+    [role, new RegExp(`(?<![가-힣])${rPat}\\s+([가-힣]{2,4})(?=(?:\\s+(?:${PERSON_TITLE}|씨|님|${docNoun})|의\\s+${docNoun}|(?:씨|님)(?=[\\s,.)가-힣]|$)|\\s*[()（）]))`, 'gm'), false],
+    [role, new RegExp(`(?<![가-힣])${rPat}\\s+([가-힣]{2,4})(?=${nameJosa}(?=[\\s,.)]|$))`, 'gm'), true],
   ]);
   for (const s of sources || []) {
     const t = String(s?.text || '').normalize('NFC');
     if (!t) continue;
-    for (const [role, re] of rolePats) {
-      for (const m of t.matchAll(re)) add(m[1], role);
+    for (const [role, re, strictSurname] of rolePats) {
+      for (const m of t.matchAll(re)) add(m[1], role, strictSurname);
     }
     const docRole = inferSourceRole(s, sources);
     if (/^(?:피?신고인|참고인)$/.test(docRole)) {
       for (const m of t.matchAll(/(?:^|\n|\|)\s*(?:진술인|작성자|성\s*명|응답자|피조사자)\s*(?:성명)?\s*[:：|]\s*([가-힣]{2,4})(?=[\s()（）/,|]|$)/gm)) {
-        add(m[1], docRole);
+        add(m[1], docRole, false);
       }
     }
   }
@@ -1364,6 +1368,41 @@ function wordPieces(t) {
   return out;
 }
 const sharesWord = (a, b) => { const y = wordPieces(b); return [...wordPieces(a)].some(x => y.has(x)); };
+// 인정 여부 대조용 행위 토큰: 장소·시점·직책·일반 배경 명사를 제외하고 한국어 용언 활용(밀친↔밀쳤, 던진↔던졌, 잡은↔잡았)을 공통 어간으로 정규화한다.
+const CONTEXT_WORD_RE = /^(?:회의실|사무실|휴게실|상담실|대기실|강의실|훈련장|복도|창고|식당|현장|장소|자리|당시|당일|그날|이날|다음|오전|오후|저녁|밤|아침|새벽|사건|조사|관련|부분|경위|내용|상황|일정|회의|직원|팀장|과장|부장|차장|대리|주임|사원|대표|선생|선수|코치|감독|가한|대한|관한|취지|표현|정확한|기억|사실|진술|인정|시인|본인|자신|상대방|피해자)$/;
+function normalizeVerbStem(w) {
+  if (w.length < 2) return '';
+  const last = w.charCodeAt(w.length - 1) - 0xAC00;
+  if (last < 0 || last > 11171) return '';
+  const cho = Math.floor(last / 588), jung = Math.floor((last % 588) / 28), jong = last % 28;
+  if (jong === 4 || jong === 8 || jong === 20) {
+    const baseJung = jong === 20 ? (jung === 6 ? 20 : jung === 14 ? 13 : jung === 9 ? 8 : jung) : jung;
+    return w.slice(0, -1) + String.fromCharCode(0xAC00 + cho * 588 + baseJung * 28);
+  }
+  return '';
+}
+function actPieces(t) {
+  const out = new Set();
+  for (const raw of String(t || '').normalize('NFC').split(/[^가-힣]+/)) {
+    if (!raw) continue;
+    const base = raw
+      .replace(EMPTY_WORD, '')
+      .replace(/(?:하였|했|하지|한|하는)?(?:습니[까다]만?|지만|는데|어요|아요|여요|지요|죠)?$/, '');
+    if (!base) continue;
+    const vMatch = base.match(/^([가-힣])(?:았|었|였|은|을)$/);  // 잡았/잡은, 받았/받은 등 1음절 어간 용언
+    const w = base.replace(/(?:에서(?:는|도)?|에게(?:는|도)?|으로(?:는|도)?|부터|까지|께서(?:는|도)?|[은는이가을를의에로과와도만])$/, '');
+    if (!w || EMPTY_WORD.test(w) || CONTEXT_WORD_RE.test(w)) continue;
+    if (vMatch) out.add('v:' + vMatch[1]);
+    if (/욕|쌍시옷|비속어/.test(w)) out.add('욕');
+    if (/고성|언성|소리|고함|목소리/.test(w)) out.add('고성');
+    if (/때[리렸린]|폭행|구타/.test(w)) out.add('폭행');
+    const norm = normalizeVerbStem(w);
+    if (norm && norm.length >= 2) out.add(norm);
+    for (let i = 0; i < w.length - 1; i++) out.add(w.slice(i, i + 2));
+  }
+  return out;
+}
+const sharesAct = (a, b) => { const y = actPieces(b); return [...actPieces(a)].some(x => y.has(x)); };
 const bareAnswer = c => !wordPieces(c).size;  // "네, 맞습니다", "제가 했습니다"처럼 질문을 봐야 무슨 일인지 정해지는 답
 const withAsk = (c, question) => (bareAnswer(c) ? c + ' ' + question : c);
 
@@ -1449,10 +1488,11 @@ function attributed(text, sources, opts = {}) {
 
 // 조건·가정·의문·직접 부정·판단 유보("인정하였다고 보기 어렵다", "인정한 바 없다", "인정하였다면", "인정하였는지 여부")처럼
 // 단정적 진술·인정이 아닌 구절은 허위 인정·반대 주장 오탐에서 제외한다.
+const CONCESSIVE_CLOSE_RE = new RegExp(`^[^]*(?:(?:하?더라도|지라도|지언정|에도\\s*불구하고|[가-힣]*[음함됨임]에도|으나|지만|는데|${PAST}[아어여]도|(?:[아어여해돼봐줘와]|있어|없어|하여|되어)도)(?:[,，]\\s*|\\s+))`);
 function isNonAssertiveClause(line, start, end) {
   const before = line.slice(0, start).replace(/^[^]*[.!?。]\s*/, '');
-  // "설령 … 했더라도, 피신고인은 … 인정하였다"처럼 양보절이 이미 닫힌 뒤의 주절 단정은 가정으로 보지 않는다.
-  const clauseBefore = before.replace(/^[^]*(?:(?:하?더라도|지라도|에도\s*불구하고|[았었였임]음에도|으나|지만|는데)(?:[,，]\s*|\s+))/, '');
+  // "설령 … 했더라도/높아졌어도/있음에도/있었을지언정, 피신고인은 … 인정하였다"처럼 양보절이 이미 닫힌 뒤의 주절 단정은 가정으로 보지 않는다.
+  const clauseBefore = before.replace(CONCESSIVE_CLOSE_RE, '');
   if (/(?:^|[\s,])(?:만약|만일|가령|설령)\s/.test(clauseBefore)) return true;
   const rawTail = line.slice(end, end + 80);
   const cut = rawTail.search(/[.!?。]|(?:으나|지만|는데|하고|하였고|했고|하며|하였으며|으며|,\s)/);
@@ -1462,7 +1502,8 @@ function isNonAssertiveClause(line, start, end) {
   const frame = '(?:(?:으?로|의)\\s*(?:진술|답변?|말|주장|표현|태도|내용|해명)(?:[가을를은는도]|\\s*(?:하였|했|한|하|보였|보이))?\\s*)?';
   if (new RegExp('^' + frame + adv + '(?:하?지|지)\\s*(?:않|아니하|못)').test(tail)) return true;
   if (new RegExp('^(?:[은는이가도]|의\\s*(?:진술|말|답변?|내용|자료|근거)[은는이가도]?)?\\s*' + adv + '(?:확인되지\\s*않|인정되지\\s*않|찾을\\s*수\\s*없|없(?:[다으고지는을었습어]|$)|아니(?:[다며고지는었습]|$)|어렵|힘들|곤란|불분명|불확실)').test(tail)) return true;
-  if (new RegExp('^' + frame + '(?:하였|했|한|하는|할|하|였|었|았)?(?:[다라냐]고[는도만]?|다는|라는)?\\s*(?:(?:진술|답변?|말|주장)[은는이가도]?\\s*)?' + adv + '(?:보기(?:는|가|도|에는)?\\s*(?:어렵|힘들|곤란)|하기(?:는|가|도|에는)?\\s*(?:어렵|힘들|곤란)|할\\s*수(?:가|는|도)?\\s*없|볼\\s*(?:수(?:가|는|도)?\\s*없|여지(?:가|는|도)?\\s*(?:없|부족|희박|드물|확인되지\\s*않)|(?:만한\\s*)?(?:자료|근거|정황|사정|증거)[가은는도]?\\s*(?:없|부족|확인되지\\s*않|인정되지\\s*않|찾을\\s*수\\s*없))|(?:단정|판단|인정|추단|해석)(?:하기(?:는|가|도)?|할\\s*수(?:가|는|도)?)\\s*(?:어렵|힘들|곤란|없)|(?:가정|전제)(?:하|할|해)|확인되지\\s*않|인정되지\\s*않|(?:자료|근거)[가은는도]?\\s*(?:없|부족|확인되지\\s*않))').test(tail)) return true;
+  if (new RegExp('^' + frame + '(?:하였|했|한|하는|할|하|였|었|았)?(?:을\\s*리|리)(?:가|는|도)?\\s*없').test(tail)) return true;
+  if (new RegExp('^' + frame + '(?:하였|했|한|하는|할|하|였|었|았)?(?:[다라냐]고[는도만]?|다는|라는)?\\s*(?:(?:진술|답변?|말|주장)[은는이가도]?\\s*)?' + adv + '(?:보기(?:는|가|도|에는)?\\s*(?:어렵|힘들|곤란)|하기(?:는|가|도|에는)?\\s*(?:어렵|힘들|곤란)|할\\s*수(?:가|는|도)?\\s*없|볼\\s*(?:수(?:가|는|도)?\\s*없|여지(?:가|는|도)?\\s*(?:없|부족|희박|드물|확인되지\\s*않)|(?:만한\\s*)?(?:자료|근거|정황|사정|증거|기록|진술)[이가은는도]?\\s*(?:없|부족|확인되지\\s*않|인정되지\\s*않|찾을\\s*수\\s*없))|(?:단정|판단|인정|추단|해석|평가)(?:하기(?:는|가|도)?|할\\s*수(?:가|는|도)?)\\s*(?:어렵|힘들|곤란|없)|(?:가정|전제)(?:하|할|해)|확인되지\\s*않|인정되지\\s*않|(?:증거|자료|근거|정황|기록|진술|사정)[이가은는도]?\\s*(?:없|부족|확인되지\\s*않|인정되지\\s*않|찾을\\s*수\\s*없))').test(tail)) return true;
   if (new RegExp('^(?:하였|했|한|하는|할|하|였|었|았)?(?:(?:을지|ㄹ지|는지|인지|은지|ㄴ지|을는지|을까|ㄹ까)(?:[은는도]|의)?\\s*' + adv + '(?:여부|의문|불분명|불확실|모호|알\\s*수\\s*없|확인되지\\s*않|확실하지\\s*않|명확하지\\s*않|분명하지\\s*않|미지수|단정|판단|검토|확인|가늠))').test(tail)) return true;
   if (/^(?:하였|했|한|하는|할|하|였|었|았)?(?:[다라냐]고[는도만]?\s*)?(?:하?더라도|다면|라면|으면|을\s*경우|할\s*경우|한\s*경우|(?:을지|ㄹ지|는지|인지|은지|ㄴ지)\s*여부|여부(?:[가을를은는에]|\s|$))/.test(tail)) return true;
   return false;
@@ -1478,7 +1519,7 @@ function unsupportedAdmissions(text, sources, opts = {}) {
   const denied = pick(b => answerClauses(b.text).filter(deniesAct));
   const stated = pick(b => answerClauses(b.text).filter(c => !deniesAct(c) && !aboutOther(c)));  // 다툼 없는 설명("업무 지시 발언은 했습니다")
   const out = [];
-  const ADMIT_RE = /(?<![불미])(?:인정|시인|자인|자백|수긍)(?:하였|했|하고|하며|하면서|하나|하지만|한다|합니다|해요|한\s*(?:바|점|사실)|하는\s*(?:취지|진술|답)|함)|(?:맞다|사실이라|사실이\s*있다)고\s*(?:진술|답변?|인정|밝혔|밝히|말|설명|확인|언급|응답)|사실임을\s*(?:인정|시인|확인|밝혔|밝히|수긍)|(?:부인|부정|반박)하지\s*(?:않|아니하|못)|다투지\s*(?:않|아니하|못)|이의(?:를|도)?\s*제기하지\s*(?:않|아니하|못)|(?:인정|시인)하지\s*않을\s*수\s*없|잘못을\s*(?:빌|시인|인정)|책임을\s*통감|(?:언행|잘못|행위|발언|사실|주장)[^.!?。\n,]{0,24}(?:받아들였|받아들이|받아들인|수용하였|수용했|수용한|수용함|수용합니)/g;
+  const ADMIT_RE = /(?<![불미])(?:인정|시인|자인|자백|수긍|실토)(?:하였|했|하고|하며|하면서|하나|하지만|한다|합니다|해요|한\s*(?:바|점|사실)|하는\s*(?:취지|진술|답)|함)|(?:맞다|사실이라|사실이\s*있다)고\s*(?:진술|답변?|인정|밝혔|밝히|말|설명|확인|언급|응답)|사실임을\s*(?:인정|시인|확인|밝혔|밝히|수긍)|(?:부인|부정|반박)(?:하지(?:[는도만]|조차)?|치)\s*(?:않|아니하|못)|다투(?:지(?:[는도만]|조차)?|치)\s*(?:않|아니하|못)|이의(?:를|도)?\s*제기(?:하지(?:[는도만]|조차)?|치)\s*(?:않|아니하|못)|(?:인정|시인)(?:하지\s*않을\s*수\s*없|할\s*수(?:가|는|도)?\s*밖에\s*없)|잘못을\s*(?:빌|시인|인정)|책임을\s*통감|(?:언행|잘못|행위|발언|사실|주장)[^.!?。\n,]{0,24}(?:받아들였|받아들이|받아들인|수용하였|수용했|수용한|수용함|수용합니)/g;
   for (const { line, speaker } of attributed(text, sources, opts)) {
     for (const m of line.matchAll(ADMIT_RE)) {
       if (isNonAssertiveClause(line, m.index, m.index + m[0].length)) continue;
@@ -1486,8 +1527,12 @@ function unsupportedAdmissions(text, sources, opts = {}) {
       if (s.who !== '피신고인') continue;
       const claim = line.slice(s.from, m.index);
       const near = list => list.some(c => sharesWord(claim, c));
+      const nearAct = list => list.some(c => sharesAct(claim, c));
       const negative = DENY_WORD.test(claim.replace(SOFT_NEG, ' ')) && !NOT_ACT.test(claim);  // "알리지 않은 사실을 인정하였다"
-      const ok = negative ? near(denied) || near(admitted) : near(admitted) || (!near(denied) && (admitted.length > 0 || near(stated)));
+      const claimAdverse = ADVERSE.test(claim);
+      const ok = negative
+        ? near(denied) || near(admitted)
+        : nearAct(admitted) || (!near(denied) && stated.some(c => sharesAct(claim, c) && (!claimAdverse || ADVERSE.test(c))));
       if (!ok) { out.push(line.slice(0, 120)); break; }
     }
   }

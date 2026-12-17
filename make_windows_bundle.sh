@@ -48,15 +48,19 @@ echo "2b/6 Node 모듈(윈도우 x64 전용 네이티브)"
 # 맥의 mcp/node_modules 를 복사하면 맥용 sharp·onnxruntime 이 들어가고 윈도우용은 빠진다.
 # 잠금 파일 그대로 윈도우 x64 대상으로 새로 설치하고(빌드 PC의 npm 캐시·인터넷 사용), 안 되면 win_dl 에 미리 받아 둔 윈도우용을 쓴다.
 mkdir -p "$OUT/mcp"
-cp "$SRC/mcp/package.json" "$SRC/mcp/package-lock.json" "$OUT/mcp/"
-if ! (cd "$OUT/mcp" && npm ci --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund --loglevel=error); then
-  rm -rf "$OUT/mcp/node_modules"
-  if [ -d "$DL/mcp/node_modules/kordoc" ]; then
-    echo "  [안내] npm 설치 실패 → $DL/mcp/node_modules 사용"
-    cp -R "$DL/mcp/node_modules" "$OUT/mcp/"
-  else
-    echo "[차단] 윈도우용 Node 모듈을 만들지 못했습니다. 인터넷 연결 후 다시 실행하거나, 윈도우 PC에서 'npm ci --ignore-scripts' 한 mcp/node_modules 를 $DL/mcp/ 에 넣으세요." >&2
-    exit 1
+if [ -d "$OUT/mcp/node_modules/kordoc" ] && [ -f "$OUT/mcp/package-lock.json" ] && cmp -s "$SRC/mcp/package-lock.json" "$OUT/mcp/package-lock.json" && cmp -s "$SRC/mcp/package.json" "$OUT/mcp/package.json"; then
+  echo "  [안내] 기존 윈도우용 mcp/node_modules 유지 (package-lock.json 동일)"
+else
+  cp "$SRC/mcp/package.json" "$SRC/mcp/package-lock.json" "$OUT/mcp/"
+  if ! (cd "$OUT/mcp" && npm ci --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund --loglevel=error); then
+    rm -rf "$OUT/mcp/node_modules"
+    if [ -d "$DL/mcp/node_modules/kordoc" ]; then
+      echo "  [안내] npm 설치 실패 → $DL/mcp/node_modules 사용"
+      cp -R "$DL/mcp/node_modules" "$OUT/mcp/"
+    else
+      echo "[차단] 윈도우용 Node 모듈을 만들지 못했습니다. 인터넷 연결 후 다시 실행하거나, 윈도우 PC에서 'npm ci --ignore-scripts' 한 mcp/node_modules 를 $DL/mcp/ 에 넣으세요." >&2
+      exit 1
+    fi
   fi
 fi
 # onnxruntime-node 는 모든 운영체제용을 함께 싣고 온다(약 290MB). 윈도우 x64 것만 남긴다.

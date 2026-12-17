@@ -825,6 +825,42 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         self.assertEqual(redact.name_leak('신한은행_110-123-456789_사본', []), '110-123-456789')
         self.assertTrue(redact.name_leak('신고서_(010)-1234-5678', []))
 
+    def test_r05_87d7ad0_dns_auxiliary_and_dgram_connect_guards(self):
+        import socket
+        for name, call in (
+            ('socket.gethostbyname', lambda: socket.gethostbyname('example.com')),
+            ('socket.gethostbyname_ex', lambda: socket.gethostbyname_ex('example.com')),
+            ('socket.gethostbyaddr', lambda: socket.gethostbyaddr('8.8.8.8')),
+            ('socket.getnameinfo', lambda: socket.getnameinfo(('8.8.8.8', 53), 0)),
+        ):
+            with self.assertRaises(PermissionError, msg=f'{name} 외부 호출 미차단'):
+                call()
+        if NODE:
+            env = dict(os.environ)
+            env.pop('NODE_OPTIONS', None)
+            code = r"""
+require('./server/node_offline_guard.cjs');
+const dns = require('dns'), dgram = require('dgram');
+const checks = [
+  ['dns.resolveTxt', () => dns.resolveTxt('example.com', () => {})],
+  ['dns.resolveMx', () => dns.resolveMx('example.com', () => {})],
+  ['dns.lookupService', () => dns.lookupService('8.8.8.8', 53, () => {})],
+  ['dns.promises.resolveTxt', () => dns.promises.resolveTxt('example.com')],
+  ['dns.Resolver.resolve4', () => new dns.Resolver().resolve4('example.com', () => {})],
+  ['dns.promises.Resolver.resolve4', () => new dns.promises.Resolver().resolve4('example.com')],
+  ['dgram.connect', () => { const s = dgram.createSocket('udp4'); try { s.connect(53, '8.8.8.8'); } finally { s.close(); } }],
+];
+for (const [label, fn] of checks) {
+  let ok = false;
+  try { fn(); } catch (e) { ok = e && e.code === 'EOFFLINE'; }
+  if (!ok) { console.error('NOT_BLOCKED:' + label); process.exit(2); }
+}
+console.log('ALL_EOFFLINE');
+"""
+            r = subprocess.run([NODE, '-e', code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            self.assertIn('ALL_EOFFLINE', r.stdout)
+
 
 if __name__ == '__main__':
     r = unittest.main(argv=[sys.argv[0], '-q'], exit=False, verbosity=1).result

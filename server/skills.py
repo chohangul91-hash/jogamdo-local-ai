@@ -234,11 +234,13 @@ def verify_regs(text, regs):
         lines = [l.strip() for l in out.split('\n') if l.strip().startswith(('[OK]', '[CHECK]', '[WARN]'))]
         result.append({'name': r['name'], 'exit': code, 'lines': lines})
     # 규정 이름 없이 쓴 조문(「제7조」)은 규정마다 자기 조문으로 대조되므로, 다른 등록 규정에서 [OK]로 확인된 번호는
-    # 그 규정을 인용한 것으로 보고 [WARN]에서 뺀다. (같은 번호를 이름 붙여 없는 규정에 인용한 드문 경우는 놓칠 수 있다)
+    # 그 규정을 인용한 것으로 보고 [WARN]에서 뺀다. 단, 초안에서 해당 규정명을 명시해 인용한 조문([WARN])은 보호한다.
+    explicit_by_reg = _explicit_reg_articles(text or '', regs)
     ok_by_reg = {i: set(_items(l)) for i, x in enumerate(result) for l in x['lines'] if l.startswith('[OK]')}
     problems, seen = [], set()
     for i, x in enumerate(result):
         ok_elsewhere = set().union(*[s for j, s in ok_by_reg.items() if j != i]) if len(result) > 1 else set()
+        exp_set = explicit_by_reg.get(x['name'], set())
         for l in x['lines']:
             if l.startswith('[CHECK]') and '등록 규정이 아닌' in l:  # 어느 규정 차례에서나 같은 줄이 나온다
                 if l not in seen:
@@ -247,7 +249,15 @@ def verify_regs(text, regs):
                     problems.append(re.sub(r'\(확인 필요, --external[^)]*\)', '(규정 보관함에 없는 규정·법령, 원문 확인 필요)', l))
             elif l.startswith(('[CHECK]', '[WARN]')):
                 label = l.split(':', 1)[0]
-                items = [it for it in _items(l) if not (l.startswith('[WARN]') and it in ok_elsewhere)]
+                is_warn = l.startswith('[WARN]')
+                items = []
+                for it in _items(l):
+                    if is_warn and it in ok_elsewhere:
+                        k_full = re.sub(r'\s+', '', it)
+                        k_base = (re.match(r'(제\d+조(?:의\d+)?)', k_full) or [None, k_full])[1]
+                        if k_full not in exp_set and k_base not in exp_set:
+                            continue
+                    items.append(it)
                 if items:
                     problems.append('「%s」 %s: %s' % (x['name'], label, ', '.join(items)))
     # 등록 규정별 별표 인용(예: '별표 9', '[별표 1의2]', '별표 제3호') 검출 — 문맥상 외부 법령·'같은 법' 참조는 제외한다
@@ -330,6 +340,70 @@ def verify_regs(text, regs):
 
 
 _ANNEX_RE = re.compile(r'별표\s*(?:제\s*)?(\d+(?:\s*의\s*\d+)?)')
+_ART_CHAIN_GAP_RE = re.compile(r'^(?:[ \t,·~\-()]|및|와|과|또는|내지|부터|까지|의|\([^()]{0,30}\))*\Z')
+
+
+def _explicit_reg_articles(text, regs):
+    """초안에서 규정명(「규정명」·규정명·같은 규정)과 직접 결합해 인용된 조문 번호를 규정별로 수집한다.
+    다중 규정 검증 시 ok_elsewhere 가 명시 인용된 [WARN] 까지 지워 버리는 일을 막는 용도다."""
+    out = {}
+    if not text or not regs:
+        return out
+    variant_to_reg = {}
+    for r in regs:
+        rname = r['name']
+        for v in _name_variants(rname):
+            variant_to_reg.setdefault(v, rname)
+    reg_vars = sorted(variant_to_reg.keys(), key=len, reverse=True)
+    parts = [r'(?P<bracket>「([^」]{2,60})」)']
+    if reg_vars:
+        parts.append(r'(?P<reg>' + '|'.join(re.escape(v) for v in reg_vars) + r')')
+    parts.extend([
+        r'(?P<backref>(?<![가-힣])(?:같은|동|위|해당|당해|상기)\s*(?:법률?|시행령|시행규칙|규정|규칙|정관|내규|지침|조례)(?![가-힣]))',
+        r'(?P<ext>(?<![가-힣A-Za-z0-9])[가-힣A-Za-z0-9·ㆍ_]{2,25}(?:법률?|시행령|시행규칙|조례|헌법|취업규칙|규칙|지침|예규|내규|요강|훈령))',
+        r'(?P<art>제\s*\d+\s*조(?:\s*의\s*\d+)?(?:[ \t]*제\s*\d+\s*항)?(?:[ \t]*제\s*\d+\s*호)?(?:[ \t]*제?\s*[가-하]\s*목)?)',
+    ])
+    tok_re = re.compile('|'.join(parts))
+    last_law = None
+    last_reg = None
+    last_ext = None
+    last_end = -1
+    for tm in tok_re.finditer(text):
+        kind = tm.lastgroup
+        if kind == 'bracket':
+            inner = _nfc(tm.group(2)).strip()
+            matched_reg = next((variant_to_reg[v] for v in reg_vars if v == inner or v in inner), None)
+            if matched_reg:
+                last_law = last_reg = ('reg', matched_reg)
+            else:
+                last_law = last_ext = ('ext', inner)
+            last_end = tm.end()
+        elif kind == 'reg':
+            last_law = last_reg = ('reg', variant_to_reg[tm.group('reg')])
+            last_end = tm.end()
+        elif kind == 'ext':
+            last_law = last_ext = ('ext', tm.group('ext'))
+            last_end = tm.end()
+        elif kind == 'backref':
+            btxt = tm.group('backref')
+            if re.search(r'(?:법률?|시행령|시행규칙|조례)$', btxt):
+                last_law = last_ext or last_law
+            else:
+                last_law = last_reg or last_law
+            if last_law is not None:
+                last_end = tm.end()
+        elif kind == 'art':
+            gap = text[last_end:tm.start()] if last_end >= 0 else ''
+            if last_law is not None and '\n' not in gap and _ART_CHAIN_GAP_RE.match(gap):
+                last_end = tm.end()
+                if last_law[0] == 'reg':
+                    rname = last_law[1]
+                    full = re.sub(r'\s+', '', tm.group('art'))
+                    base = (re.match(r'(제\d+조(?:의\d+)?)', full) or [None, full])[1]
+                    s = out.setdefault(rname, set())
+                    s.add(full)
+                    s.add(base)
+    return out
 
 
 def _items(line):

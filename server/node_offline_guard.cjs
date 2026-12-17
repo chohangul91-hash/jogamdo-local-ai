@@ -41,8 +41,32 @@ dgram.Socket.prototype.send = function (msg, ...rest) {
   return origSend.call(this, msg, ...rest);
 };
 
-for (const [mod, label] of [[dns, 'dns.'], [dns.promises, 'dns.promises.']]) {
-  for (const name of ['lookup', 'resolve', 'resolve4', 'resolve6', 'resolveAny']) {
+const origDgramConnect = dgram.Socket.prototype.connect;
+if (typeof origDgramConnect === 'function') {
+  dgram.Socket.prototype.connect = function (port, ...rest) {
+    const host = typeof rest[0] === 'string' ? rest[0] : 'localhost';
+    if (!isLoopback(host)) deny('dgram.connect', host);
+    return origDgramConnect.call(this, port, ...rest);
+  };
+}
+
+const DNS_QUERY_RE = /^(?:lookup|lookupService|reverse|resolve.*)$/;
+const DNS_KNOWN_METHODS = [
+  'lookup', 'lookupService', 'reverse', 'resolve', 'resolve4', 'resolve6', 'resolveAny',
+  'resolveCaa', 'resolveCname', 'resolveMx', 'resolveNaptr', 'resolveNs', 'resolvePtr',
+  'resolveSoa', 'resolveSrv', 'resolveTxt',
+];
+const dnsTargets = [
+  [dns, 'dns.'],
+  [dns.promises, 'dns.promises.'],
+  [dns.Resolver && dns.Resolver.prototype, 'dns.Resolver.'],
+  [dns.promises && dns.promises.Resolver && dns.promises.Resolver.prototype, 'dns.promises.Resolver.'],
+];
+for (const [mod, label] of dnsTargets) {
+  if (!mod) continue;
+  const names = new Set([...Object.getOwnPropertyNames(mod), ...DNS_KNOWN_METHODS]);
+  for (const name of names) {
+    if (!DNS_QUERY_RE.test(name)) continue;
     const orig = mod[name];
     if (typeof orig !== 'function') continue;
     mod[name] = function (host, ...rest) {

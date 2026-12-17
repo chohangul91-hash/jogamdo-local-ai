@@ -3,6 +3,7 @@
 규정은 모두 지어낸 것이고, 사용자의 규정 보관함(data/regs)은 읽지 않는다."""
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -116,6 +117,42 @@ class SkillsAnnexVerify(unittest.TestCase):
         import skills
         res = skills.verify_regs('사내 취업규칙 별표 2 및 인사지침 별표 4를 참고한다.', self.REGS)
         self.assertEqual([p for p in res['problems'] if '별표' in p], [], res)
+
+    def test_same_law_after_registered_reg_stays_external_and_explicit_cross_reg_warn(self):
+        import skills
+        ext_backref = skills.verify_regs(
+            '징계규정 제1조와 근로기준법 제76조의2를 검토한 결과, 같은 법 별표 9를 참고한다.',
+            self.REGS,
+        )
+        self.assertEqual([p for p in ext_backref['problems'] if '별표 9' in p], [], ext_backref)
+
+        two_regs = [
+            {'name': '징계규정', 'articles': [
+                {'no': '제1조', 'title': '목적', 'text': '제1조(목적) 목적이다.'},
+                {'no': '제5조', 'title': '사유', 'text': '제5조(사유) ① 징계 기준은 [별표 1]과 같다.'},
+            ]},
+            {'name': '복무규정', 'articles': [
+                {'no': '제1조', 'title': '목적', 'text': '제1조(목적) 복무 규정이다.'},
+            ]},
+        ]
+        explicit = skills.verify_regs('「징계규정」 제5조 및 「복무규정」 제5조에 따른다.', two_regs)
+        self.assertTrue(any('복무규정' in p and '제5조' in p for p in explicit['problems']), explicit)
+        bare = skills.verify_regs('제5조에 따라 처리한다.', two_regs)
+        self.assertFalse(any('복무규정' in p and '제5조' in p for p in bare['problems']), bare)
+
+    def test_modifier_joined_annex_in_regs_verify(self):
+        with tempfile.TemporaryDirectory() as td:
+            orig_dir, orig_idx = regs.DIR, regs.INDEX
+            try:
+                regs.DIR, regs.INDEX = td, os.path.join(td, 'index.json')
+                regs.add('가상복무규정', '2025-01-01', '가상복무규정.txt',
+                         '제1조(목적) 목적이다.\n제5조(징계사유) ① 품위를 유지한다.\n[별표 1] 기준\n1. 감봉\n')
+                res = regs.verify('「가상복무규정」 제5조 제1항에 따른 별표 9의 기준을 적용한다.')
+                self.assertTrue(any(c['no'] == '별표9' and c['found'] is False and '별표' in (c.get('why') or '') for c in res), res)
+                ext = regs.verify('「근로기준법」 제5조 제1항에 따른 별표 9를 참고한다.')
+                self.assertFalse(any(c['found'] is False for c in ext), ext)
+            finally:
+                regs.DIR, regs.INDEX = orig_dir, orig_idx
 
 
 if __name__ == '__main__':
