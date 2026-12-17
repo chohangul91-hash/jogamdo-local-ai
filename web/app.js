@@ -2905,8 +2905,18 @@ async function runTask(c, task, bubble, userText, ctx) {
   if (task.post === 'reason') check.order = checkOrder(content, srcTexts);
   if (fresh && tableReview) check.table = tableReview;
   cites.filter(ct => ct.found === false).forEach(ct => {
-    const same = check.missing.find(f => f.kind === '조항' && (f.raw === ct.raw || f.raw.startsWith(ct.raw)));
-    if (same) same.kind = ct.why; else if (!check.missing.some(f => f.raw === ct.raw)) check.missing.push({ kind: ct.why, raw: ct.raw });
+    const regName = ct.reg || (Array.isArray(ct.regs) && ct.regs.length === 1 ? ct.regs[0] : '');
+    const displayRaw = regName && !String(ct.raw || '').includes(regName) ? `「${regName}」 ${ct.raw}` : ct.raw;
+    const same = check.missing.find(f => f.kind === '조항' && !f.reg && (f.raw === ct.raw || f.raw.startsWith(ct.raw)));
+    if (same) {
+      same.kind = ct.why;
+      same.raw = displayRaw;
+      if (ct.reg) same.reg = ct.reg;
+      if (ct.regs) same.regs = ct.regs;
+      if (ct.no) same.no = ct.no;
+    } else if (!check.missing.some(f => f.raw === displayRaw && (f.reg || '') === (ct.reg || ''))) {
+      check.missing.push({ kind: ct.why, raw: displayRaw, ...(ct.reg ? { reg: ct.reg } : {}), ...(ct.regs ? { regs: ct.regs } : {}), ...(ct.no ? { no: ct.no } : {}) });
+    }
   });
   if (SKILLS?.available && /제\s*\d+\s*조|별표\s*(?:제\s*)?\d+/.test(content)) {
     const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
@@ -2915,12 +2925,7 @@ async function runTask(c, task, bubble, userText, ctx) {
       const checks = vr.problems.filter(p => !p.includes('[WARN]'));
       if (warns.length) {
         notes.push(`⚠ 조문 검증 차단(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + warns.map(x => '· ' + x).join('\n'));
-        const existingRaws = new Set(check.missing.map(f => String(f.raw || '').replace(/\s+/g, '')));
-        for (const w of warns) {
-          const normW = w.replace(/\s+/g, '');
-          const dup = [...existingRaws].some(r => r && normW.includes(r));
-          if (!dup) bIssues.push({ gate: 'G4', kind: w.includes('별표') ? '등록 규정에 없는 별표' : '규정 조문 불일치', raw: w.slice(0, 120) });
-        }
+        bIssues.push(...mergeSkillRegWarns(check.missing, warns));
       }
       if (checks.length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + checks.map(x => '· ' + x).join('\n'));
     } else if (vr?.error) console.warn('skills verify-regs', vr.error);

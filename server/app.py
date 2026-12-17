@@ -1941,8 +1941,8 @@ def _shutdown_all():
     """화면의 [종료] 버튼 요청 시 Ollama·llama-server·MCP(node)·웹서버를 모두 안전하게 종료한다."""
     time.sleep(0.25)  # 브라우저가 종료 응답({'ok': True})을 먼저 받도록 잠시 기다린다
     try:
-        if hasattr(MCP, 'close'):
-            MCP.close()
+        if hasattr(MCP, 'stop_all'):
+            MCP.stop_all()
     except Exception:
         pass
     if WIN:
@@ -1962,6 +1962,7 @@ def _shutdown_all():
             os.path.join(BASE, 'ollama') + '/',
             os.path.join(BASE, 'llama') + '/',
             os.path.join(BASE, 'node') + '/',
+            os.path.join(BASE, 'mcp', 'node_modules'),
             'ollama serve',
             'LocalLLM/ollama/',
             'LocalLLM/llama/',

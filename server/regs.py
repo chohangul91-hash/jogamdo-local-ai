@@ -778,6 +778,9 @@ def verify(text):
         c = {'raw': m.group(0).strip(), 'no': no, 'found': None}
         if hit:
             ids = {r['id'] for r in hit}
+            c['regs'] = [r['name'] for r in hit]
+            if len(hit) == 1:
+                c['reg'] = hit[0]['name']
             same = [(r, a) for r, a in arts if r['id'] in ids and a['no'] == no]
             live = [(r, a) for r, a in same if not _dead(a)]
             c['found'] = bool(live)

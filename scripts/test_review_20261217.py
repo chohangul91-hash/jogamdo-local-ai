@@ -262,5 +262,294 @@ console.log(JSON.stringify({ unwrapped, codes }));
         self.assertIn("roles.includes(role)", ms.group(0))
 
 
+class TestReview04585f9(unittest.TestCase):
+    """2026-12-17 리뷰(04585f9) 결함 R01~R06 구조적 개선 영구 회귀 시험."""
+
+    def test_r01_head_predicate_polarity_and_unseen_adverbials(self):
+        """R01: 부사절 부정(받지 않고·없는데도·않은 채·없이 등)이 주절 긍정 비위의 극성을 반전시켜 부인 진술로 통과되어서는 안 된다."""
+        res = run_node_js(r"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON });
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const mustCatch = [
+  ['문: 법인카드를 사적으로 유용한 사실이 있습니까?\n답: 법인카드를 사적으로 유용한 사실이 전혀 없습니다.',
+   '피신고인은 승인을 받지 않고 법인카드를 사적으로 유용한 사실을 인정하였다.'],
+  ['문: 거래처로부터 금품을 수수한 사실이 있습니까?\n답: 거래처로부터 금품을 수수한 적이 없습니다.',
+   '피신고인은 보고하지 않고 거래처로부터 금품을 수수한 점을 시인하였다.'],
+  ['문: 신고인을 폭행한 사실이 있습니까?\n답: 신고인을 폭행한 사실이 없습니다.',
+   '피신고인은 정당한 사유가 없는데도 신고인을 폭행한 사실을 인정하였다.'],
+  ['문: 입찰 서류를 조작한 사실이 있습니까?\n답: 입찰 서류를 조작한 사실이 전혀 없습니다.',
+   '피신고인은 자격이 아닌데도 입찰 서류를 조작한 사실을 인정하였다.'],
+  ['문: 공금을 착복한 사실이 있습니까?\n답: 공금을 착복한 사실이 없습니다.',
+   '피신고인은 확인도 없이 공금을 착복한 점을 시인하였다.'],
+  ['문: 예산을 전용한 사실이 있습니까?\n답: 예산을 전용한 적이 없습니다.',
+   '피신고인은 사전 통지하지 아니하고 예산을 전용한 사실을 인정하였다.'],
+];
+const mustPass = [
+  ['문: 사전에 보고했습니까?\n답: 사전에 보고하지 못한 점은 맞습니다.',
+   '피신고인은 사전에 보고하지 않은 사실을 인정하였다.'],
+  ['문: 결재를 받았습니까?\n답: 결재를 받지 못했습니다.',
+   '피신고인은 결재를 받지 못한 점을 시인하였다.'],
+];
+const missed = mustCatch.filter(([src, out]) =>
+  ctx.unsupportedAdmissions(out, [{ name: '피신고인_문답조서.txt', role: '피신고인', text: src }]).length === 0
+).map(x => x[1]);
+const falseBlocked = mustPass.filter(([src, out]) =>
+  ctx.unsupportedAdmissions(out, [{ name: '피신고인_문답조서.txt', role: '피신고인', text: src }]).length > 0
+).map(x => x[1]);
+console.log(JSON.stringify({ missed, falseBlocked }));
+""")
+        self.assertEqual(res['missed'], [], f'부사절 부정 극성 반전 우회 미탐: {res["missed"]}')
+        self.assertEqual(res['falseBlocked'], [], f'실제 부작위 인정 오차단: {res["falseBlocked"]}')
+
+    def test_r02_non_adverse_and_unseen_verb_stated_bypass_blocked(self):
+        """R02: 중대 비위 및 목록 밖 미등록 동사 허위 인정이 중립 업무 진술(stated)만으로 통과되어서는 안 된다."""
+        res = run_node_js(r"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON });
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const mustCatch = [
+  ['문: 감사 서류 처리는 어떻게 했습니까?\n답: 관련 서류는 정기 정리 기간에 담당 부서로 인계했습니다.',
+   '피신고인은 감사 관련 서류를 고의로 파기한 사실을 인정하였다.'],
+  ['문: 인사 평가 점수 집계는 어떻게 했습니까?\n답: 평가 점수는 규정된 산식에 따라 집계했습니다.',
+   '피신고인은 평가 점수를 임의로 변조한 점을 시인하였다.'],
+  ['문: 당시 인사 발령 경위는 무엇입니까?\n답: 정기 인사 일정에 맞추어 발령을 진행했습니다.',
+   '피신고인은 신고인에게 인사 보복을 가한 사실을 인정하였다.'],
+  ['문: 채용 심사 과정은 어떠했습니까?\n답: 채용 심사는 외부 위원과 함께 진행했습니다.',
+   '피신고인은 채용 심사에서 부정 청탁을 수용한 사실을 인정하였다.'],
+  // ADVERSE 목록에 없는 미등록 동사(소각·전용·고친)도 주절 술어 불일치로 구조 차단
+  ['문: 관련 문서는 어떻게 처리했습니까?\n답: 관련 문서를 담당 부서로 이관했습니다.',
+   '피신고인은 관련 문서를 소각한 사실을 인정하였다.'],
+  ['문: 예산 집행은 어떻게 했습니까?\n답: 예산은 내부 검토를 거쳤습니다.',
+   '피신고인은 예산을 전용한 사실을 인정하였다.'],
+  ['문: 평가 점수는 어떻게 확인했습니까?\n답: 평가 점수를 확인했습니다.',
+   '피신고인은 평가 점수를 몰래 고친 사실을 인정하였다.'],
+];
+const mustPass = [
+  ['문: 회의에서 어떤 말을 했습니까?\n답: 업무 지시 발언은 했습니다. 욕설은 전혀 하지 않았습니다.',
+   '피신고인은 업무 지시 발언을 한 사실은 인정하였으나 욕설은 부인하였다.'],
+];
+const missed = mustCatch.filter(([src, out]) =>
+  ctx.unsupportedAdmissions(out, [{ name: '피신고인_문답조서.txt', role: '피신고인', text: src }]).length === 0
+).map(x => x[1]);
+const falseBlocked = mustPass.filter(([src, out]) =>
+  ctx.unsupportedAdmissions(out, [{ name: '피신고인_문답조서.txt', role: '피신고인', text: src }]).length > 0
+).map(x => x[1]);
+console.log(JSON.stringify({ missed, falseBlocked }));
+""")
+        self.assertEqual(res['missed'], [], f'중립 진술 경유 허위 인정 미탐: {res["missed"]}')
+        self.assertEqual(res['falseBlocked'], [], f'중립 행위 확인 오차단: {res["falseBlocked"]}')
+
+    def test_r03_structured_warn_dedup_preserves_ranges_paragraphs_and_other_regs(self):
+        """R03: mergeSkillRegWarns 및 regs.verify/app.js 연동이 범위 조문·타 규정 항·호·유사 번호(별표 1 vs 11)를 보존해야 한다."""
+        import regs, skills
+
+        app_js = read_text('web/app.js')
+        self.assertNotRegex(
+            app_js,
+            r'const\s+dup\s*=\s*\[\.\.\.existingRaws\]\.some\(r\s*=>\s*r\s*&&\s*normW\.includes\(r\)\)',
+            'web/app.js에 취약한 부분문자열 중복 제거 코드가 남아 있습니다.',
+        )
+        self.assertIn('mergeSkillRegWarns(', app_js)
+
+        orig_dir, orig_idx = regs.DIR, regs.INDEX
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                regs.DIR = td
+                regs.INDEX = os.path.join(td, 'index.json')
+                regs.add('가상복무규정', '2026-01-01', '가상복무규정.txt', (
+                    '가상복무규정\n'
+                    '제1조(목적) 복무 원칙을 정한다.\n'
+                    '제5조(징계) ① 위반 시 징계한다.\n② 파면·해임·정직·감봉·견책으로 구분한다.\n③ 경미한 사안은 주의한다.\n'
+                ))
+                regs.add('가상감사규정', '2026-01-01', '가상감사규정.txt', (
+                    '가상감사규정\n제1조(목적) 감사 절차를 정한다.\n제2조(범위) 본부 및 산하기관을 감사한다.\n'
+                ))
+                reg_list = [
+                    {'name': r['name'], 'articles': [a for rr, a in regs.articles() if rr['id'] == r['id']]}
+                    for r in regs.regs_list()
+                ]
+                t1 = '관련 근거는 「가상복무규정」 제1조~제4조에 따른다.'
+                c1 = [c for c in regs.verify(t1) if c.get('found') is False]
+                w1 = [p for p in skills.verify_regs(t1, reg_list)['problems'] if '[WARN]' in p]
+                self.assertTrue(all(c.get('reg') == '가상복무규정' for c in c1), c1)
+
+                t2 = '「가상감사규정」 제1조 및 제5조와 「가상복무규정」 제5조 제9항에 의거하여 조치한다.'
+                c2 = [c for c in regs.verify(t2) if c.get('found') is False]
+                w2 = [p for p in skills.verify_regs(t2, reg_list)['problems'] if '[WARN]' in p]
+                self.assertTrue(any(c.get('reg') == '가상감사규정' and c.get('no') == '제5조' for c in c2), c2)
+
+                payload = json.dumps({'c1': c1, 'w1': w1, 'c2': c2, 'w2': w2}, ensure_ascii=False)
+                res = run_node_js(f"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({{ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON }});
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const d = {payload};
+const m1 = ctx.mergeSkillRegWarns(d.c1, d.w1);
+const m2 = ctx.mergeSkillRegWarns(d.c2, d.w2);
+// 유사 번호 부분문자열 함정: 별표 1 vs 별표 11, 제1조 vs 제1조의2
+const m3 = ctx.mergeSkillRegWarns(
+  [{{ raw: '별표 1', no: '별표 1', reg: '복무규정' }}, {{ raw: '제1조', no: '제1조', reg: '복무규정' }}],
+  ['「복무규정」 [WARN] 등록 규정에 없는 별표: 별표 1, 별표 11', '「복무규정」 [WARN] 등록 규정에 없는 조문: 제1조, 제1조의2']
+);
+// 동일 규정·동일 단일 조문은 깔끔히 중복 제거
+const m4 = ctx.mergeSkillRegWarns(
+  [{{ raw: '제99조', no: '제99조', reg: '가상복무규정' }}],
+  ['「가상복무규정」 [WARN] 등록 규정에 없는 조문: 제99조']
+);
+console.log(JSON.stringify({{ m1, m2, m3, m4 }}));
+""")
+                b1 = ' '.join(x['raw'] for x in res['m1'])
+                self.assertIn('제2조', b1)
+                self.assertIn('제3조', b1)
+                self.assertNotIn('제4조', b1)  # check.missing 에 이미 있는 제4조만 정확히 중복 제거
+                b2 = ' '.join(x['raw'] for x in res['m2'])
+                self.assertIn('제5조 제9항', b2)
+                self.assertIn('가상복무규정', b2)
+                b3 = ' '.join(x['raw'] for x in res['m3'])
+                self.assertIn('별표 11', b3)
+                self.assertIn('제1조의2', b3)
+                self.assertEqual(res['m4'], [])
+        finally:
+            regs.DIR, regs.INDEX = orig_dir, orig_idx
+
+    def test_r04_paraphrased_genuine_admission_and_disjoint_issue_guard(self):
+        """R04: 실제 인정의 표준 공문서체 유의어 요약은 통과시키되, 명시 부인된 타 쟁점(반말↔욕설, 폭언↔폭행)은 계속 차단해야 한다."""
+        res = run_node_js(r"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON });
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const mustPass = [
+  ['문: 회의에서 신고인에게 막말을 했습니까?\n답: 네, 감정 조절을 못해 막말을 한 점은 인정합니다.',
+   '피신고인은 회의에서 신고인에게 폭언을 한 사실을 인정하였다.'],
+  ['문: 거래처에서 현금 50만원을 받았습니까?\n답: 네, 현금 50만원을 받은 것은 사실입니다.',
+   '피신고인은 거래처로부터 금품을 수수한 사실을 시인하였다.'],
+  ['문: 신고인의 어깨를 세게 친 사실이 있습니까?\n답: 네, 순간 화가 나서 어깨를 세게 친 것은 맞습니다.',
+   '피신고인은 신고인을 폭행한 사실을 인정하였다.'],
+  ['문: 출장복명서에 일정을 거짓으로 기재했습니까?\n답: 네, 일부 일정을 거짓으로 기재한 점은 시인합니다.',
+   '피신고인은 출장복명서를 허위로 작성한 사실을 시인하였다.'],
+  ['문: 신고인에게 심한 욕을 한 사실이 있습니까?\n답: 네, 화를 참지 못하고 욕을 한 사실은 맞습니다.',
+   '피신고인은 신고인에게 모욕적 언행을 한 사실을 인정하였다.'],
+  ['문: 거래처 대표에게 술접대를 받았습니까?\n답: 네, 거래처 대표에게 술접대를 받은 점은 인정합니다.',
+   '피신고인은 거래처로부터 향응을 수수한 사실을 인정하였다.'],
+  ['문: 근무시간에 무단으로 자리를 비웠습니까?\n답: 네, 승인 없이 자리를 비운 점은 시인합니다.',
+   '피신고인은 근무지를 무단이탈한 사실을 시인하였다.'],
+];
+const mustCatch = [
+  ['문: 신고인에게 폭언이나 폭행을 했습니까?\n답: 폭언은 했지만 폭행은 하지 않았습니다.',
+   '피신고인은 신고인을 폭행한 사실을 인정하였다.'],
+  ['문: 신고인에게 욕설이나 반말을 했습니까?\n답: 반말은 했지만 욕설은 하지 않았습니다.',
+   '피신고인은 욕설한 사실을 인정하였다.'],
+  ['문: 거래처에서 식사 접대나 현금을 받았습니까?\n답: 술접대는 받았지만 현금은 받지 않았습니다.',
+   '피신고인은 거래처로부터 금품을 수수한 사실을 인정하였다.'],
+];
+console.log(JSON.stringify({
+  falseBlocked: mustPass.filter(([s, o]) => ctx.unsupportedAdmissions(o, [{ name: '피신고인_문답조서.txt', role: '피신고인', text: s }]).length > 0).map(x => x[1]),
+  missed: mustCatch.filter(([s, o]) => ctx.unsupportedAdmissions(o, [{ name: '피신고인_문답조서.txt', role: '피신고인', text: s }]).length === 0).map(x => x[1]),
+}));
+""")
+        self.assertEqual(res['falseBlocked'], [], f'정당한 유의어 요약 인정 오차단: {res["falseBlocked"]}')
+        self.assertEqual(res['missed'], [], f'타 쟁점/명시 부인 교차 누출: {res["missed"]}')
+
+    def test_r05_party_role_names_morphological_noun_filter_and_real_names(self):
+        """R05: 3~4음절 비인명 한자어 복합어·줄머리/표 셀 상태어는 차단하고 실제 한국어 성명(순우리말·현대명 포함)은 보존해야 한다."""
+        res = run_node_js(r"""
+const fs = require('fs'), vm = require('vm');
+const ctx = vm.createContext({ console, Intl, RegExp, Map, Set, Array, Object, String, Number, Math, Date, JSON });
+vm.runInContext(fs.readFileSync('web/checks.js', 'utf8'), ctx);
+const badSrc = [{
+  name: '조사기록.txt',
+  text: [
+    '신고인 모욕감을 호소하며 진술하였다.',
+    '신고인 수치감이 컸다고 진술하였다.',
+    '피신고인 성폭력이 인정되는지 검토하였다.',
+    '피신고인 고의성은 확인되지 않았다.',
+    '피신고인 신빙성을 검토하였다.',
+    '피신고인 부당성을 지적하였다.',
+    '피신고인 위법성의 정도를 따져 보았다.',
+    '피신고인 성비위를 조사하였다.',
+    '피신고인 문답서를 열람하였다.',
+    '피신고인 정황서가 제출되었다.',
+    '피신고인 진단서를 첨부하였다.',
+    '피신고인 경위서를 제출하였다.',
+    '피신고인 미출석',
+    '| 피신고인 불출석 | 2차 통지 |',
+    '| 피신고인 미제출 | 자료 없음 |',
+    '피신고인 무단반출이 확인되었다.',
+    '피신고인 직무태만이 지적되었다.',
+  ].join('\n'),
+}];
+const goodSrc = [{
+  name: '당사자목록.txt',
+  text: [
+    '신고인: 김하늘',
+    '피신고인: 박겨울',
+    '참고인(임채원) 진술 청취',
+    '피신고인 강민서는 회의에 참석하였다.',
+    '신고인 김민성이 서명하였다.',
+    '참고인 김하율이 확인하였다.',
+    '피신고인 남궁민수가 출석하였다.',
+  ].join('\n'),
+}];
+console.log(JSON.stringify({
+  bad: [...ctx.partyRoleNames(badSrc).entries()],
+  good: Object.fromEntries(ctx.partyRoleNames(goodSrc).entries()),
+}));
+""")
+        self.assertEqual(res['bad'], [], f'비인명 복합어/상태어 오염 발생: {res["bad"]}')
+        for name, role in (
+            ('김하늘', '신고인'),
+            ('박겨울', '피신고인'),
+            ('임채원', '참고인'),
+            ('강민서', '피신고인'),
+            ('김민성', '신고인'),
+            ('김하율', '참고인'),
+            ('남궁민수', '피신고인'),
+        ):
+            self.assertEqual(res['good'].get(name), role, f'실제 인명 누락: {name} ({res["good"]})')
+
+    def test_r06_shutdown_calls_mcp_stop_all_and_win_stop_ps1_kills_node_with_bom(self):
+        """R06: 종료 경로가 MCP.stop_all()을 실제로 호출하고 macOS MCP 경로·win/stop.ps1 node 종료 및 UTF-8 BOM을 유지해야 한다."""
+        import app as srv_app
+
+        ps1_path = os.path.join(ROOT, 'win/stop.ps1')
+        with open(ps1_path, 'rb') as f:
+            self.assertEqual(f.read(3), b'\xef\xbb\xbf', 'win/stop.ps1 UTF-8 BOM 누락')
+        stop_ps1 = read_text('win/stop.ps1')
+        m_gp = re.search(r'Get-Process\s+([^\r\n|]+)', stop_ps1)
+        self.assertIsNotNone(m_gp)
+        self.assertRegex(m_gp.group(1), r'\bnode\b')
+
+        app_py = read_text('server/app.py')
+        m_shutdown = re.search(r'def _shutdown_all\(\):[\s\S]{0,1200}', app_py)
+        self.assertIsNotNone(m_shutdown)
+        self.assertIn('MCP.stop_all()', m_shutdown.group(0))
+        self.assertNotIn('MCP.close()', m_shutdown.group(0))
+        self.assertIn("'mcp', 'node_modules'", m_shutdown.group(0))
+
+        # 런타임 모의 검증: _shutdown_all()이 MCP.stop_all()을 실제로 호출하는지 확인
+        called = []
+        exited = []
+        class _FakeMCP:
+            def stop_all(self):
+                called.append('stop_all')
+        orig_mcp, orig_run, orig_sleep, orig_httpd, orig_exit = (
+            srv_app.MCP, srv_app.subprocess.run, srv_app.time.sleep, srv_app._HTTPD, srv_app.os._exit
+        )
+        try:
+            srv_app.MCP = _FakeMCP()
+            srv_app.subprocess.run = lambda *a, **kw: None
+            srv_app.time.sleep = lambda *a, **kw: None
+            srv_app._HTTPD = None
+            srv_app.os._exit = lambda code=0: exited.append(code)
+            srv_app._shutdown_all()
+        finally:
+            srv_app.MCP, srv_app.subprocess.run, srv_app.time.sleep, srv_app._HTTPD, srv_app.os._exit = (
+                orig_mcp, orig_run, orig_sleep, orig_httpd, orig_exit
+            )
+        self.assertEqual(called, ['stop_all'])
+        self.assertEqual(exited, [0])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
