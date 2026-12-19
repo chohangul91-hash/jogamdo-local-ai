@@ -37,10 +37,10 @@ function Step($name, $block) {
 Step '1/7 파이썬 문법·서버 모듈 임포트' {
     $pyFiles = @(Get-ChildItem -Path server, scripts, scripts\regress -Filter *.py -File)
     foreach ($f in $pyFiles) {
-        python -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' $f.FullName
+        python -I -X utf8 -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' $f.FullName
         if ($LASTEXITCODE -ne 0) { throw "문법 오류: $($f.FullName)" }
     }
-    python -I -B -c @'
+    python -I -X utf8 -B -c @'
 import os, sys
 sys.path.insert(0, os.path.join(os.getcwd(), 'server'))
 import offline_guard, agency, app, mcp, hwpx, regs, redact, dismiss, templates_mgr, skills
@@ -84,7 +84,7 @@ Step '4/7 kordoc 버전·잠금 파일·HWP 변환 확인' {
     $pkg = Get-Content 'mcp\node_modules\kordoc\package.json' -Raw -Encoding UTF8 | ConvertFrom-Json
     if ([version]$pkg.version -lt [version]'4.25.56') { throw "kordoc 구버전($($pkg.version) < 4.25.56)" }
     Write-Host "  kordoc $($pkg.version)"
-    python -I -B scripts\check_lockfile.py mcp
+    python -I -X utf8 -B scripts\check_lockfile.py mcp
     if ($LASTEXITCODE -ne 0) { throw '잠금 파일 검사 실패(scripts/check_lockfile.py)' }
     $env:KORDOC_OFFLINE = '1'
     node mcp\node_modules\kordoc\dist\cli.js to-hwpx --help | Out-Null
@@ -127,7 +127,7 @@ Step '6/7 단위·회귀 시험(윈도우 호환분)' {
                  'test_bundle.py', 'test_review_20261217.py', 'test_security.py')
     foreach ($t in $pyTests) {
         Write-Host "  -- scripts\$t"
-        $out = python -I -B "scripts\$t" $Root 2>&1
+        $out = python -I -X utf8 -B "scripts\$t" $Root 2>&1
         if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 20 | Write-Host; throw "시험 실패: scripts\$t" }
     }
     $nodeTests = @('test_verifier.mjs', 'test_admission.mjs', 'test_gates.mjs',
@@ -138,7 +138,7 @@ Step '6/7 단위·회귀 시험(윈도우 호환분)' {
         if ($LASTEXITCODE -ne 0) { throw "시험 실패: scripts\$t" }
     }
     Write-Host '  -- scripts\regress\repro_integrity.py'
-    python -I -B scripts\regress\repro_integrity.py $Root
+    python -I -X utf8 -B scripts\regress\repro_integrity.py $Root
     if ($LASTEXITCODE -ne 0) { throw '리뷰 결함 재현기 실패(scripts/regress/repro_integrity.py)' }
     Write-Host '  -- scripts\regress\verifier_counterexamples.mjs'
     node scripts\regress\verifier_counterexamples.mjs $Root
@@ -146,7 +146,7 @@ Step '6/7 단위·회귀 시험(윈도우 호환분)' {
 }
 
 Step '7/7 오프라인 잠금 우회 실측(기준선 대비)' {
-    python -I -B scripts\regress\guard_probe.py $Root --baseline scripts\regress\guard_baseline.json
+    python -I -X utf8 -B scripts\regress\guard_probe.py $Root --baseline scripts\regress\guard_baseline.json
     if ($LASTEXITCODE -ne 0) { throw '오프라인 잠금에 새 우회 경로가 생김(scripts/regress/guard_probe.py)' }
 }
 
