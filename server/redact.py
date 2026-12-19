@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.request
 import uuid
 
@@ -194,12 +195,36 @@ def _squash(s):
     return ''.join(s[i] for i in keep), keep
 
 
+def _squash_nfc(s):
+    """공백을 뺀 NFC 정규화 글자열과, 각 글자의 원래 위치 구간(starts, ends)."""
+    out, starts, ends = [], [], []
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if ch.isspace():
+            i += 1
+            continue
+        j = i + 1
+        if '\u1100' <= ch <= '\u1112' and j < n and '\u1161' <= s[j] <= '\u1175':
+            j += 1
+            if j < n and '\u11a8' <= s[j] <= '\u11c2':
+                j += 1
+        while j < n and unicodedata.combining(s[j]) != 0:
+            j += 1
+        for c in unicodedata.normalize('NFC', s[i:j]):
+            out.append(c)
+            starts.append(i)
+            ends.append(j)
+        i = j
+    return ''.join(out), starts, ends
+
+
 _LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')  # 글자 수가 바뀌지 않게 영문만
 
 
 def _key(s):
-    """같은 글자열인지 볼 때 쓰는 꼴(띄어쓰기·영문 대소문자 무시)"""
-    return re.sub(r'\s+', '', s).translate(_LOWER)
+    """같은 글자열인지 볼 때 쓰는 꼴(띄어쓰기·영문 대소문자·유니코드 NFC/NFD 차이 무시)"""
+    return re.sub(r'\s+', '', unicodedata.normalize('NFC', str(s or ''))).translate(_LOWER)
 
 
 def word_stems(doc):
@@ -472,17 +497,17 @@ def _span_boxes(line, s, e):
 
 
 def _line_key(line):
-    """줄의 (찾을 때 쓰는 글자열, 원래 위치). 항목마다 다시 만들지 않게 줄에 달아 둔다(수백 쪽 × 백여 개 항목)."""
+    """줄의 (찾을 때 쓰는 글자열, 원래 시작·끝 위치). 항목마다 다시 만들지 않게 줄에 달아 둔다(수백 쪽 × 백여 개 항목)."""
     if '_key' not in line:
-        sq, pos = _squash(line['text'])
-        line['_key'] = sq.translate(_LOWER), pos
+        sq, starts, ends = _squash_nfc(line['text'])
+        line['_key'] = sq.translate(_LOWER), starts, ends
     return line['_key']
 
 
 def find_boxes(line, item):
     """한 줄 안에서 item 이 나오는 곳마다 덮을 상자 목록(나온 곳 하나에 상자 여러 개일 수 있음).
     공백이 섞여 인식된 경우(홍 길 동)도 찾고, 조사가 붙은 낱말(홍길동은)은 이름 부분만 덮는다. 영문은 대소문자를 가리지 않는다."""
-    (sq, pos), needle = _line_key(line), _key(item)
+    (sq, starts, ends), needle = _line_key(line), _key(item)
     if not needle:
         return []
     hits, start = [], 0
@@ -490,7 +515,7 @@ def find_boxes(line, item):
         k = sq.find(needle, start)
         if k < 0:
             break
-        hits.append(_span_boxes(line, pos[k], pos[k + len(needle) - 1] + 1))
+        hits.append(_span_boxes(line, starts[k], ends[k + len(needle) - 1]))
         start = k + len(needle)
     return hits
 
@@ -502,7 +527,7 @@ def page_hits(pg, item):
     if len(needle) < 2:
         return hits
     for up in pg['lines']:
-        sq, pos = _line_key(up)
+        sq, starts, ends = _line_key(up)
         tail = sq[1 - len(needle):]
         for k in (i for i in range(1, len(tail) + 1) if tail.endswith(needle[:i])) if needle[0] in tail else ():
             x, y, w, h = up['box']
@@ -510,9 +535,9 @@ def page_hits(pg, item):
                 lx, ly, lw, lh = lo['box']
                 if not (0 < y - ly < 3 * max(h, lh) and lx < x + w and x < lx + lw):
                     continue  # 바로 아래에서 같은 단(칸)으로 이어지는 줄만
-                sq2, pos2 = _line_key(lo)
+                sq2, starts2, ends2 = _line_key(lo)
                 if sq2.startswith(needle[k:]):
-                    hits.append(_span_boxes(up, pos[len(sq) - k], pos[-1] + 1) + _span_boxes(lo, pos2[0], pos2[len(needle) - k - 1] + 1))
+                    hits.append(_span_boxes(up, starts[len(sq) - k], ends[-1]) + _span_boxes(lo, starts2[0], ends2[len(needle) - k - 1]))
     return hits
 
 
@@ -739,7 +764,9 @@ def page_image(jid, n):
 
 def name_leak(stem, items):
     """파일 이름에 그대로 남은, 가린 항목이나 번호. 없으면 빈 글자열(파일 이름은 본문과 따로 새어 나간다)."""
-    hit = next((it for it in items if _key(it) in _key(stem)), '')
+    stem = unicodedata.normalize('NFC', str(stem or ''))
+    stem_key = _key(stem)
+    hit = next((it for it in items if _key(it) and _key(it) in stem_key), '')
     if hit:
         return hit
     cands = list(dict.fromkeys([stem, re.sub(r'_+', ' ', stem), re.sub(r'[_\-()（）]+', ' ', stem)]))

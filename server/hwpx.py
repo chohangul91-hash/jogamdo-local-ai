@@ -162,6 +162,8 @@ class Doc:
             if m.group(0).startswith('<hp:p'):
                 stack.append([m.start(), m.group(0), False])
             else:
+                if not stack:
+                    continue
                 s, head, has_child = stack.pop()
                 if stack:
                     stack[-1][2] = True
@@ -170,7 +172,8 @@ class Doc:
                 body = self.x[s:m.end()]
                 t = ''.join(re.sub(r'<hp:tab\b[^>]*/>', TAB, t) for t in re.findall(r'<hp:t>(.*?)</hp:t>', body, re.S))
                 t = re.sub(r'<[^>]+>', '', t).replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
-                ppr = re.search(r'paraPrIDRef="(\d+)"', head).group(1)
+                m_ppr = re.search(r'paraPrIDRef="(\d+)"', head)
+                ppr = m_ppr.group(1) if m_ppr else '0'
                 cpr = (re.search(r'charPrIDRef="(\d+)"', body) or re.search(r'()', '')).group(1) or '0'
                 out.append((s, m.end(), t, ppr, cpr, 'pageBreak="1"' in head))
         return sorted(out)

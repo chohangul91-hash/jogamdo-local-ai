@@ -994,5 +994,197 @@ console.log(JSON.stringify(['JUDGMENT_TASKS','JUDGMENT_CHECKLIST','needsJudgment
         self.assertEqual(exports, ['JUDGMENT_TASKS', 'JUDGMENT_CHECKLIST', 'needsJudgment', 'judgmentValid', 'judgmentRecord'])
 
 
+class TestReview15847a7(unittest.TestCase):
+    """리뷰(15847a7) 결함 R01~R04 영구 회귀 검증."""
+
+    def test_r01_redact_nfc_nfd_name_leak_and_find_boxes(self):
+        """R01: macOS NFD/NFC 불일치에서도 name_leak·find_boxes·page_hits가 정상 동작해야 한다."""
+        import unicodedata
+        import redact
+
+        nfc_name = '홍길동'
+        nfd_name = unicodedata.normalize('NFD', nfc_name)
+        nfd_stem = unicodedata.normalize('NFD', '진술조서_홍길동_2026')
+        self.assertEqual(redact.name_leak(nfd_stem, [nfc_name]), nfc_name)
+        self.assertEqual(redact.name_leak('진술조서_홍길동_2026', [nfd_name]), nfd_name)
+        self.assertEqual(redact.name_leak('안전한_파일명', ['', '   ']), '')
+        nfd_bank_stem = unicodedata.normalize('NFD', '국민은행_123456789012')
+        self.assertEqual(redact.name_leak(nfd_bank_stem, []), '123456789012')
+
+        # NFD 본문에서 NFC 항목 상자 매칭 (단어 경계 포함)
+        nfd_line_text = unicodedata.normalize('NFD', '진술인 홍길동은 참석하였다')
+        line = {
+            'text': nfd_line_text,
+            'box': [0.1, 0.5, 0.8, 0.04],
+            'words': [{'s': 0, 'e': len(nfd_line_text), 'box': [0.1, 0.5, 0.8, 0.04]}],
+        }
+        hits = redact.find_boxes(line, nfc_name)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(len(hits[0]), 1)
+
+        # 공백이 섞인 NFD 본문('홍 길 동')도 매칭
+        spaced_nfd = unicodedata.normalize('NFD', '홍 길 동')
+        line_spaced = {
+            'text': spaced_nfd,
+            'box': [0.1, 0.4, 0.4, 0.04],
+            'words': [{'s': 0, 'e': len(spaced_nfd), 'box': [0.1, 0.4, 0.4, 0.04]}],
+        }
+        self.assertEqual(len(redact.find_boxes(line_spaced, nfc_name)), 1)
+
+        # 줄바꿈 분할 NFD 본문('…홍길' / '동…')에서도 page_hits 가 두 줄 상자를 반환
+        up_txt = unicodedata.normalize('NFD', '진술인 홍길')
+        lo_txt = unicodedata.normalize('NFD', '동이 출석함')
+        pg = {
+            'lines': [
+                {'text': up_txt, 'box': [0.1, 0.50, 0.5, 0.04], 'words': [{'s': 0, 'e': len(up_txt), 'box': [0.1, 0.50, 0.5, 0.04]}]},
+                {'text': lo_txt, 'box': [0.1, 0.44, 0.5, 0.04], 'words': [{'s': 0, 'e': len(lo_txt), 'box': [0.1, 0.44, 0.5, 0.04]}]},
+            ]
+        }
+        cross = redact.page_hits(pg, nfc_name)
+        self.assertEqual(len(cross), 1)
+        self.assertEqual(len(cross[0]), 2)
+
+    def test_r02_hwpx_paras_missing_paraPrIDRef_and_extra_close_tag(self):
+        """R02: paraPrIDRef 속성이 빠진 문단과 여분의 </hp:p> 닫는 태그에서도 Doc.paras()·validate_package()가 예외 없이 동작해야 한다."""
+        import io, zipfile
+        import hwpx
+        import templates_mgr
+
+        sec_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" '
+            'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">'
+            '<hp:p id="1"><hp:run><hp:t>속성 없는 문단</hp:t></hp:run></hp:p>'
+            '<hp:p id="2" paraPrIDRef="5"><hp:run charPrIDRef="2"><hp:t>정상 문단</hp:t></hp:run></hp:p>'
+            '</hs:sec>'
+        ).encode('utf-8')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr('mimetype', b'application/hwp+zip')
+            z.writestr('Contents/header.xml', b'<?xml version="1.0" encoding="UTF-8"?><hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>')
+            z.writestr('Contents/section0.xml', sec_xml)
+        blob = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, 'minimal.hwpx')
+            with open(p, 'wb') as f:
+                f.write(blob)
+            doc = hwpx.Doc(p)
+            ps = doc.paras()
+            self.assertEqual(len(ps), 2)
+            self.assertEqual(ps[0][2], '속성 없는 문단')
+            self.assertEqual(ps[0][3], '0')
+            self.assertEqual(ps[1][2], '정상 문단')
+            self.assertEqual(ps[1][3], '5')
+
+            # 여분의 </hp:p> 닫는 태그가 있어도 stack.pop() IndexError가 나지 않아야 함
+            doc.x = '</hp:p>' + doc.x + '</hp:p>'
+            ps2 = doc.paras()
+            self.assertEqual([x[2] for x in ps2], ['속성 없는 문단', '정상 문단'])
+
+            # templates_mgr.validate_package() 도 AttributeError 없이 통과
+            templates_mgr.validate_package(p)
+
+    def test_r03_read_files_enforces_max_upload_before_read(self):
+        """R03: /api/read-files 는 MAX_UPLOAD 초과 파일을 f.read() 전에 차단하고 나머지 정상 파일은 계속 처리해야 한다."""
+        import io
+        import app as srv_app
+
+        with tempfile.TemporaryDirectory() as td:
+            real_td = os.path.realpath(td)
+            big_path = os.path.join(real_td, 'huge.txt')
+            ok_path = os.path.join(real_td, 'ok.txt')
+            with open(big_path, 'wb') as f:
+                f.truncate(srv_app.MAX_UPLOAD + 1024)
+            with open(ok_path, 'w', encoding='utf-8') as f:
+                f.write('정상 참고 문서 내용')
+
+            payload = json.dumps({'folder': real_td, 'files': ['huge.txt', 'ok.txt']}).encode('utf-8')
+            h = object.__new__(srv_app.Handler)
+            h.path = '/api/read-files'
+            h.headers = {
+                'Host': f'127.0.0.1:{srv_app.PORT}',
+                'X-Local-AI': srv_app.SESSION_TOKEN,
+                'Content-Length': str(len(payload)),
+            }
+            h.rfile = io.BytesIO(payload)
+            captured = {}
+            h._json = lambda obj, code=200: captured.update(obj=obj, code=code)
+            h.send_error = lambda code, msg=None: captured.update(error_code=code, msg=msg)
+
+            called_paths = []
+            orig_extract = srv_app.extract_with_precheck
+
+            def _spy_extract(path, data):
+                called_paths.append(os.path.basename(path))
+                return orig_extract(path, data)
+
+            srv_app.picked_folders.add(real_td)
+            srv_app.extract_with_precheck = _spy_extract
+            try:
+                h.do_POST()
+            finally:
+                srv_app.extract_with_precheck = orig_extract
+                srv_app.picked_folders.discard(real_td)
+
+            self.assertEqual(captured.get('code'), 200)
+            files = {it['path']: it for it in captured['obj']['files']}
+            self.assertIn('파일이 너무 큽니다', files['huge.txt'].get('error', ''))
+            self.assertNotIn('huge.txt', called_paths, '초과 파일이 f.read()/extract 로 진입함')
+            self.assertEqual(files['ok.txt'].get('text'), '정상 참고 문서 내용')
+
+    def test_r04_inside_helpers_normcase_commonpath_and_boundaries(self):
+        """R04: _inside/inside 및 /api/reveal 이 normcase+commonpath 기준으로 경계·심볼릭 링크·대소문자·이종 드라이브를 안전하게 판정해야 한다."""
+        import app as srv_app
+
+        with tempfile.TemporaryDirectory() as td:
+            root = os.path.realpath(os.path.join(td, 'case'))
+            sibling = os.path.realpath(os.path.join(td, 'case2'))
+            os.makedirs(root)
+            os.makedirs(sibling)
+            inner = os.path.join(root, 'sub', 'a.txt')
+            os.makedirs(os.path.dirname(inner))
+            with open(inner, 'w', encoding='utf-8') as f:
+                f.write('ok')
+            sib_file = os.path.join(sibling, 'secret.txt')
+            with open(sib_file, 'w', encoding='utf-8') as f:
+                f.write('no')
+            link_escape = os.path.join(root, 'escape.txt')
+            os.symlink(sib_file, link_escape)
+
+            self.assertTrue(srv_app._inside(root, inner))
+            self.assertFalse(srv_app._inside(root, root))
+            self.assertFalse(srv_app._inside(root, sib_file))
+            self.assertFalse(srv_app._inside(root, link_escape))
+
+            self.assertEqual(srv_app.inside(root, os.path.join('sub', 'a.txt')), os.path.realpath(inner))
+            self.assertIsNone(srv_app.inside(root, '.'))
+            self.assertIsNone(srv_app.inside(root, ''))
+            self.assertIsNone(srv_app.inside(root, os.path.join('..', 'case2', 'secret.txt')))
+            self.assertIsNone(srv_app.inside(root, 'escape.txt'))
+
+            # 대소문자 무관 파일시스템(Windows 스타일 normcase) 및 이종 드라이브 ValueError 모의 검증
+            orig_normcase = os.path.normcase
+            orig_commonpath = os.path.commonpath
+            try:
+                os.path.normcase = lambda p: p.lower()
+                self.assertTrue(srv_app._inside(root.upper(), inner.lower()))
+                self.assertFalse(srv_app._inside(root.upper(), sib_file.lower()))
+
+                def _raise_drive(_paths):
+                    raise ValueError('Paths are on different drives')
+                os.path.commonpath = _raise_drive
+                self.assertFalse(srv_app._inside(root, inner))
+            finally:
+                os.path.normcase = orig_normcase
+                os.path.commonpath = orig_commonpath
+
+        app_py = read_text('server/app.py')
+        m_rev = re.search(r"if url\.path == '/api/reveal':[\s\S]{0,400}", app_py)
+        self.assertIsNotNone(m_rev)
+        self.assertIn('_inside(r, path)', m_rev.group(0))
+        self.assertIn('os.path.normcase', m_rev.group(0))
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -902,7 +902,14 @@ def prune_corrupt_copies(now=None):
 
 
 def _inside(root, path):
-    return path.startswith(root.rstrip(os.sep) + os.sep)
+    a = os.path.normcase(os.path.realpath(path))
+    b = os.path.normcase(os.path.realpath(root))
+    if a == b:
+        return False
+    try:
+        return os.path.commonpath([a, b]) == b
+    except ValueError:
+        return False
 
 
 OUTPUT_DIRS = ('로컬AI_출력', '정제_사건기록')  # 연결 폴더 안에 조감도가 만드는 폴더
@@ -1359,8 +1366,9 @@ def safe_to_open(path):
 
 
 def inside(root, rel):
-    path = os.path.realpath(os.path.join(root, rel))
-    return path if path.startswith(root.rstrip(os.sep) + os.sep) else None
+    real_root = os.path.realpath(root)
+    path = os.path.realpath(os.path.join(real_root, rel))
+    return path if _inside(real_root, path) else None
 
 
 def list_files(root):
@@ -1765,7 +1773,7 @@ class Handler(SimpleHTTPRequestHandler):
             if url.path == '/api/reveal':
                 path = os.path.realpath(req.get('path') or '')
                 roots = [os.path.realpath(hwpx.OUTPUTS)] + [allowed_folder(p.get('folder')) for p in load_state().get('projects', [])]
-                ok_root = any(r and (path == r or path.startswith(r.rstrip(os.sep) + os.sep)) for r in roots)
+                ok_root = any(r and (os.path.normcase(path) == os.path.normcase(os.path.realpath(r)) or _inside(r, path)) for r in roots)
                 if not (os.path.isfile(path) or os.path.isdir(path)) or not ok_root:
                     return self._json({'error': '파일을 찾을 수 없습니다'})
                 if (os.path.isdir(path) or req.get('open')) and not safe_to_open(path):
@@ -1806,6 +1814,8 @@ class Handler(SimpleHTTPRequestHandler):
                         if not path or not os.path.isfile(path):
                             raise ExtractError('파일이 없습니다(이동·삭제됨)')
                         st = os.stat(path)
+                        if st.st_size > MAX_UPLOAD:
+                            raise ExtractError('파일이 너무 큽니다 (%dMB 이하만 가능)' % (MAX_UPLOAD // (1024 * 1024)))
                         sig = '%d:%d' % (st.st_mtime_ns, st.st_size)
                         if sigs.get(rel) == sig:  # 바뀌지 않은 참고 파일은 OCR·변환을 다시 돌리지 않는다
                             out.append({'path': rel, 'unchanged': True, 'sig': sig})
