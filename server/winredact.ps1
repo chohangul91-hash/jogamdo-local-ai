@@ -1,4 +1,4 @@
-# 윈도우용 사건기록 PDF·이미지 처리 도구 (macOS 의 pdfredact 를 대신한다) — 윈도우에 들어 있는 기능만 쓴다(인터넷 불필요)
+﻿# 윈도우용 사건기록 PDF·이미지 처리 도구 (macOS 의 pdfredact 를 대신한다) — 윈도우에 들어 있는 기능만 쓴다(인터넷 불필요)
 #   scan  원본(.pdf 또는 이미지) 작업폴더 [dpi]            → 작업폴더\pages\p0001.jpg … + 작업폴더\ocr.json (pdfredact 와 같은 형식)
 #                                                          진행 상황은 표준 오류로 "PAGE 3 120"
 #   ocr   원본(.pdf 또는 이미지) 출력.json [dpi] [maxPages] → JPEG·얼굴·도장 탐색 없이 앞쪽만 고속 OCR해 JSON 저장(표지 파싱용)
