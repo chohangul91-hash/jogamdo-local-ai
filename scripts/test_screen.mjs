@@ -71,6 +71,18 @@ t('화면이 오류 없이 열리고 스크립트 4개를 모두 부른다', asy
   assert.deepEqual(s.said, []);
 });
 
+// 실모델 시험(2026-12-18): 쟁점이 셋 이상인 대조표가 셋째 표 머리줄에서 '같은 문장 반복'으로 끊겨 보고서가 끝나지 않았다
+t('대조표 머리줄이 쟁점마다 되풀이돼도 반복으로 끊지 않고, 같은 행을 되풀이하면 끊는다', async () => {
+  const s = await open();
+  const hdr = '| 세부사실 | 신고인 측 진술 | 피신고인 진술 | 관계인·자료 | 판정 |\n| :--- | :--- | :--- | :--- | :--- |';
+  const table = i => `#### 신고취지 ${i}: [I${i}] 쟁점 ${i}\n\n${hdr}\n| ${i}번 쟁점의 세부 사실입니다 | "가" | "나" | 없음 | 진술 충돌 |\n`;
+  const four = [1, 2, 3, 4].map(table).join('\n');
+  assert.equal(s.run(`looping(${JSON.stringify(four)})`), false);
+  // 셋째 표의 머리줄만 쓰고 구분줄이 아직 안 나온 순간
+  assert.equal(s.run(`looping(${JSON.stringify([1, 2].map(table).join('\n') + '\n#### 신고취지 3: [I3] 쟁점 3\n\n| 세부사실 | 신고인 측 진술 | 피신고인 진술 | 관계인·자료 | 판정')})`), false);
+  const row = '| 피신고인이 회의 중 욕설을 한 사실 | "들었습니다" | "하지 않았습니다" | 없음 | 진술 충돌 |';
+  assert.equal(s.run(`looping(${JSON.stringify([row, row, row].join('\n'))})`), true);
+});
 t('스크립트끼리 같은 이름의 함수가 없다(뒤 파일이 앞 파일의 검사를 말없이 바꾸지 않게)', () => {
   const seen = {};
   for (const f of ['tasks', 'checks', 'gates', 'app']) {

@@ -1077,6 +1077,13 @@ function quoteSpeaker(before, after = '', opts = {}) {
   const teller = who.filter(m => TELLER_JOSA_RE.test(m[2] || m[3])).map(m => norm(m[1])).find(w => w !== last);  // "신고인은 피신고인이 …"의 신고인
   return teller || (/신고|제보/.test(told[1]) ? '신고인' : '');  // 누가 전했는지 글에 없으면 판단하지 않는다
 }
+// 따온 말이 '조사에서 한 진술'이 아니라 '사건 당시 한 말'로 쓰인 경우: 피신고인이 "…"라고 말한 사실이 확인된다 / 소리친 사실이 인정된다 / 말하는 것을 들었다.
+// 이 말은 신고인·참고인 자료에 '피신고인이 한 말'로 적혀 있는 것이 정상이라 진술 주체 대조를 하지 않는다.
+// "…라고 말한 사실을 인정하였다"(본인 인정 주장)와 "…라고 진술하였다"는 그대로 대조한다.
+const EVENT_UTTER_RE = /^\s*(?:이?라|하)?고\s*(?:말|발언|소리|외치|외쳤|욕설|폭언|고함)[가-힣]*\s*(?:사실|것|점|장면)[은는이가을를도]?\s*(?:모두\s*|직접\s*)?(?:확인|인정된|인정됨|들었|들은|목격|보았|본\s|기재)/;
+// "…"와 같은 표현을 사용하였는지(여부): 따온 말을 다툼의 대상으로 든 것이지 누군가의 진술로 인용한 것이 아니다
+const QUOTE_TOPIC_RE = /^\s*(?:와|과|이?라는|이?란)\s*(?:같은\s*)?(?:[가-힣]+\s*){0,2}?(?:표현|말|발언|욕설|폭언|단어|문구)[을를이가은는도]?\s*[^.!?。"“\n]{0,20}?[는은]지/;
+const notStatementQuote = after => EVENT_UTTER_RE.test(after) || QUOTE_TOPIC_RE.test(after);
 // opts: { allowNames: [규정 이름…], laws: false(법령 이름 허용 끄기), recipientRole: '신고인'|'피신고인' }. 허용한 이름은 근거로 세되 첨부가 아니므로 따온 말 대조에는 쓰지 않는다.
 function citeCheck(text, sources, opts = {}) {
   const out = { cited: 0, bare: 0, unknown: [], quotes: [] };
@@ -1106,7 +1113,7 @@ function citeCheck(text, sources, opts = {}) {
         // 따온 말은 있으나 말한 사람이 뒤바뀐 경우(신고인·피신고인·참고인 역할 불일치)
         const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, qOpts);
         const hits = files.flatMap(f => findQuote(q, [f]).map(h => ({ ...h, detailRole: inferSourceRole(f, sources) }))).filter(h => !h.ask);
-        if (PARTY.test(speaker) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
+        if (PARTY.test(speaker) && !notStatementQuote(after) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
           out.quotes.push(q);
           (out.roleMismatch = out.roleMismatch || []).push({ quote: q, speaker, actual: hits[0].detailRole });
         }
@@ -1125,7 +1132,7 @@ function citeCheck(text, sources, opts = {}) {
             continue;
           }
           const speaker = quoteSpeaker(l.slice(0, Math.max(at, 0)), after, qOpts);
-          if (PARTY.test(speaker) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
+          if (PARTY.test(speaker) && !notStatementQuote(after) && hits.length && hits.every(h => PARTY.test(h.detailRole) && h.detailRole !== speaker)) {
             out.quotes.push(q);
             (out.roleMismatch = out.roleMismatch || []).push({ quote: q, speaker, actual: hits[0].detailRole });
           }

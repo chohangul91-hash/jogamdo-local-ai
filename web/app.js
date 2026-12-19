@@ -1988,8 +1988,18 @@ function normLoopLine(l) {
   // 앞쪽 연번(| 12 |, 12., 12))·문장 끝 [자료명]·표 칸 구분은 빼고 비교한다(연번만 늘려 가는 표 반복도 잡히게)
   return l.replace(/^\s*(?:\|\s*\d+\s*\||\d+[.)])\s*/, '').replace(/\[[^\]]*\]/g, '').replace(/[|\s]+/g, ' ').trim();
 }
+// 표 머리줄(바로 다음 줄이 |---| 구분줄인 줄)과 구분줄은 반복으로 세지 않는다. 대조표는 쟁점마다 같은 머리줄로 표를 새로 열어서,
+// 이것까지 세면 쟁점 셋째 표의 머리줄에서 '반복'으로 끊겼다(구분줄이 아직 안 나온 마지막 줄도 같은 꼴이면 뺀다).
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+function tableFrameKeys(rawLines) {
+  const keys = new Set();
+  rawLines.forEach((l, i) => { if (/^\s*\|/.test(l) && TABLE_SEP_RE.test(rawLines[i + 1] || '')) keys.add(normLoopLine(l)); });
+  return keys;
+}
 function looping(text) {
-  const lines = text.split('\n').map(normLoopLine).filter(l => l.length >= 15).slice(-12);
+  const raw = text.split('\n');
+  const frame = tableFrameKeys(raw);
+  const lines = raw.filter(l => !TABLE_SEP_RE.test(l)).map(normLoopLine).filter(l => l.length >= 15 && !frame.has(l)).slice(-12);
   const n = new Map();
   for (const l of lines) { n.set(l, (n.get(l) || 0) + 1); if (n.get(l) >= 3) return true; }
   return false;
@@ -2043,8 +2053,8 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
     }
     // 같은 문장을 되풀이하면 반복 앞에서 끊는다(JSON 구조화 출력은 제외)
     if (!opts.format && looping(content.slice(-3000))) {
-      const seen = new Set(), keep = [];
-      for (const l of content.split('\n')) { const k = normLoopLine(l); if (k.length >= 15 && seen.has(k)) continue; seen.add(k); keep.push(l); }
+      const seen = new Set(), keep = [], all = content.split('\n'), frame = tableFrameKeys(all);
+      for (const l of all) { const k = normLoopLine(l); if (k.length >= 15 && seen.has(k) && !frame.has(k) && !TABLE_SEP_RE.test(l)) continue; seen.add(k); keep.push(l); }
       content = keep.join('\n').trimEnd();
       meta = (meta ? meta + ' · ' : '') + '같은 문장 반복을 감지해 끊음';
       return 'loop';
