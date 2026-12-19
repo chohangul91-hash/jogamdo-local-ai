@@ -193,7 +193,10 @@ class CustomStore(TmpCase):
         self.assertFalse(tm.has_custom('report'))
 
     def test_zip_bomb_rejected_fast(self):
-        import resource
+        try:
+            import resource
+        except ImportError:  # 윈도우에는 resource 모듈이 없어 메모리 측정만 건너뛴다
+            resource = None
         bomb = os.path.join(self.tmp, 'bomb.hwpx')
         with zipfile.ZipFile(bomb, 'w', zipfile.ZIP_DEFLATED) as z:
             z.writestr('mimetype', 'application/hwp+zip')
@@ -204,7 +207,9 @@ class CustomStore(TmpCase):
         self.assertLess(os.path.getsize(bomb), 2 * 1024 * 1024)
         data = rd(bomb)
 
-        def rss():  # 최대 상주 메모리(macOS 는 바이트, 리눅스는 KB)
+        def rss():  # 최대 상주 메모리(macOS 는 바이트, 리눅스는 KB, 윈도우는 측정 불가)
+            if resource is None:
+                return 0
             v = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             return v if sys.platform == 'darwin' else v * 1024
         before, t0 = rss(), time.time()
