@@ -127,7 +127,7 @@ Step '6/7 단위·회귀 시험(윈도우 호환분)' {
                  'test_bundle.py', 'test_review_20261217.py', 'test_security.py')
     foreach ($t in $pyTests) {
         Write-Host "  -- scripts\$t"
-        $out = python -I -X utf8 -B "scripts\$t" $Root 2>&1
+        $out = python -I -X utf8 -B "scripts\$t" 2>&1
         if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 20 | Write-Host; throw "시험 실패: scripts\$t" }
     }
     $nodeTests = @('test_verifier.mjs', 'test_admission.mjs', 'test_gates.mjs',
