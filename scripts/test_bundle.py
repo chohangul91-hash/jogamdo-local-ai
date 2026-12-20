@@ -46,8 +46,8 @@ class BundleCheck(unittest.TestCase):
             z.writestr(zipfile.ZipInfo('JoGamDo/data/'), '')
 
     def run_check(self, *args):
-        p = subprocess.run([sys.executable, '-I', '-B', CHECK, self.zip, *args],
-                           capture_output=True, text=True, cwd=self.tmp.name)
+        p = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-B', CHECK, self.zip, *args],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=self.tmp.name)
         with open(self.zip + '.report.txt', encoding='utf-8') as f:
             return p.returncode, f.read()
 
@@ -196,7 +196,7 @@ class LockfileCheck(unittest.TestCase):
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, 'package.json'), 'w', encoding='utf-8') as f:
                 json.dump({'version': ver}, f)
-        return subprocess.run([sys.executable, '-I', '-B', LOCKCHECK, self.tmp], capture_output=True, text=True)
+        return subprocess.run([sys.executable, '-I', '-X', 'utf8', '-B', LOCKCHECK, self.tmp], capture_output=True, text=True, encoding='utf-8', errors='replace')
 
     def test_match_passes_and_optional_other_os_skipped(self):
         r = self.run_check()

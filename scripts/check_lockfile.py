@@ -88,7 +88,11 @@ def main():
             sys.stderr.write('  [실패] %s\n' % p)
         if len(problems) > 30:
             sys.stderr.write('  … 외 %d건\n' % (len(problems) - 30))
-        sys.stderr.write('  고치는 법: cd %s && rm -rf node_modules && npm ci --ignore-scripts\n' % os.path.relpath(base))
+        try:
+            shown = os.path.relpath(base)
+        except ValueError:  # 윈도우에서 드라이브가 다르면 relpath 가 실패한다
+            shown = base
+        sys.stderr.write('  고치는 법: cd %s && rm -rf node_modules && npm ci --ignore-scripts\n' % shown)
         return 1
     print('  OK: %s/node_modules 가 잠금 파일과 일치(설치 %d개, 다른 OS용 선택 패키지 %d개 제외, 공식 저장소·sha512)' % (os.path.basename(base), n, skipped))
     return 0

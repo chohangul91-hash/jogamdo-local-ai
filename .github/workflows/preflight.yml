@@ -25,3 +25,23 @@ jobs:
         run: cd mcp && npm ci --ignore-scripts --no-audit --no-fund
       - name: 상시 점검(scripts/ci.sh)
         run: ./scripts/ci.sh
+  ci-windows:
+    # 주 배포 대상인 윈도우 번들의 경로 구분자·인코딩·PowerShell 문제를 윈도우 러너에서 잡는다.
+    # 맥 전용 단계(보조 바이너리·zsh 문법 등)는 제외하고 scripts/ci_windows.ps1 이 윈도우 호환분만 돈다.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: MCP 의존성(잠금 파일 그대로, 설치 스크립트 실행 안 함)
+        run: cd mcp && npm ci --ignore-scripts --no-audit --no-fund
+      - name: 윈도우 점검(scripts/ci_windows.ps1)
+        shell: pwsh
+        run: ./scripts/ci_windows.ps1
