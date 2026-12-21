@@ -1,4 +1,10 @@
+<p align="center">
+  <img src="docs/banner.png" alt="조감도(JoGamDo) — 사건 기록이 PC 밖으로 나가지 않는 조사·감사 AI" width="100%">
+</p>
+
 # 조감도 (JoGamDo) — 조사·감사 도우미 오프라인 로컬 AI
+
+**[Windows 경량 번들 내려받기(최신 릴리스)](https://github.com/chohangul91-hash/jogamdo-local-ai/releases/latest)** · [빠른 시작](#빠른-시작) · [기관 맞춤 설정](CUSTOMIZING.md)
 
 100% 오프라인·로컬 환경에서 동작하는 **조사·감사·감찰 실무 보조 AI 워크스페이스**입니다.  
 외부 서버나 클라우드로 사건 기록이 전혀 전송되지 않으며, 16GB RAM·GPU 없는 일반 업무용 Windows PC에서도 바로 실행할 수 있도록 저사양 튜닝과 휴대용 런타임 패키징을 기본으로 설계했습니다.
@@ -38,10 +44,11 @@
 5. 동봉된 macOS 보조 바이너리(`server/imgocr`, `server/pdftext`, `server/pdfredact`)는 Apple Silicon·Intel 겸용(universal, 최소 macOS 13)입니다. `.swift` 소스를 고친 뒤에는 `./scripts/build_mac_helpers.sh`로 다시 빌드하세요(기본 `swiftc` 대상으로 빌드하면 배포 전 점검이 막습니다). 내려받은 압축본의 격리 속성은 `launch.sh`가 실행 때 풀어 줍니다.
 
 ### Windows (16GB RAM · CPU 전용 PC 포함)
-1. 릴리즈 번들(`JoGamDo-Windows.zip` 또는 경량 `JoGamDo-Windows-Lite.zip`)을 내려받아 원하는 폴더(예: `C:\JoGamDo`)에 압축을 풉니다.
+1. [최신 릴리스](https://github.com/chohangul91-hash/jogamdo-local-ai/releases/latest)에서 경량 번들 `JoGamDo-Windows-Lite.zip`을 내려받아 원하는 폴더(예: `C:\JoGamDo`)에 압축을 풉니다.
+   - 모델까지 든 오프라인 풀 번들(`JoGamDo-Windows.zip`, 약 7.5GB)은 GitHub 릴리스 첨부 파일 크기 제한(2GB) 때문에 올리지 않습니다. 인터넷이 안 되는 PC에 설치하려면 아래 [Windows 배포 번들 직접 만들기](#windows-배포-번들-직접-만들기-macos-빌드)로 만들어 옮깁니다.
 2. `로컬AI 켜기.bat`을 더블클릭합니다.
    - 경량(`Lite`) 번들은 첫 실행 시 인터넷을 통해 `gemma4:12b-it-qat`(약 7GB)을 자동 다운로드합니다.
-   - 풀(오프라인) 번들은 인터넷 없이 즉시 실행됩니다.
+   - 풀(오프라인) 번들은 인터넷 없이 바로 실행됩니다.
    - 브라우저에서 `127.0.0.1:11435`가 자동으로 열립니다.
 3. `설치 점검.bat`으로 환경·OCR·엔진 응답 속도를 한 번에 확인할 수 있습니다.
    - `[안내] Visual C++ 런타임 없음`이 나오면 kordoc의 선택 기능(스캔 문서 문자 인식·인명 모델)만 쓸 수 없고, 한글 문서 읽기·변환과 조감도 자체 문자 인식(Windows OCR)은 정상입니다. 필요하면 PC 관리자가 Microsoft Visual C++ 재배포 패키지(x64)를 설치합니다.
@@ -61,7 +68,7 @@
 ## 프로젝트 구조
 
 ```text
-jogamdo/
+jogamdo-local-ai/
 ├── config/agency.json          # 기관명·앱명·기본 봇 이름/말투 설정
 ├── server/
 │   ├── offline_guard.py        # 프로세스 전역 외부 네트워크·DNS 차단 잠금
@@ -93,7 +100,10 @@ jogamdo/
 ├── vendor/kr-investigator-skills/  # 동봉 조사·감사 스킬(고정 릴리스)
 ├── samples/                    # 가상사건 2종(직장내괴롭힘·회계부정) + 가상규정
 ├── win/                        # Windows 실행·종료·점검 스크립트 및 안내문
+├── docs/                       # README 배너(banner.html → banner.png)·화면 디자인 기록
+├── .githooks/ · .github/       # 커밋·푸시 때 ci.sh(git 훅) · GitHub Actions 점검
 ├── launch.sh / stop.sh / install_mac_dock.sh
+├── 조감도.app / 조감도 끄기.app    # macOS 켜기·끄기 앱(Dock 바로가기용)
 ├── make_windows_bundle.sh
 ├── CUSTOMIZING.md              # 기관 맞춤 커스터마이징 가이드
 └── LICENSE                     # MIT
@@ -106,8 +116,16 @@ jogamdo/
 - 현재 버전: `vendor/kr-investigator-skills/VERSION`
 - 갱신(인터넷이 되는 PC에서 스킬 저장소를 받아 둔 뒤): `./scripts/sync_skills.sh <스킬 저장소 경로> <태그>`
 - `./scripts/preflight.sh`가 동봉본의 파일 체크섬을 대조하고 스킬 자체 회귀 테스트를 오프라인으로 실행합니다.
+
+## 기록 보관·삭제
+
 - 대화 기록(`data/state.json`)은 저장 때마다 이전 판을 `.bak`·`.bak2`·`.bak3` 3세대로 남기고, 다른 창의 저장을 덮거나 대화가 한꺼번에 사라지는 저장은 거절합니다.
-- 깨져서 옮겨 둔 기록 사본(`state.corrupt-*.json`)은 30일이 지나거나 최근 3개 밖이면 서버를 켤 때 지웁니다. 프로젝트 편집 창의 `사건 종결 · 기록 완전 삭제`는 그 프로젝트의 대화를 백업·깨진 사본에서도 지우고, 그 사건에서 만든 파일(다시 저장하기 전 파일, 정제본, 조사기록목록, 가린 PDF까지)과 개인정보 가리기 작업 폴더도 함께 지웁니다. 만든 파일은 `data/outputs.json`에 사건별로 적어 두고, 지우기 전에 목록을 보여 줍니다. 어느 사건 것인지 알 수 없는 파일(이 기능 전에 만든 파일, 여러 사건 표지를 한꺼번에 만든 것)은 지우지 않고 끝난 뒤 위치를 알려 줍니다. 되돌릴 수 없고, 연결 폴더의 다른 파일은 그대로 둡니다. SSD에서는 덮어쓰기 삭제가 믿을 수 없어 일반 삭제를 쓰니, 디스크 전체 암호화(FileVault·BitLocker)를 켜 두세요.
+- 깨져서 옮겨 둔 기록 사본(`state.corrupt-*.json`)은 30일이 지나거나 최근 3개 밖이면 서버를 켤 때 지웁니다.
+- 프로젝트 편집 창의 `사건 종결 · 기록 완전 삭제`는 그 프로젝트의 대화를 백업·깨진 사본에서도 지우고, 그 사건에서 만든 파일(다시 저장하기 전 파일, 정제본, 조사기록목록, 가린 PDF까지)과 개인정보 가리기 작업 폴더도 함께 지웁니다.
+  - 만든 파일은 `data/outputs.json`에 사건별로 적어 두고, 지우기 전에 목록을 보여 줍니다.
+  - 어느 사건 것인지 알 수 없는 파일(이 기능 전에 만든 파일, 여러 사건 표지를 한꺼번에 만든 것)은 지우지 않고 끝난 뒤 위치를 알려 줍니다.
+  - 되돌릴 수 없고, 연결 폴더의 다른 파일은 그대로 둡니다.
+- SSD에서는 덮어쓰기 삭제가 믿을 수 없어 일반 삭제를 쓰니, 디스크 전체 암호화(FileVault·BitLocker)를 켜 두세요.
 
 ## 상시 점검(CI)
 
