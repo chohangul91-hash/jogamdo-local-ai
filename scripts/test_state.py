@@ -484,7 +484,10 @@ class HttpRules(StateBase):
     def test_export_review_gate_and_record(self):
         self.own(hwpx, 'OUTPUTS', os.path.join(self.tmp, 'outputs'))
         self.own(app, 'FOLDERS', os.path.join(self.tmp, 'folders.json'))
-        base = {'kind': 'report', 'meta': {'caseNo': '20269998'}, 'slots': {'overview': '가. 시험'}, 'owner': {'project': 'p1', 'chat': 'c1'}}
+        # 이 컴퓨터에 등록한 사용자 양식(data/custom_templates)이 있으면 기본 양식 대신 그걸 써서 결과가 달라진다 → 빈 폴더로 고정
+        self.own(app.templates_mgr, 'CUSTOM_DIR', os.path.join(self.tmp, 'custom_templates'))
+        # 표지 자리표시 검사(사건번호·사건명이 비면 저장 거부)를 통과하도록 가상 사건명도 넣는다
+        base = {'kind': 'report', 'meta': {'caseNo': '20269998', 'caseName': '가상 회의 발언 관련 신고'}, 'slots': {'overview': '가. 시험'}, 'owner': {'project': 'p1', 'chat': 'c1'}}
         body_hash = app._fnv1a_js(app.export_body_text(base))
         # 1) 확인 대기 항목이 있는데 approval 이 없으면 서버가 거부
         bad = dict(base, review={'pending': 1, 'hash': 'h1', 'exportHash': body_hash, 'items': [{'kind': '금액', 'raw': '5억 원'}], 'approval': None})

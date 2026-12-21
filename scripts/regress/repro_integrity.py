@@ -20,7 +20,7 @@ mark(bool(lost), 'R1 정제가 반복된 답변·금액 줄을 삭제', 'removed
 # R2 HWPX: 제어문자(\x0c 쪽 구분 등)가 그대로 section0.xml 에 들어가 깨진 XML 이 "성공"으로 저장
 out = os.path.join(tmp, 'qa.hwpx')
 try:
-    hwpx.fill_qa('qa_reporter', '문 1. 그날 무엇을 했습니까?\n답 : 회의\x0c자료\x00입니다', {'caseNo': '12345678'}, out)
+    hwpx.fill_qa('qa_reporter', '문 1. 그날 무엇을 했습니까?\n답 : 회의\x0c자료\x00입니다', {'caseNo': '12345678', 'caseName': '가상 회의 발언 관련 신고'}, out)  # 사건명이 없으면 표지 검사에 먼저 걸려 제어문자 처리를 못 본다
     try:
         ET.fromstring(zipfile.ZipFile(out).read('Contents/section0.xml')); mark(False, 'R2 제어문자 HWPX', 'XML 유효')
     except ET.ParseError as e:
