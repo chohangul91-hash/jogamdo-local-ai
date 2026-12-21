@@ -381,6 +381,31 @@ def ocr(data, ext, pos=False):
     return r.stdout.decode('utf-8', errors='replace').strip()
 
 
+# ---------- 문자 인식(OCR) 결과 정제 ----------
+# 스캔본은 줄바꿈 자리에서 어절이 끊겨("넣었 습니다") 인용문이 오염되고, 깨진 문자·〃(따옴표 오인)가 섞인다.
+# 맞는 글을 망가뜨리면 안 되므로 규칙은 보수적으로: 혼자 설 수 없는 어미·조사 조각만 앞 글자에 붙인다.
+_OCR_JUNK_RE = re.compile('[\ufffd\ufeff\x00-\x08\x0b\x0c\x0e-\x1f\ue000-\uf8ff]')
+_OCR_DITTO_RE = re.compile('(?<=[가-힣A-Za-z0-9])\u3003|\u3003(?=[가-힣A-Za-z0-9])')
+# 은·이·가·도·만·과·의·다 는 혼자 쓰이는 낱말('은메달', '이 사건', '만 원')이 있어 목록에서 뺀다
+_OCR_PIECES = '었습니다|였습니다|습니다|습니까|니다|니까|에게서|에게|에서|으로|께서|로|를|는'
+_OCR_AFTER = r'(?=$|[\s.,!?;:\'"\u2018\u2019\u201c\u201d)\]」』}·…])'
+# 줄바꿈으로 끊긴 경우, 다음 줄 앞의 위치 표시([왼쪽] 등, 위치 형식 글)는 붙이면서 버린다
+_OCR_GAP = r'(?:[ \t]+|[ \t]*\n[ \t]*(?:\[(?:왼쪽|오른쪽|가운데)\] )?)'
+_OCR_SPLIT_RE = re.compile('([가-힣])' + _OCR_GAP + '(' + _OCR_PIECES + ')' + _OCR_AFTER, re.M)
+_OCR_SPLIT_DA_RE = re.compile('([었았였했겠됐셨렸켰쳤졌])' + _OCR_GAP + '(다)' + _OCR_AFTER, re.M)
+
+
+def clean_ocr_text(text):
+    """OCR 로 얻은 글만 정리한다(디지털 PDF·HWP·텍스트에는 쓰지 않는다): 깨진 문자 제거, 〃→", 어절 가운데 공백 붙이기"""
+    if not text:
+        return text
+    text = _OCR_JUNK_RE.sub('', text)
+    text = _OCR_DITTO_RE.sub('"', text)
+    # 앞 조각이 방금 붙어 또 붙일 수 있으므로(예: "넣었 습니다") 두 규칙을 각각 한 번씩 적용한다
+    text = _OCR_SPLIT_RE.sub(lambda m: m.group(1) + m.group(2), text)
+    return _OCR_SPLIT_DA_RE.sub(lambda m: m.group(1) + m.group(2), text)
+
+
 VISION_PROMPT = """이 이미지에 무엇이 보이는지 조사 기록용으로 짧게 설명하라. 글자 내용은 따로 문자 인식으로 옮기므로 옮겨 쓰지 않는다.
 1. 첫 줄: 이미지 종류. 예: 카카오톡 대화 캡처, 문자 메시지 캡처, 문서 사진, 현장 사진, 영수증, 포스터.
 2. 보이는 것: 사람(수, 옷차림, 자세, 행동), 장소, 사물, 그림·캐릭터, 표시나 표지판. 대화 캡처이면 앱 종류, 대화방 이름, 프로필 사진 여부, 사진·이모티콘 같은 글자가 아닌 메시지만 쓴다.
@@ -484,7 +509,7 @@ def describe_image(data, ext, ocr_text, model_info=None):
 
 def read_image(data, ext):
     """이미지 → 글: 문자 인식(정확한 철자) + 이미지 AI 설명(구조·장면). 둘 다 SSD 안에서만 처리한다."""
-    text = ocr(data, ext, pos=True)
+    text = clean_ocr_text(ocr(data, ext, pos=True))  # 위치 표시([왼쪽] 등)는 그대로 둔 채 글자만 정리
     parts = []
     model_info = pick_vision_model()
     if model_info[0]:
@@ -580,7 +605,7 @@ def _extract_pdf_pages_with_flag(data, require_header=False):
     if need_ocr:
         ocr_err = None
         try:
-            ocr_pages = dismiss.split_pages_text(ocr(data, '.pdf'))
+            ocr_pages = [clean_ocr_text(p) for p in dismiss.split_pages_text(ocr(data, '.pdf'))]
         except ExtractError as e:
             ocr_err = e
             ocr_pages = []
@@ -618,7 +643,42 @@ def extract_pdf_pages(data):
     return _extract_pdf_pages_with_flag(data, require_header=True)[0]
 
 
+def validate_hwpx_files(files):
+    """만든 HWPX 를 kordoc validate 로 한 번 더 검사한다. 한컴독스가 거부할 구조 문제를 저장 단계에서 잡으려는 것.
+    실패하면 만든 파일을 모두 지우고 hwpx.FillError 를 낸다(화면에 r.error 로 보인다).
+    node·kordoc 이 없으면 검사를 건너뛰고 경고만 남긴다(윈도우 번들에는 둘 다 들어 있다)."""
+    if not (os.path.isfile(NODE) and os.path.isfile(KORDOC_CLI)):
+        print('경고: Node.js·kordoc 이 없어 한글 파일 구조 검사(kordoc validate)를 건너뜁니다', file=sys.stderr)
+        return
+    env = dict(os.environ, KORDOC_OFFLINE='1')  # 오프라인 잠금(NODE_OPTIONS)은 os.environ 에 이미 들어 있어 함께 간다
+    for f in files:
+        if not str(f).lower().endswith('.hwpx'):
+            continue
+        try:
+            r = subprocess.run([NODE, KORDOC_CLI, 'validate', f], capture_output=True, timeout=30, env=env)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print('경고: kordoc validate 를 실행하지 못해 건너뜁니다(%s)' % (getattr(e, 'strerror', None) or type(e).__name__), file=sys.stderr)
+            return
+        if r.returncode != 0:
+            msg = (r.stderr + r.stdout).decode('utf-8', errors='replace')
+            lines = [l.strip() for l in msg.splitlines() if l.strip()]
+            first = re.sub(r'^\[kordoc\]\s*', '', lines[-1] if len(lines) > 1 else (lines[0] if lines else '알 수 없는 오류'))[:200]
+            for g in files:
+                try:
+                    os.unlink(g)
+                except OSError:
+                    pass
+            raise hwpx.FillError('한글 파일 구조 검사(kordoc validate)에 실패했어요: ' + first)
+
+
 def export_docs(req):
+    """업무 결과물을 기관 양식 hwpx 로 만들고 구조 검사까지 마친다."""
+    files = _export_docs_build(req)
+    validate_hwpx_files(files)
+    return files
+
+
+def _export_docs_build(req):
     """업무 결과물을 기관 양식 hwpx 로 만든다. 저장 위치: 프로젝트 폴더(지정 시) 또는 LocalLLM/outputs/사건별"""
     kind, meta = req['kind'], req.get('meta') or {}
     folder = allowed_folder(req.get('folder')) if req.get('folder') else None
@@ -1570,7 +1630,7 @@ class Handler(SimpleHTTPRequestHandler):
                 elif ext in IMAGE_EXT:
                     # 기록목록에서는 이미지는 1쪽으로 보고, 느린 비전 AI 대신 OCR 만 빠르게 돌린다
                     try:
-                        text = ocr(data, ext, pos=False)
+                        text = clean_ocr_text(ocr(data, ext, pos=False))
                     except ExtractError:
                         text = ''
                 else:

@@ -80,7 +80,7 @@ class ControlChars(TmpCase):
     def test_qa(self):
         for kind in ('qa_reporter', 'qa_respondent', 'qa_written'):
             o = self.out(kind + '.hwpx')
-            hwpx.fill_qa(kind, '문 1. 그날은?\n답 : ' + BAD, {'caseNo': '1234' + BAD, 'person': BAD}, o)
+            hwpx.fill_qa(kind, '문 1. 그날은?\n답 : ' + BAD, {'caseNo': '1234' + BAD, 'caseName': '가상체육회', 'person': BAD}, o)  # 표지 자리표시 검사 때문에 가상 사건명을 넣는다
             self.check(o)
 
     def test_report(self):
@@ -141,6 +141,69 @@ class ControlChars(TmpCase):
         with self.assertRaises(hwpx.FillError):
             d.save(o)
         self.assertEqual(rd(o), before)
+
+
+class PreviewAndCover(TmpCase):
+    META = {'caseNo': '20990001', 'caseName': '가상체육회'}
+    QA = '문 1. 가상 질문입니다. 확인해 주세요.\n답 : 가상 답변입니다.'
+
+    def test_prvtext_filled(self):
+        for kind in ('qa_reporter', 'qa_respondent', 'qa_written'):
+            o = self.out(kind + '.hwpx')
+            hwpx.fill_qa(kind, hwpx.qa_for_form(self.QA), self.META, o)
+            with zipfile.ZipFile(o) as z:
+                prv = z.read('Preview/PrvText.txt').decode('utf-8')
+            self.assertTrue(prv)
+            self.assertIn('가상 질문입니다', prv)
+            self.assertIn('\r\n', prv)
+            self.assertLessEqual(len(prv), 1024)
+            self.assertNotIn('00000000', prv)
+
+    def test_prvtext_cut_at_1024(self):
+        o = self.out('long.hwpx')
+        long_qa = '\n'.join('문 가상 질문 %d번입니다.' % i for i in range(300))
+        hwpx.fill_qa('qa_reporter', long_qa, self.META, o)
+        with zipfile.ZipFile(o) as z:
+            self.assertEqual(len(z.read('Preview/PrvText.txt').decode('utf-8')), 1024)
+
+    def test_missing_meta_rejected(self):
+        for meta in ({}, {'caseNo': '20990001'}, {'caseName': '가상체육회'}):
+            o = self.out('x.hwpx')
+            with self.assertRaises(hwpx.FillError) as cm:
+                hwpx.fill_qa('qa_reporter', hwpx.qa_for_form(self.QA), meta, o)
+            self.assertIn('사건번호·사건명이 비어 있어요', str(cm.exception))
+            self.assertFalse(os.path.exists(o))
+
+    def test_filled_has_no_placeholder(self):
+        o = self.out('ok.hwpx')
+        hwpx.fill_qa('qa_respondent', hwpx.qa_for_form(self.QA), self.META, o)
+        t = section_text(o)
+        self.assertIn('20990001', t)
+        self.assertIn('가상체육회 사건', t)
+        self.assertNotIn('00000000', t)
+        self.assertNotIn('○○○ 사건', t)
+        with zipfile.ZipFile(o) as z:
+            self.assertNotIn('linesegarray', z.read('Contents/section0.xml').decode('utf-8'))
+
+    def test_report_and_reason_checked(self):
+        slots = {k: '가상 내용' for k in hwpx.REPORT_SLOTS['report']}
+        with self.assertRaises(hwpx.FillError):
+            hwpx.fill_report('report', slots, {}, self.out('r.hwpx'))
+        with self.assertRaises(hwpx.FillError):
+            hwpx.fill_reason('1. 가상 이유', {}, self.out('s.hwpx'))
+        hwpx.fill_report('report', slots, self.META, self.out('r2.hwpx'))
+        hwpx.fill_reason('1. 가상 이유', self.META, self.out('s2.hwpx'))
+
+    def test_kordoc_validate(self):
+        node = shutil.which('node')
+        cli = os.path.join(ROOT, 'mcp', 'node_modules', 'kordoc', 'dist', 'cli.js')
+        if not (node and os.path.isfile(cli)):
+            self.skipTest('node 또는 kordoc 이 없어 건너뜀')
+        import subprocess
+        o = self.out('v.hwpx')
+        hwpx.fill_qa('qa_reporter', hwpx.qa_for_form(self.QA), self.META, o)
+        r = subprocess.run([node, cli, 'validate', o], capture_output=True, timeout=30, env=dict(os.environ, KORDOC_OFFLINE='1'))
+        self.assertEqual(r.returncode, 0, r.stderr.decode('utf-8', 'replace'))
 
 
 class CustomStore(TmpCase):

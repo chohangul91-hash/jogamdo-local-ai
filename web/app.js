@@ -1885,7 +1885,7 @@ function renderPending() {
     guideMsgs.push(`파일이 ${pending.length}개입니다. 사건기록 전체를 한 번에 넣기보다 이번 업무에 필요한 핵심 자료(3~8개) 위주로 넣으면 정확도와 속도가 좋아집니다.`);
   }
   if (curTaskId === 'qa_respondent' && regFiles.length) {
-    guideMsgs.push(`피신고인 문답조서에서는 규정 파일(${regFiles.length}개)이 자동 제외됩니다. 빼셔도 됩니다.`);
+    guideMsgs.push(`피신고인 문답조서에서는 규정 파일(${regFiles.length}개)이 자동 제외됩니다. 빼셔도 됩니다. 단체가 제출한 결과보고서·업무일지·조직도처럼 질문에 제시할 객관 자료라면 역할을 [기관 회신]으로 바꿔 주세요.`);
   } else if (regFiles.length && REGS_COUNT === 0) {
     guideMsgs.push('규정 파일은 매번 첨부하지 말고 왼쪽 "규정 보관함"에 등록해 두면 관련 조문만 정확히 발췌합니다.');
   }
@@ -2456,6 +2456,22 @@ async function runTask(c, task, bubble, userText, ctx) {
   // 근거 표시에 등록 규정 이름([○○규정])을 단 것은 첨부 자료 이름이 아니어도 지어낸 근거로 보지 않는다
   // (법령 이름 꼴 '~법·~시행령'은 검사 함수가 원래 허용한다). 보관함 전체 이름 + 이번에 붙인 조문의 규정 이름
   const citeOpts = { allowNames: [...new Set(REG_NAMES.concat(regsUsed.map(a => a.reg)).filter(Boolean))] };
+  // 피신고인 문답조서: 피신고인이 단체인지(질문 주어), 신고인 식별정보(문답조서에 나오면 가리고 남으면 저장 잠금). 2026-12-21 실사용 결함
+  const respProfile = task.id === 'qa_respondent' && typeof respondentProfile === 'function' ? respondentProfile(sources, userText) : null;
+  const repIds = task.id === 'qa_respondent' && typeof reporterIdentifiers === 'function' ? reporterIdentifiers(sources) : null;
+  const orgRules = respProfile?.type === 'organization' && typeof ORG_RESPONDENT_RULES === 'string'
+    ? ORG_RESPONDENT_RULES.replace('{단체}', respProfile.name || '신고서의 피신고인 단체') : '';
+  // 문답 마무리 정리: 질문 어미·전제 표현·소주제 중복을 고치고, 피신고인 문답이면 신고인 신원을 가린 뒤 남은 것을 저장 잠금에 올린다
+  const finishQAText = (qaText, stepTitle, notesTarget) => {
+    if (typeof finishQA !== 'function') return qaText;
+    const fin = finishQA(qaText, { ids: repIds });
+    if (fin.masked) notesTarget.push(`🔒 ${stepTitle}: 신고인 이름·소속·연락처 ${fin.masked}곳을 "신고인"·"(… 생략)"으로 가렸어요.`);
+    fin.leaks.forEach(l => {
+      notesTarget.push(`⚠ ${stepTitle}: 가린 뒤에도 ${l.kind}이(가) 남아 있어요 — "${l.value}"`);
+      bIssues.push({ gate: 'G4', kind: '신고인 신원 노출', raw: `${l.kind}: ${l.value}`.slice(0, 80), step: stepTitle });
+    });
+    return fin.text;
+  };
   const last = c.messages[c.messages.length - 1];
   const fresh = !last?.followupOnly && (!c.messages.some(m => m.role === 'assistant') || last.attachments?.length || last.rerunTask);
   let content, meta = '';
@@ -2497,9 +2513,10 @@ async function runTask(c, task, bubble, userText, ctx) {
     // 후속 대화에서 원문 전체 대신 재사용할 수 있도록 줄인 자료와 처리 내역을 대화에 보존한다.
     c.lastTaskDocs = fit.docs.map(d => ({ name: d.name, role: d.role, text: d.text, card: !!d.card, exTrimmed: !!d.exTrimmed }));
     c.lastSourceReport = procReport?.text || '';
-    const extra = task.id === 'record_qa'
+    const extra = (task.id === 'record_qa'
       ? (String(userText || '').trim() ? '\n\n## 사용자 질문\n' + String(userText).trim() : '')
-      : extraBlock(userText);
+      : extraBlock(userText)) + orgRules;
+    if (orgRules) notes.push(`✎ 피신고인을 단체(${respProfile.name || '이름 미확인'})로 보고 질문 주어를 단체·사무국 관점으로 맞췄어요(근거: ${respProfile.why}). 개인이면 요청 글에 "피신고인은 개인"이라고 적어 다시 작성해 주세요.`);
     // fit.docs 확정 뒤 문장 인덱스를 만들어 줄인 자료·발췌 자료와 ID가 정확히 일치하게 하고, 원문 검증에도 연결한다.
     const indexing = /^(report|qa_reporter|qa_respondent|reason)$/.test(task.id);
     // G2 문장 색인 게이트: 원문에 이미 [S…] 표식이 있으면 근거 번호가 섞이므로 색인 전에 멈춘다
@@ -2803,8 +2820,16 @@ async function runTask(c, task, bubble, userText, ctx) {
         });
       }
       if (task.post === 'qa' && (steps.length === 1 || st.qa)) {  // 설계 메모 단계는 문답 정리를 하지 않는다
+        // 메모체 어미("~있는지.")를 의문문으로, 위반·결론을 전제한 표현을 중립 표현으로 먼저 고친다(아래 점검은 고친 뒤의 글을 본다)
+        if (typeof finishQA === 'function') {
+          const pre = finishQA(text);
+          text = pre.text;
+          if (pre.spoken || pre.neutral) stepNotes.push(`✎ ${st.title}: 메모 말투 질문 ${pre.spoken}곳을 의문문으로, 위반·결론을 전제한 표현 ${pre.neutral}곳을 중립 표현으로 고쳤어요.`);
+        }
         // AI가 쓴 문항만 v5 규칙(출처 질문·묘사·평가 질문·묶음 질문·문항 수)으로 점검해 알려 준다
-        const lint = lintQA(formatQA(text).replace(/```[^\n]*/g, ''));
+        const lint = lintQA(formatQA(text).replace(/```[^\n]*/g, ''))
+          .concat(typeof mixedDateSections === 'function' ? mixedDateSections(formatQA(text)) : [])
+          .concat(respProfile?.type === 'organization' && typeof orgSubjectLint === 'function' ? orgSubjectLint(formatQA(text)) : []);
         if (lint.length) stepNotes.push('✎ 문항 점검(고치지 않았어요, 확인 후 지워 주세요):\n' + lint.map(x => '· ' + x).join('\n'));
         if (SKILLS?.available) {
           const sk = await api('/api/skills/lint-qa', { method: 'POST', body: JSON.stringify({ text: formatQA(text).replace(/```[^\n]*/g, '') }) }).catch(e => { console.warn('skills lint-qa', e); return null; });
@@ -2817,10 +2842,12 @@ async function runTask(c, task, bubble, userText, ctx) {
         const fx = fixedQA(task.id);
         if (fx) {
           const summary = (parts.join('\n').match(/신고 요지\s*[:：]\s*(.+)/) || [])[1];
-          const head = fx.head.replace('{익명}', p?.anonymous ? ANON_QA : '')
+          let head = fx.head.replace('{익명}', p?.anonymous ? ANON_QA : '')
             .replace('{신고요지}', summary ? summary.replace(/\*\*/g, '').trim() : '[신고 요지 기재]');
-          text = toSkillQA(assembleQA(head, text, fx.tail));  // 동봉 스킬 문답 형식(#### 소주제 · 문 1. · 답 :)
-        } else text = toSkillQA(formatQA(text));
+          let tail = fx.tail;
+          if (orgRules && typeof orgFixedQA === 'function') { head = orgFixedQA(head); tail = orgFixedQA(tail); }
+          text = toSkillQA(finishQAText(assembleQA(head, text, tail), st.title, stepNotes));  // 동봉 스킬 문답 형식(#### 소주제 · 문 1. · 답 :)
+        } else text = toSkillQA(finishQAText(formatQA(text), st.title, stepNotes));
       }
       notes.push(...stepNotes);
       body.innerHTML = md(text);
@@ -2868,7 +2895,7 @@ async function runTask(c, task, bubble, userText, ctx) {
     const out = await streamOnce(fu.messages, [], bubble);
     const tw = truncWarn(out, '후속 대화'); if (tw) { notes.push(tw); bIssues.push({ gate: 'G4', kind: '입력 잘림 의심', raw: tw.replace(/^⚠\s*/, '').slice(0, 100), step: '후속 대화' }); }
     content = out.content.trim();
-    if (task.post === 'qa' && /```/.test(content)) content = toSkillQA(formatQA(content));
+    if (task.post === 'qa' && /```/.test(content)) content = toSkillQA(finishQAText(formatQA(content), '후속 답변', notes));
     if (task.post === 'reason') {
       const inferReasonRecip = (head, sec) => {
         const hRes = /피신고인용|피신고인\s*이유/.test(head), hRep = /(?<!피)신고인용|(?<!피)신고인\s*이유/.test(head);
@@ -2930,11 +2957,14 @@ async function runTask(c, task, bubble, userText, ctx) {
   const srcTexts = sources.map(s => s.text);
   const fx = fixedQA(task.id);  // 서식 고정 문구는 대조 대상이 아니다
   // 서식 고정 문구·조치사항 표준 문구·결론 고정 문구는 코드에 있는 글이라 fixedText 로 따로 넘긴다(그 안의 법령명·조항이 지어낸 값으로 잡히지 않게)
-  const fixedText = (fx ? [fx.head, fx.tail, ANON_QA] : []).concat(measurePhrases(task), task.id === 'report' ? conclusionFixedTexts() : []);
+  const fixedText = (fx ? [fx.head, fx.tail, ANON_QA] : []).concat(fx && orgRules && typeof orgFixedQA === 'function' ? [orgFixedQA(fx.head), orgFixedQA(fx.tail)] : [], measurePhrases(task), task.id === 'report' ? conclusionFixedTexts() : []);
+  // 피신고인 문답은 신고인 이름 등을 가렸으므로 가린 인용("신고인이 …")은 같은 방식으로 가린 원문 사본과 맞춰 본다(원문도 그대로 대조한다)
+  const maskedSources = repIds && typeof maskReporterIdentity === 'function'
+    ? sources.map(s => ({ ...s, text: maskReporterIdentity(s.text || '', repIds).text })).filter((s, i) => s.text !== sources[i].text) : [];
   // 인용 조문은 규정 보관함에서 찾아 온 본문으로 항·호까지 대조한다. 이름이 없거나 등록되지 않은 규정은 서버가 판단하지 않고, 자료에 있는지만 본다
   const cites = (await api('/api/regs/verify', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
   const regText = a => ({ name: a.reg, law: a.reg, text: `「${a.reg}」${a.date ? ` (${a.date} 시행)` : ''} ${a.text}` });
-  const check = verifyFacts(content, sources.concat(c.messages.filter(m => m.role === 'user').map(m => m.content), regsUsed.map(regText)), fixedText,
+  const check = verifyFacts(content, sources.concat(maskedSources, c.messages.filter(m => m.role === 'user').map(m => m.content), regsUsed.map(regText)), fixedText,
     { articles: cites.flatMap(ct => ct.articles || []), names: REG_NAMES });
   if (task.post === 'reason') check.order = checkOrder(content, srcTexts);
   if (fresh && tableReview) check.table = tableReview;
@@ -2983,8 +3013,9 @@ async function runTask(c, task, bubble, userText, ctx) {
 // 모델은 한 번에 CTX 토큰까지만 기억한다. 넘치면 Ollama가 글 앞부분(사건 자료)을 말없이 잘라 버리므로 미리 맞춘다.
 const CHARS_PER_TOKEN = 1.4;
 const localError = msg => Object.assign(new Error(msg), { local: true });  // 서버 문제가 아닌 안내용 오류  // tokens()와 같은 보수적 추정
-// 원문 그대로 두는 핵심 자료(마지막에야 줄인다). 관계기관 회신 공문도 '확인(독립 자료)' 판정의 근거라 진술처럼 아낀다
-const CORE_DOC = /신고|문답|조서|진술|답변|소명|녹취|확인서|회신|협조|공문/;
+// 원문 그대로 두는 핵심 자료(마지막에야 줄인다). 관계기관 회신 공문도 '확인(독립 자료)' 판정의 근거라 진술처럼 아낀다.
+// 결과보고서·업무일지·회의록·조직도·일정표 같은 객관 자료도 문답에서 먼저 제시할 자료라 줄이지 않는다(2026-12-21 실사용 검수)
+const CORE_DOC = /신고|문답|조서|진술|답변|소명|녹취|확인서|회신|협조|공문|보고서|일지|회의록|조직도|일정표/;
 const outReserve = st => st?.think ? 8000 : 4500;  // 답을 쓸 자리(생각하는 단계는 더 길게)
 
 function fitsOrThrow(system, user, st) {
@@ -4171,8 +4202,18 @@ function openExport(m) {
   const qa = tk.export.startsWith('qa_');
   $('exTitle').textContent = `${tk.label.replace(/^\S+\s/, '')} → 한글 파일로 저장`;
   const guess = guessCase(c, m);
+  // 사건명을 자료에서 못 찾으면 결과물의 첫 쟁점 이름으로 중립 가칭을 만든다(표지에 "○○○ 사건"이 남지 않게. 2026-12-21 실사용 결함)
+  if (!ci.caseName && !guess.caseName) {
+    const body = [m.content || '', ...(m.parts || []).map(x => x.text || '')].join('\n');
+    const iss = [...body.matchAll(/^\s*(?:#{1,6}\s*(?:\[I\d+\]\s*)?|\[)\s*쟁점\s*\d+\s*[:：]\s*([^\]\n]{2,40})\]?\s*$/gm)].map(x => x[1].trim());
+    const first = (iss[0] || '').replace(/^(?:\d{4}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\s*\.?|\d{1,2}\s*월\s*\d{1,2}\s*일)\s*/, '').trim();
+    if (first) guess.caseName = `${first} ${new Set(iss).size > 1 ? '등 ' : '관련 '}신고`;
+  }
   $('exCaseNo').value = ci.caseNo || guess.caseNo;
   $('exCaseName').value = ci.caseName || guess.caseName;
+  // 서버가 표지 자리표시(00000000·○○○ 사건)가 남으면 저장을 거부하므로, 그 양식은 저장 창에서 먼저 입력을 받는다
+  $('exCaseNo').required = /^(?:qa_|report$|precheck$|reason$)/.test(tk.export);
+  $('exCaseName').required = /^(?:qa_|report$|precheck$)/.test(tk.export);
   const auto = (!ci.caseNo && guess.caseNo) || (!ci.caseName && guess.caseName);
   $('exQaFields').hidden = !qa;
   $('exRoleWrap').hidden = tk.export !== 'qa_reporter';

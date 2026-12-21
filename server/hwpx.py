@@ -211,13 +211,20 @@ class Doc:
         return m.group(0) if m else '<hp:tab width="2712" leader="0" type="1"/>'
 
     # ---------- 저장 ----------
+    def preview_text(self, limit=1024):
+        """Preview/PrvText.txt 용 본문 글자: 비어 있지 않은 문단마다 \\r\\n(한컴 파일과 같음), 탭은 \\t, 앞 limit 자"""
+        lines = [p[2].replace(TAB, '\t').strip(' ') for p in self.paras()]
+        return '\r\n'.join(l for l in lines if l.strip())[:limit]
+
     def save(self, out):
         # 양식의 줄 배치 정보는 원래 내용 기준이라, 내용이 바뀌면 빈 공간·겹침이 생긴다 → 모두 지우고 한글이 다시 계산하게 한다
         self.x = re.sub(r'<hp:linesegarray>.*?</hp:linesegarray>', '', self.x, flags=re.S)
         self.x = sanitize_text(self.x)
         self.files['Contents/section0.xml'] = self.x.encode('utf-8')
-        if 'Preview/PrvText.txt' in self.files:  # 미리보기 글자는 옛 양식 내용이므로 비운다
-            self.files['Preview/PrvText.txt'] = b''
+        if 'Preview/PrvText.txt' in self.files:
+            # 미리보기 글자는 옛 양식 내용이라 그대로 두면 안 맞는다 → 저장할 본문으로 다시 채운다.
+            # 0바이트면 탐색기·한글 미리보기 창이 빈 칸으로 보인다. 한컴 HWPX 와 kordoc 처럼 UTF-8, 앞 1,024자까지만 쓴다.
+            self.files['Preview/PrvText.txt'] = self.preview_text().encode('utf-8')
         # 저장 전에 만든 XML 을 모두 파싱해 본다: 깨진 파일이 "성공"으로 저장되면 한글에서 열리지 않는다
         check_xml_parts(self.files)
         out_dir = os.path.dirname(os.path.abspath(out))
@@ -361,6 +368,16 @@ def PN(ppr, cpr, text, notes):
 
 # ================= 머리말(사건 정보) =================
 
+# 표지 칸은 자리표시만 든 문단이다. 본문 인용 속 "○○○ 사건"(이미 가린 자료) 같은 글은 검사하지 않도록 문단 전체가 자리표시일 때만 본다.
+_COVER_PLACEHOLDER = re.compile(r'0{8}|○{3,} 사건|0{8} 사건 결정 이유서')
+
+
+def check_cover(d):
+    """표지의 사건번호(00000000)·사건명(○○○ 사건) 자리표시가 채운 뒤에도 남았으면 저장하지 않고 FillError.
+    양식 기본값이 실제 사건번호처럼 남은 채 제출되는 사고를 막는다(조사기록목록처럼 양식에 원래 없는 곳에는 부르지 않는다)."""
+    if any(_COVER_PLACEHOLDER.fullmatch(p[2].strip()) for p in d.paras()):
+        raise FillError('표지의 사건번호·사건명이 비어 있어요. 저장 창에서 사건번호와 사건명을 넣어 주세요.')
+
 def fill_meta(d, meta):
     no, name = meta.get('caseNo', '').strip(), meta.get('caseName', '').strip()
     inv, part = meta.get('investigator', '').strip(), meta.get('participant', '').strip()
@@ -442,6 +459,7 @@ def fill_qa(kind, qa_text, meta, out):
         xml.append(P(ppr, cpr, l, page_break=pb and not started, tab=tab))
         started = True
     d.replace_span(first[0], last[1], ''.join(xml))
+    check_cover(d)
     d.save(out)
     return out
 
@@ -584,6 +602,7 @@ def fill_report(kind, slots, meta, out, sources=None):
         h5 = next((i for i, p in enumerate(ps) if p[2].strip() == 'Ⅴ. 판단'), None)
         style = (ps[h5 + 1][3], ps[h5 + 1][4]) if h5 is not None and h5 + 1 < len(ps) else None
         _between(d, 'Ⅵ. 검토 의견 : ' + kind_txt, lambda t: t.startswith('붙임'), _body(review, r'^Ⅵ\.') + [''], 2, body_style=style)
+    check_cover(d)
     d.save(out)
     return out
 
@@ -691,6 +710,7 @@ def fill_reason(text, meta, out):
     d.replace_span(h1[0], end[1], ''.join(xml))
     # 줄 배치 정보는 지워 한글이 새 문단 길이에 맞게 자동 계산하도록 한다
     d.x = re.sub(r'<hp:linesegarray>.*?</hp:linesegarray>', '', d.x, flags=re.S)
+    check_cover(d)
     d.save(out)
     return out
 

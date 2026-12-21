@@ -738,6 +738,13 @@ function showQuestion(it, sources = []) {
     const fixed = fixExactQuotes(`"${quote}"`, sources);
     quote = fixed.replace(/^["“]+|["”]+$/g, '').replace(/[.。]\s*$/, '').trim();
   }
+  // 스캔 PDF·이미지의 문자 인식(OCR) 글은 글자가 틀리거나 문장이 끊겨 있을 수 있다. 그 자료에서 따온 말은
+  // 원문 그대로라고 내세우는 따옴표 인용 대신 "~라는 취지로" 간접 인용한다(2026-12-21 실사용 결함).
+  const key = cleanSrc.replace(/\s+/g, '');
+  const src = key ? (sources || []).find(s => typeof s === 'object' && s?.name && String(s.name).normalize('NFC').replace(/\.[a-z0-9]+$/i, '').replace(/^\d{1,2}\s*[_.-]\s*/, '').replace(/[_\s]+/g, '') === key.normalize('NFC')) : null;
+  if (src && /\[(?:스캔 PDF — 문자 인식|이미지 속 글자 — 문자 인식)/.test(String(src.text || '').slice(0, 4000))) {
+    return `${where} ${quote.replace(/["“”]/g, '')}라는 취지의 내용이 있습니다. 이에 대해 설명해 주십시오.`;
+  }
   return `${where} "${quote}"라고 기재되어 있습니다. 이에 대해 설명해 주십시오.`;
 }
 
@@ -755,6 +762,9 @@ const QA_BANNED = [
   [/거짓말|계속\s*부인|잘못을\s*인정|부당하(?:게|다고)|인정하(?:시죠|시는\s*거죠|는\s*셈)/, '결론을 전제한 질문'],
   [/(?:어떤\s*(?:기분|심정|느낌)|얼마나\s*(?:힘들|고통|무섭|불안|모욕|수치|당황)|정신적\s*충격이\s*어느\s*정도)/, '주관적 감정·묘사를 강요하는 질문'],
   [/함께\s*적어|첨부해\s*주|도\s*적어\s*주/, '덧붙인 요청'],
+  // 2026-12-21 실사용: "실격된 상황임에도", "경기 강행", "규정 위반에 대해"처럼 위반·결론을 깔고 묻는 표현(neutralizeQuestion 이 못 고친 것)
+  [/위반(?:한|했|하였|된|사실|행위)|(?:했|하였|됐|되었)음에도|임에도|인데도|강행|어긴|잘못(?:된|한)\s/, '위반·결론을 전제한 표현'],
+  [/(?:있|없|했|하였|였|었|하)는지[.?]?$|인지[.?]?$/, '메모체 어미(대면조사에서 읽을 수 있는 의문문으로)'],
 ];
 const QA_ADMIT_ONLY_RE = /인정(?:합니까|하십니까|하나요)/;
 // "인정하십니까, 부인하십니까?" 같은 중립 양자택일 확인은 결론 전제·겹질문 오탐에서 제외한다.
@@ -1254,11 +1264,34 @@ function citeRoleCompatible(part, target, sources = []) {
 }
 
 // 문·답 표지는 상태를 바꾸며 다음 표지까지 이어진다. 답을 합치면 서로 다른 답을 잇는 오인용을 놓친다.
+// 스캔 문답조서 OCR 보정(2026-12-21 실사용): 문자 인식이 "문" 표시를 놓치거나 한 줄에 붙이면 질문 글이 답 인용에 섞인다.
+// ① "문 …했나요? 답 네, …"처럼 한 줄에 붙은 문·답을 나눈다. ② 답 덩어리 다음에 문 없이 또 답이 오면,
+// 앞 답 끝의 질문 어미 줄(앞에 번호 줄이 있으면 거기부터)을 잃어버린 질문으로 떼어 낸다.
+const _QB_Q_END = /(?:나요|가요|까요|니까|습니까|입니까|세요|십시오|는지|인지)\s*[?？.]?$/;
+function _qbLines(text) {
+  const out = [];
+  for (const raw of text.normalize('NFC').split('\n')) {
+    const m = raw.match(/^(\s*(?:문|Q)(?=$|[\s\d.:)]).*?(?:나요|가요|까요|니까|습니까|입니까|세요|십시오)\s*[?？.]?)\s+((?:답|A)\s*[:：.]?\s+\S.*)$/);
+    if (m) out.push(m[1], m[2]); else out.push(raw);
+  }
+  return out;
+}
 function quoteBlocks(text) {
   const blocks = [];
   let current = null, question = '';
-  for (const raw of text.normalize('NFC').split('\n')) {
+  for (const raw of _qbLines(text)) {
     const m = raw.trim().match(/^(문|답|Q|A)(?=$|[\s\d.:)])(.*)$/);
+    if (m && /답|A/.test(m[1]) && current && current.qa && !current.ask) {
+      const ls = current.text.split('\n');
+      if (ls.length >= 2 && _QB_Q_END.test(ls[ls.length - 1])) {
+        let start = ls.length - 1;
+        for (let j = ls.length - 1; j >= Math.max(1, ls.length - 4); j--) if (/^\d{1,3}\s*[.)]\s/.test(ls[j])) { start = j; break; }
+        current.text = ls.slice(0, start).join('\n');
+        const lost = { text: stripNo(ls.slice(start).join('\n')), ask: true, qa: true, question: '' };
+        blocks.push(lost);
+        question = lost.text;
+      }
+    }
     if (m) {
       const ask = /문|Q/.test(m[1]);
       current = { text: stripNo(m[2]), ask, qa: true, question: ask ? '' : question };
@@ -4056,4 +4089,261 @@ function mergeSkillRegWarns(missingItems = [], warns = []) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };
+// ---------- 피신고인 문답조서 보강(2026-12-21 실사용 검수 결함) ----------
+// 실사용에서 나온 결함: 단체 피신고인에게 제3자 개인의 행위를 "본인이 했는지" 물음, 신고인 실명 노출,
+// 다른 날짜의 일을 한 소주제에 섞음, 메모체 질문("~있는지."), 위반을 전제한 표현, [마무리 확인]·[마무리] 중복,
+// 스캔 문답조서 OCR 에서 질문 글이 답 인용에 섞임. 모두 모델 출력 뒤 프로그램이 한 번 더 걸러 낸다(12B 가 지시를 놓쳐도 결과는 같게).
+
+// 받침 유무(조사 고르기). 한글 음절이 아니면 받침 없음으로 본다.
+const _hasJong = w => { const c = String(w || '').trim().slice(-1).charCodeAt(0); return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 > 0; };
+const _QA_LABEL_RE = /^(?:성\s*명|이\s*름|명\s*칭|기관명|단체명|법인명|상\s*호|소\s*속|직\s*위|직\s*책|직\s*급|연락처|전화(?:번호)?|휴대(?:전화|폰)|핸드폰|생년월일|주\s*소|구\s*분|개\s*인|법인\s*[·ㆍ,\/]?\s*단체|단\s*체|성별|나이|이메일|전자우편|비\s*고)$/;
+// 이름 칸 값이 이렇게 끝나면 단체·법인으로 본다(개인 이름이 이렇게 끝나는 일은 없다)
+const ORG_NAME_RE = /(?:협회|연맹|연합회|체육회|위원회|재단|법인|조합|공단|공사|회사|센터|학교|대학교?|구단|클럽|단체|협의회|사무국|사무처|본부|연구원|연구소|시청|군청|구청|도청|기관|㈜|\(주\)|주식회사|유한회사)$/;
+const _NAME_LABEL_RE = /^(?:성\s*명|이\s*름|명\s*칭|기관명|단체명|법인명|상\s*호)$/;
+
+// 신고서류(신고인 쪽 자료) 안에서 역할 칸(신고인/피신고인) 덩어리를 잘라 칸 이름→값 쌍으로 읽는다.
+// 표("| 피신고인 | 성명 | 홍길동 | 소속 | … |")와 줄("피신고인 성명: 홍길동")을 모두 받는다.
+function _partySegments(sources, which) {
+  const out = [];
+  const startRe = which === '피신고인' ? /피신고인|피진정인|피고소인/g : /(?<!피)(?:신고인|진정인|고소인)/g;
+  const stopRe = which === '피신고인'
+    ? /(?:^|\n|\|)\s*(?:(?<!피)신고인|(?<!피)진정인|신고\s*내용|신고\s*취지|사건\s*개요|피해\s*내용|신고\s*사항|내\s*용)\s*(?:\||\n|[:：])/
+    : /(?:^|\n|\|)\s*(?:피신고인|피진정인|피고소인|신고\s*내용|신고\s*취지|사건\s*개요|피해\s*내용|신고\s*사항|내\s*용)\s*(?:\||\n|[:：])/;
+  for (const s of sources || []) {
+    const nm = String(s?.name || '').normalize('NFC');
+    if (!/신고서|진정서|민원|고소장/.test(nm) && !(s?.role === '신고인' && /신고|진정/.test(nm))) continue;
+    const tx = String(s?.text || '').normalize('NFC');
+    for (const m of tx.matchAll(startRe)) {
+      const rest = tx.slice(m.index + m[0].length, m.index + m[0].length + 500);
+      const stop = rest.search(stopRe);
+      const seg = stop >= 0 ? rest.slice(0, stop) : rest;
+      // 본문 문장 속 "피신고인은 …"이 아니라 칸이어야 한다: 바로 뒤가 칸 구분자·이름표·줄바꿈
+      if (!/^\s*(?:\||[:：]|\n|(?:성\s*명|이\s*름|명\s*칭|소\s*속|구\s*분|개\s*인|법인|단체))/.test(rest)) continue;
+      const toks = seg.split(/[|\n:：]+/).map(t => t.replace(/[*_]+/g, '').trim()).filter(Boolean);
+      const pairs = [];
+      for (let i = 0; i < toks.length; i++) {
+        if (_QA_LABEL_RE.test(toks[i])) {
+          const v = toks[i + 1] && !_QA_LABEL_RE.test(toks[i + 1]) ? toks[i + 1] : '';
+          pairs.push([toks[i].replace(/\s+/g, ''), v]);
+          if (v) i++;
+        } else if (i === 0) pairs.push(['', toks[i]]);
+      }
+      out.push(pairs);
+      if (out.length >= 4) break;
+    }
+  }
+  return out;
+}
+
+// 1) 피신고인 유형: 'organization'(협회·단체·법인 등) 또는 'individual'. 사용자가 요청에 적으면 그것을 따른다.
+function respondentProfile(sources = [], userText = '') {
+  const u = String(userText || '').normalize('NFC');
+  if (/피신고인(?:은|이)?\s*(?:개인|사람)(?:이|입니다|임|$)/.test(u)) return { type: 'individual', name: '', why: '요청 글' };
+  const said = u.match(/피신고인(?:은|이)?\s*(?:[^\s,.]{2,30}?)?\s*(?:단체|협회|법인|기관)(?=이|입니다|임|$)/);
+  if (said) return { type: 'organization', name: said[0].replace(/^피신고인(?:은|이)?\s*/, '').trim(), why: '요청 글' };
+  for (const pairs of _partySegments(sources, '피신고인')) {
+    for (const [label, v] of pairs) {
+      const val = String(v || '').replace(/\s+/g, ' ').trim();
+      if (!val || /^(?:○+|-+|없음|해당\s*없음|\(?\s*\)?)$/.test(val)) continue;
+      if (/^(?:법인[·ㆍ,\/]?단체|단체|기관명|단체명|법인명|상호)$/.test(label)) return { type: 'organization', name: val, why: `신고서 피신고인란 ${label}` };
+      if ((!label || _NAME_LABEL_RE.test(label)) && ORG_NAME_RE.test(val.replace(/\s*\(.*\)$/, ''))) return { type: 'organization', name: val, why: '신고서 피신고인 이름 칸' };
+    }
+  }
+  return { type: 'individual', name: '', why: '' };
+}
+
+// 2) 신고인 식별정보: 이름·소속·연락처·생년월일. 피신고인 문답조서에 나오면 안 된다.
+function reporterIdentifiers(sources = []) {
+  const names = new Set(), affiliations = new Set(), phones = new Set(), births = new Set();
+  const okName = n => /^[가-힣]{2,4}$/.test(n) && !ROLE_WORD_RE.test(n) && !/^(?:피신고인|신고인|본인|없음|미상|익명)$/.test(n);
+  try { for (const [n, role] of partyRoleNames(sources)) if (role === '신고인' && okName(n)) names.add(n); } catch (e) { /* 이름 추정 실패는 칸 읽기로 보완 */ }
+  try { for (const n of _complaintPartyNames(sources).rep) if (okName(n)) names.add(n); } catch (e) { /* 위와 같음 */ }
+  // 피신고인 칸의 이름·소속은 신고인 것으로 잘못 잡혀도 가리지 않는다(같은 팀이면 소속이 같다)
+  const resAff = new Set(), resNames = new Set();
+  for (const pairs of _partySegments(sources, '피신고인')) for (const [label, v] of pairs) {
+    if (/^소속$/.test(label) && v) resAff.add(v.replace(/\s+/g, ''));
+    if ((!label || _NAME_LABEL_RE.test(label)) && v) resNames.add(v.trim());
+  }
+  for (const n of resNames) names.delete(n);
+  for (const pairs of _partySegments(sources, '신고인')) {
+    for (const [label, v] of pairs) {
+      const val = String(v || '').trim();
+      if (!val || /^(?:○+|-+|없음|해당\s*없음)$/.test(val)) continue;
+      if ((!label || _NAME_LABEL_RE.test(label)) && okName(val)) { if (!resNames.has(val)) names.add(val); }
+      else if (/^소속$/.test(label) && val.length >= 2 && !resAff.has(val.replace(/\s+/g, '')) && ![...resAff].some(a => a && (a.includes(val.replace(/\s+/g, '')) || val.replace(/\s+/g, '').includes(a)))) affiliations.add(val);
+      else if (/^(?:연락처|전화(?:번호)?|휴대(?:전화|폰)|핸드폰)$/.test(label) && /\d{3,4}\D?\d{4}/.test(val)) phones.add(val);
+      else if (/^생년월일$/.test(label) && /\d/.test(val)) births.add(val);
+    }
+  }
+  return { names: [...names], affiliations: [...affiliations], phones: [...phones], births: [...births] };
+}
+
+const _NAME_JOSA = '(?:에게서|에게|께서는|께서|한테|으로|이랑|랑|이는|이가|은|는|이|가|을|를|의|와|과|도|만|로|께|에)';
+// "신고인"(받침 있음) 뒤에 맞는 조사로 바꾼다
+const _JOSA_AFTER_JONG = { '가': '이', '는': '은', '를': '을', '와': '과', '로': '으로', '랑': '이랑', '이가': '이', '이는': '은' };
+const _escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const _PHONE_RE = /(?<!\d)(?:0\d{1,2})[-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)/g;
+const _RRN_RE = /(?<!\d)\d{6}\s?-\s?[1-4]\d{6}(?!\d)/g;
+
+// 신고인 이름 → "신고인"(조사 맞춤), 소속·연락처·생년월일·주민등록번호 → "(… 생략)". 바꾼 횟수를 함께 돌려준다.
+function maskReporterIdentity(text, ids = {}) {
+  let out = String(text || ''), changes = 0;
+  const names = [...(ids.names || [])].filter(Boolean).sort((a, b) => b.length - a.length);
+  for (const n of names) {
+    const re = new RegExp(`(?<![가-힣])${_escRe(n)}(?:\\s*(?:${PERSON_TITLE}|님))?(${_NAME_JOSA})?(?![가-힣])`, 'g');
+    out = out.replace(re, (whole, josa) => { changes++; return '신고인' + (josa ? (_JOSA_AFTER_JONG[josa] || josa) : ''); });
+  }
+  for (const a of [...(ids.affiliations || [])].sort((x, y) => y.length - x.length)) {
+    const re = new RegExp(_escRe(a).replace(/\\?\s+/g, '\\s*'), 'g');
+    out = out.replace(re, () => { changes++; return '(소속 생략)'; });
+  }
+  const digits = s => String(s).replace(/\D/g, '');
+  const birthDigits = (ids.births || []).map(digits).filter(d => d.length >= 6);
+  out = out.replace(_RRN_RE, () => { changes++; return '(주민등록번호 생략)'; });
+  out = out.replace(_PHONE_RE, m => { changes++; return '(연락처 생략)'; });
+  if (birthDigits.length) {
+    out = out.replace(/(?<!\d)(?:19|20)?\d{2}\s*[.\-/년]\s*\d{1,2}\s*[.\-/월]\s*\d{1,2}\s*[.일]?/g, m => {
+      const d = digits(m);
+      if (d.length >= 6 && birthDigits.some(b => b === d || b.endsWith(d) || d.endsWith(b))) { changes++; return '(생년월일 생략)'; }
+      return m;
+    });
+  }
+  return { text: out, changes };
+}
+
+// 가린 뒤에도 남은 신고인 식별정보(저장 잠금 대상)
+function reporterLeaks(text, ids = {}) {
+  const t = String(text || ''), leaks = [];
+  for (const n of ids.names || []) {
+    const bounded = new RegExp(`(?<![가-힣])${_escRe(n)}`).test(t);
+    if (bounded || (n.length >= 3 && t.includes(n))) leaks.push({ kind: '신고인 이름', value: n });
+  }
+  for (const a of ids.affiliations || []) if (a && t.replace(/\s+/g, '').includes(a.replace(/\s+/g, ''))) leaks.push({ kind: '신고인 소속', value: a });
+  if ((t.match(_PHONE_RE) || []).length) leaks.push({ kind: '연락처', value: t.match(_PHONE_RE)[0] });
+  if ((t.match(_RRN_RE) || []).length) leaks.push({ kind: '주민등록번호', value: '(가림)' });
+  return leaks;
+}
+
+// 6) 메모체 질문("~있는지.", "~경위가 무엇인지.")을 대면조사에서 바로 읽을 수 있는 의문문으로 바꾼다.
+const SPOKEN_END_RE = /(?:나요|가요|까요|니까|습니까|입니까|세요|십시오|주세요|바랍니다|해요|인가요|던가요)$/;
+function toSpokenQuestion(q) {
+  const raw = String(q || '').trim();
+  if (!raw) return raw;
+  const quotes = [];
+  let s = raw.replace(/["“][^"”\n]*["”]|['‘][^'’\n]*['’]/g, m => { quotes.push(m); return `\uE000${quotes.length - 1}\uE001`; });
+  const restore = x => x.replace(/\uE000(\d+)\uE001/g, (_, i) => quotes[+i] || '');
+  const endPunct = (s.match(/[.?？。!]+$/) || [''])[0];
+  let body = s.slice(0, s.length - endPunct.length).trim();
+  if (SPOKEN_END_RE.test(body)) return raw;
+  body = body.replace(/\s*(?:여부\s*)?(?:확인|확인\s*필요)$/, '').trim();
+  let out = '';
+  if (/(?:이유|경위|과정|사유|내용|근거|방법|시점|상황|목적|배경|기준|절차)(?:가|이)\s*무엇인지(?:\s*여부)?$/.test(body)) {
+    out = body.replace(/(이유|경위|과정|사유|내용|근거|방법|시점|상황|목적|배경|기준|절차)(?:가|이)\s*무엇인지(?:\s*여부)?$/, (_, w) => w + (_hasJong(w) ? '은' : '는') + ' 무엇인가요');
+  } else if (/어떤지(?:\s*여부)?$/.test(body)) out = body.replace(/어떤지(?:\s*여부)?$/, '어떤가요');
+  else if (/인지(?:\s*여부)?$/.test(body)) out = body.replace(/인지(?:\s*여부)?$/, '인가요');
+  else if (/[가-힣]는지(?:\s*여부)?$/.test(body)) out = body.replace(/는지(?:\s*여부)?$/, '나요');
+  else if (/[가-힣]한지(?:\s*여부)?$/.test(body)) out = body.replace(/한지(?:\s*여부)?$/, '한가요');
+  else if (/[가-힣]던지(?:\s*여부)?$/.test(body)) out = body.replace(/던지(?:\s*여부)?$/, '던가요');
+  else if (/\s여부$/.test(body)) out = body.replace(/\s*여부$/, ' 여부를 말씀해 주세요');
+  else if (/(?:이유|경위|과정|사유|내용|근거|방법|시점|상황|목적|배경|기준|절차|사실|조치|역할|관계|입장|의견|계획)$/.test(body)) out = body + (_hasJong(body) ? '을' : '를') + ' 말씀해 주세요';
+  if (!out) return raw;
+  const end = /[?？]/.test(endPunct) ? '?' : endPunct ? '.' : (/주세요$/.test(out) ? '.' : '?');
+  return restore(out) + end;
+}
+
+// 6) 위반·결론을 전제한 표현을 중립 표현으로 바꾼다(따옴표 안 원문 인용은 건드리지 않는다). 바꾸지 못한 것은 lintQA 가 알린다.
+const QA_NEUTRAL_REWRITES = [
+  [/강행(하|했|한|할|된|되|해|을)/g, '진행$1'],
+  [/(상황|상태|시점|때|중)(?:임에도|이었음에도|였음에도|인데도|이었는데도|였는데도)(?:\s*불구하고)?/g, '$1에서'],
+  [/(?:해당\s*)?(규정|기준|지침|요강|규칙)\s*위반(?:\s*(?:사실|행위|여부))?\s*(?:에\s*대(?:해서|해|하여)|과\s*관련하여|와\s*관련하여)/g, '해당 $1 적용에 대해'],
+];
+function neutralizeQuestion(q) {
+  const quotes = [];
+  let s = String(q || '').replace(/["“][^"”\n]*["”]|['‘][^'’\n]*['’]/g, m => { quotes.push(m); return `\uE000${quotes.length - 1}\uE001`; });
+  const before = s;
+  for (const [re, to] of QA_NEUTRAL_REWRITES) s = s.replace(re, to);
+  s = s.replace(/\s{2,}/g, ' ').trim();
+  return { text: s.replace(/\uE000(\d+)\uE001/g, (_, i) => quotes[+i] || ''), changed: s !== before };
+}
+
+// 6) 이어지는 소주제 이름이 겹치면([마무리 확인] 다음 [마무리]) 하나로 합친다. 짧은 이름을 남긴다.
+function mergeDupSections(text) {
+  const conv = body => {
+    const secs = [];
+    let cur = { head: null, lines: [] };
+    for (const line of body.split('\n')) {
+      const h = line.trim().match(/^\[(.+)\]$/);
+      if (h) { secs.push(cur); cur = { head: h[1].trim(), lines: [] }; } else cur.lines.push(line);
+    }
+    secs.push(cur);
+    const key = h => String(h || '').replace(/\s+/g, '').replace(/(?:확인|사항|및|관련|기타|부분|등)/g, '');
+    const out = [];
+    for (const s of secs) {
+      const prev = out[out.length - 1];
+      if (prev && prev.head && s.head && key(prev.head) && key(prev.head) === key(s.head)) {
+        prev.head = prev.head.length <= s.head.length ? prev.head : s.head;
+        prev.lines = prev.lines.filter(l => l.trim()).concat(s.lines);
+        continue;
+      }
+      out.push(s);
+    }
+    return out.map(s => (s.head ? [`[${s.head}]`] : []).concat(s.lines).join('\n')).join('\n').replace(/\n{3,}/g, '\n\n');
+  };
+  const t = String(text || '');
+  if (/```/.test(t)) return t.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, body) => '```text\n' + conv(body) + '```');
+  return conv(t);
+}
+
+// 3) 한 소주제 안에 서로 다른 날짜가 섞였는지(다른 날 일을 같은 날 일처럼 묻는 것 방지). 알리기만 한다.
+function mixedDateSections(text) {
+  const warn = [];
+  let sec = '', dates = new Set();
+  const flush = () => { if (sec && dates.size >= 2) warn.push(`[${sec}] 서로 다른 날짜(${[...dates].join(', ')})가 한 소주제에 함께 나와요 — 다른 날 일이면 소주제를 나눠 주세요`); };
+  const md = l => {
+    const out = [];
+    for (const m of l.matchAll(/(?:(\d{4})\s*[.년]\s*)?(\d{1,2})\s*(?:\.|월)\s*(\d{1,2})\s*(?:\.|일)/g)) {
+      const mo = +m[2], d = +m[3];
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) out.push(`${mo}. ${d}.`);
+    }
+    return out;
+  };
+  for (const raw of String(text || '').replace(/```[^\n]*/g, '').split('\n')) {
+    const l = raw.trim();
+    const h = l.match(/^\[(.+)\]$/) || l.match(/^#{1,6}\s*(?:\[I\d+\]\s*)?(.+)$/);
+    if (h) { flush(); sec = /쟁점|신고\s*요지/.test(h[1]) ? h[1].trim() : ''; dates = new Set(sec ? md(sec) : []); continue; }
+    if (sec && /^문\s/.test(l)) md(l.replace(/["“][^"”\n]*["”]/g, ' ')).forEach(x => dates.add(x));
+  }
+  flush();
+  return warn;
+}
+
+// 1) 단체 피신고인인데 출석자 본인의 행위를 묻는 질문을 찾는다(알리기만 한다).
+function orgSubjectLint(text) {
+  const warn = [];
+  for (const raw of String(text || '').replace(/```[^\n]*/g, '').split('\n')) {
+    const m = raw.trim().match(/^문\s+(?:\d{1,3}\.\s+)?(.+)$/);
+    if (!m) continue;
+    const q = m[1].replace(/["“][^"”\n]*["”]/g, ' 인용문 ');
+    if (/(?:^|\s)(?:본인|진술인)(?:이|께서)\s*(?:직접\s*)?[^?？]{0,40}(?:했|하였|말했|말하였|지시|발언|진행)/.test(q) && !/직위|담당\s*업무|소속|출석|관계/.test(q)) warn.push(`"${m[1].slice(0, 40)}…" — 피신고인이 단체인데 출석자 본인의 행위로 물어요(단체·사무국 관점으로 바꿔 주세요)`);
+  }
+  return warn;
+}
+
+// 문답조서 최종 정리: 질문 어미·전제 표현·소주제 중복·신고인 신원. app.js 와 시험이 같은 함수를 쓴다.
+function finishQA(text, { ids = null } = {}) {
+  let spoken = 0, neutral = 0;
+  const fixLine = line => {
+    const m = line.match(/^(\s*문\s+(?:\d{1,3}\.\s+)?)(.+)$/);
+    if (!m) return line;
+    let q = m[2];
+    const n = neutralizeQuestion(q); if (n.changed) { neutral++; q = n.text; }
+    const sp = toSpokenQuestion(q); if (sp !== q) { spoken++; q = sp; }
+    return m[1] + q;
+  };
+  let out = mergeDupSections(String(text || '').split('\n').map(fixLine).join('\n'));
+  let masked = 0;
+  if (ids) { const r = maskReporterIdentity(out, ids); out = r.text; masked = r.changes; }
+  return { text: out, spoken, neutral, masked, leaks: ids ? reporterLeaks(out, ids) : [] };
+}
+
+if (typeof module !== 'undefined') module.exports = { respondentProfile, reporterIdentifiers, maskReporterIdentity, reporterLeaks, toSpokenQuestion, neutralizeQuestion, mergeDupSections, mixedDateSections, orgSubjectLint, finishQA, quoteBlocks, partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };

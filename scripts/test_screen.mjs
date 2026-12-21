@@ -438,6 +438,56 @@ t('R04(e50fe10): 이유문(reason) 후속 대화에서 ■ 제목이 없어도 �
   assert.ok(mByBody.check.b.some(x => x.kind === '답에서 찾지 못한 인정'), JSON.stringify(mByBody.check.b));
 });
 
+/* ---------- 피신고인 문답조서: 2026-12-21 실사용 검수 결함(단체 주어·신고인 신원·메모체·전제 표현·소주제 중복·객관자료 우선) ---------- */
+const RESP_CASE = [
+  { name: '신고서.txt', role: '신고인', text: '| 신고인 | 성명 | 이가람 | 생년월일 | 1999. 3. 4. |\n| | 소속 | 가상시청 | 연락처 | 010-1234-5678 |\n| 피신고인 | 명칭 | 가상체육협회 | 소속 | 해당 없음 |\n신고 내용: 2099. 9. 11. 가상대회에서 이가람 선수가 실격된 상황임에도 경기가 강행되었습니다.' },
+  { name: '신고인_문답조서.txt', role: '신고인', text: '진술인: 이가람\n문 그날 무슨 일이 있었나요?\n답 실격 판정 뒤에도 경기가 계속 진행되었습니다.' },
+  { name: '가상협회_결과보고서.txt', role: '기관 회신', text: '대회명: 가상대회\n특이사항: 없음\n경기 진행 결정: 운영위원회' },
+];
+const RESP_MEMO = `신고 요지: 피신고인 단체가 2099. 9. 11. 가상대회에서 이가람 선수가 실격된 뒤에도 경기를 진행하였다는 내용으로 접수되었습니다.
+#### 쟁점 1: 2099. 9. 11. 가상대회 경기 운영
+- 신고 내용 요지: 신고인 주장
+- 다른 부분: 없음
+- 유리할 수 있는 설명: 없음
+- 묻지 말 것: 없음
+- 물을 것:
+  1. 단체가 그날 경기 진행을 결정한 사실이 있는지
+  2. 그렇게 결정한 경위가 무엇인지
+- 제시할 자료:
+  - 신고서.txt: "이가람 선수가 실격된 상황임에도 경기가 강행되었습니다"
+  - 가상협회_결과보고서.txt: "특이사항: 없음"`;
+const RESP_QS = '[SEC_1]\n문 단체가 그날 경기 진행을 결정한 사실이 있는지.\n문 실격된 상황임에도 이가람 선수의 경기를 강행한 경위가 무엇인지.';
+async function runRespondent(userText = '피신고인 문답조서 작성해줘') {
+  const s = await open({ model: ask => (/\[SEC_1\]/.test(ask) ? RESP_QS : /질문 설계 메모만/.test(ask) ? RESP_MEMO : '') });
+  s.ctx.__docs = RESP_CASE.map(d => ({ ...d }));
+  s.run(`taskSel = 'qa_respondent'; $('task').value = 'qa_respondent'; newChat(); pending = __docs; renderPending(); send(${JSON.stringify(userText)});`);
+  await until(() => !s.run('controller') && s.run('current().messages.at(-1).role') === 'assistant', '피신고인 문답조서가 끝나지 않음: ' + s.$('msgs').textContent.slice(-300));
+  return { s, m: s.run('current().messages.at(-1)') };
+}
+t('피신고인 문답(단체): 질문 주어·신고인 신원·질문 어미·전제 표현·마무리 중복·객관자료 순서를 고친다', async () => {
+  const { s, m } = await runRespondent();
+  const qa = m.parts.at(-1).text;
+  const asks = s.calls.map(c => c.messages.at(-1).content);
+  assert.ok(asks.some(a => /피신고인이 단체다/.test(a) && /가상체육협회/.test(a)), '단체 피신고인 지시가 모델에 가지 않음');
+  assert.doesNotMatch(qa, /이가람|010-1234-5678|가상시청/, '신고인 신원이 남음: ' + qa);
+  assert.match(qa, /단체가 그날 경기 진행을 결정한 사실이 있나요\./);
+  assert.match(qa, /실격된 상황에서 신고인의 경기를 진행한 경위는 무엇인가요\./);
+  assert.doesNotMatch(qa, /있는지\.|무엇인지\./, '메모체 어미가 남음');
+  assert.equal((qa.match(/^#### 마무리/gm) || []).length, 1, '마무리 소주제가 하나가 아님: ' + qa);
+  assert.doesNotMatch(qa, /마무리 확인/);
+  assert.match(qa, /출석자 지위·단체 업무/);
+  assert.match(qa, /단체 차원에서 사실 확인이나 재발 방지/);
+  const showAt = k => qa.indexOf(k);
+  assert.ok(showAt('제출된 가상협회 결과보고서에는') >= 0 && showAt('제출된 가상협회 결과보고서에는') < showAt('접수된 신고 내용에는 "'), '객관 자료가 신고 내용보다 먼저 제시되지 않음: ' + qa);
+  assert.ok(!m.check.b.some(x => x.kind === '신고인 신원 노출'), JSON.stringify(m.check.b));
+  assert.ok(!m.check.b.some(x => x.kind === '인용'), '신고인 이름을 가린 인용이 원문 불일치로 잠김: ' + JSON.stringify(m.check.b));
+  assert.ok(s.$('msgs').textContent.includes('피신고인을 단체(가상체육협회)로 보고'), '단체 판별 안내가 보이지 않음');
+});
+t('피신고인 문답: 요청 글에 "피신고인은 개인"이라고 적으면 단체 지시를 넣지 않는다', async () => {
+  const { s } = await runRespondent('피신고인은 개인입니다. 피신고인 문답조서 작성해줘');
+  assert.ok(!s.calls.some(c => /피신고인이 단체다/.test(c.messages.at(-1).content)));
+});
+
 let pass = 0;
 for (const [name, fn] of tests) {
   try {

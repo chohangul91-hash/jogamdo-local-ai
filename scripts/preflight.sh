@@ -340,11 +340,13 @@ node "$ROOT/scripts/test_gates.mjs" >/dev/null || { echo "  [실패] 게이트�
 node "$ROOT/scripts/test_review_20261215.mjs" "$ROOT" >/dev/null || { echo "  [실패] 2026-12-15 리뷰 결함 회귀 시험(scripts/test_review_20261215.mjs)" >&2; exit 1; }
 node "$ROOT/scripts/test_review_20261216.mjs" "$ROOT" >/dev/null || { echo "  [실패] 2026-12-16 리뷰 결함 회귀 시험(scripts/test_review_20261216.mjs)" >&2; exit 1; }
 node "$ROOT/scripts/test_stall.mjs" "$ROOT" >/dev/null || { echo "  [실패] 멈춤 감지 시험(scripts/test_stall.mjs)" >&2; exit 1; }
+node "$ROOT/scripts/test_qa_respondent.mjs" >/dev/null || { echo "  [실패] 피신고인 문답조서 보강 시험(scripts/test_qa_respondent.mjs)" >&2; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_ocr_clean.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 스캔 글자 정제 시험(scripts/test_ocr_clean.py)" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_review_20261217.py" "$ROOT" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 2026-12-17 리뷰 결함 회귀 시험(scripts/test_review_20261217.py)" >&2; exit 1; }
 # 위 시험들은 checks.js·gates.js 의 함수만 본다. 그 함수를 실제 단추에 연결하는 web/app.js 는 화면을 열어서 본다
 SCREEN_OUT="$(node "$ROOT/scripts/test_screen.mjs" "$ROOT" 2>&1)" || { echo "$SCREEN_OUT" | grep -v '^\[ok\]' | sed 's/^/  /' >&2; echo "  [실패] 화면 시험(scripts/test_screen.mjs)" >&2; exit 1; }
 python3 -I -B "$ROOT/scripts/test_bundle.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 번들 산출물·잠금 파일 검사기 시험(scripts/test_bundle.py)" >&2; exit 1; }
-echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(틀린 값·맞는 값 묶음, 진술 주체) + 인용 조문(다른 법·삭제 조문) + 인정 문구(부인을 인정으로 바꾸지 않음) + 게이트 G0~G7 실패 경로 + 멈춤 감지(첫 글자 전 시간 제한 없음·엔진 생존 확인) + 화면(저장 잠금 연결) + 번들·잠금 파일 검사기 시험 통과"
+echo "  OK: 대화 기록 저장(백업 3세대·rev·급감 거절·413) + HWPX 제어문자·양식 검증·압축 폭탄 + 원문 대조(틀린 값·맞는 값 묶음, 진술 주체) + 인용 조문(다른 법·삭제 조문) + 인정 문구(부인을 인정으로 바꾸지 않음) + 게이트 G0~G7 실패 경로 + 멈춤 감지(첫 글자 전 시간 제한 없음·엔진 생존 확인) + 피신고인 문답(단체 주어·신고인 가리기·질문 어미·전제 표현·소주제 중복·OCR 문답 분리) + 스캔 글자 정제 + 화면(저장 잠금 연결) + 번들·잠금 파일 검사기 시험 통과"
 
 echo ""
 echo "✅ 모든 배포 전 점검(8/8)을 통과했습니다!"
