@@ -131,7 +131,7 @@ Step '6/7 단위·회귀 시험(윈도우 호환분)' {
         if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 80 | Write-Host; throw "시험 실패: scripts\$t" }
     }
     $nodeTests = @('test_verifier.mjs', 'test_admission.mjs', 'test_gates.mjs',
-                   'test_review_20261215.mjs', 'test_review_20261216.mjs', 'test_screen.mjs')
+                   'test_review_20261215.mjs', 'test_review_20261216.mjs', 'test_stall.mjs', 'test_screen.mjs')
     foreach ($t in $nodeTests) {
         Write-Host "  -- scripts\$t"
         node "scripts\$t" $Root

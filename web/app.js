@@ -2004,7 +2004,12 @@ function looping(text) {
   for (const l of lines) { n.set(l, (n.get(l) || 0) + 1); if (n.get(l) >= 3) return true; }
   return false;
 }
-const STALL_FIRST = 25 * 60e3, STALL_NEXT = 5 * 60e3;  // 첫 글자까지(긴 자료 읽기) / 글자 사이 최대 대기
+// 멈춤 감지. 첫 글자 전(모델 올리기·긴 자료 읽기)에는 시간으로 끊지 않는다: 12b 같은 큰 모델은 CPU에서 읽기만 25분을 넘길 수 있다.
+// 대신 ALIVE_EVERY마다 엔진(Ollama·llama-server)에 살아 있는지 묻고, ALIVE_MISS번 연달아 답이 없을 때만 끊는다.
+// 엔진은 읽는 동안에도 바로 답한다(12b-it-qat로 6,746토큰을 읽는 동안 46번 물어 모두 0.02초 안에 답함, 2026-12-21).
+// 답이 오기만 하면(404 포함) 살아 있는 것으로 본다. llama-server에는 /api/version이 없을 수 있다.
+// 글자가 나오기 시작한 뒤에는 STALL_NEXT 동안 새 글자가 없을 때 끊는다.
+const STALL_NEXT = 5 * 60e3, ALIVE_EVERY = 15e3, ALIVE_MISS = 4, ALIVE_WAIT = 10e3;
 
 async function streamOnce(messages, tools, bubble, opts = {}) {
   const body = { model: $('model').value, think: !!opts.think, stream: true, messages };
@@ -2062,14 +2067,32 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
     if (!content && looping(thinking.slice(-3000))) { stalled = '생각이 같은 내용을 되풀이해서 끊었어요'; return 'stall'; }
     return '';
   };
-  // 진행 표시와 멈춤 감지: fetch 응답 헤더 대기 단계부터 감시해 서버가 무응답일 때도 STALL_FIRST 안에 끊는다
+  // 진행 표시와 멈춤 감지: fetch 응답 헤더 대기 단계부터 감시한다.
+  // 첫 글자 전에는 엔진 생존만 확인해(서버 무응답이면 약 1분 안에 끊는다) 모델 크기·자료 길이와 상관없이 기다린다.
+  let misses = 0, probing = false, finished = false;
+  const stop = why => {
+    if (finished || stalled) return;
+    stalled = why;
+    reqAbort.abort();
+    reader?.cancel().catch(() => {});
+  };
+  const probeAlive = () => {
+    probing = true;
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), ALIVE_WAIT);
+    fetch(OLLAMA + '/api/version', { signal: ac.signal, cache: 'no-store' })
+      .then(() => { misses = 0; }, () => { misses++; })
+      .finally(() => {
+        clearTimeout(tm);
+        probing = false;
+        if (!last && misses >= ALIVE_MISS) stop(`AI 엔진이 ${Math.round(ALIVE_MISS * ALIVE_EVERY / 60e3)}분 넘게 응답하지 않았어요`);
+      });
+  };
   const watch = setInterval(() => {
     const now = Date.now();
-    if (!last && now - t0 > STALL_FIRST) stalled = `${Math.round(STALL_FIRST / 60e3)}분 동안 응답이 시작되지 않았어요`;
-    else if (last && now - last > STALL_NEXT) stalled = `${Math.round(STALL_NEXT / 60e3)}분 동안 새 글자가 나오지 않았어요`;
-    if (stalled) { reqAbort.abort(); reader?.cancel().catch(() => {}); return; }
+    if (last && now - last > STALL_NEXT) return stop(`${Math.round(STALL_NEXT / 60e3)}분 동안 새 글자가 나오지 않았어요`);
+    if (!last && !probing) probeAlive();
     if (!content && !thinking) bubble.innerHTML = typingHtml(`자료를 읽는 중 (${Math.floor((now - t0) / 60e3)}분째)`);
-  }, 15e3);
+  }, ALIVE_EVERY);
   try {
     const r = await fetch(OLLAMA + '/api/chat', { method: 'POST', signal: reqAbort.signal, body: JSON.stringify(body) });
     if (!r.ok) throw new Error((await r.text()) || r.statusText);
@@ -2128,6 +2151,7 @@ async function streamOnce(messages, tools, bubble, opts = {}) {
   } catch (e) {
     if (!stalled && !(endedEarly && e?.name === 'AbortError')) throw e;
   } finally {
+    finished = true;
     clearInterval(watch);
     controller?.signal?.removeEventListener('abort', onUserAbort);
   }
