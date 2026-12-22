@@ -1,4 +1,9 @@
 #!/bin/zsh
+# 실행 파일이 스크립트인 앱(조감도.app)은 애플 칩 맥에서도 인텔용(Rosetta)으로 뜬다. 그대로 켜면 엔진도 인텔용으로 떠서
+# GPU 를 찾지 못하고 CPU 로만 돌아 수십 배 느려진다(2026-12-22 확인). 그래서 애플 칩용으로 다시 연다
+if [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+  exec /usr/bin/arch -arm64 /bin/zsh "$0" "$@"
+fi
 setopt null_glob
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 # Ollama 서버와 조감도 웹서버를 (꺼져 있으면) 함께 켠다

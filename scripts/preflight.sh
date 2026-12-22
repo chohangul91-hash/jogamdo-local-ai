@@ -138,6 +138,12 @@ for rel, line in (('launch.sh', 'export OLLAMA_NO_CLOUD=1'), ('win/start.ps1', "
         sys.stderr.write('  [실패] %s 에 %s 가 없습니다(Ollama 가 켜질 때 바깥에 접속함)\n' % (rel, line))
         sys.exit(1)
 print('  OK: Ollama 를 켜는 세 곳 모두 OLLAMA_NO_CLOUD=1')
+# 스크립트로 된 앱은 애플 칩 맥에서 인텔용(Rosetta)으로 떠, 엔진이 GPU 를 못 쓰고 수십 배 느려진다(2026-12-22 실측). 엔진을 켜기 전에 애플 칩용으로 다시 열어야 한다.
+la = open(os.path.join(root, 'launch.sh'), encoding='utf-8').read()
+if not 0 < la.find('sysctl.proc_translated') < la.find('exec /usr/bin/arch -arm64') < la.find('OLLAMA_BIN='):
+    sys.stderr.write('  [실패] launch.sh 가 엔진을 켜기 전에 애플 칩용으로 다시 열지 않습니다(GPU 를 못 써 매우 느려짐)\n')
+    sys.exit(1)
+print('  OK: launch.sh 는 인텔용으로 떠도 애플 칩용으로 다시 열어 GPU 를 쓴다')
 PY
 
 echo "=== [5/8] 양식 보관함 등록·출력 왕복 스모크 테스트 ==="
