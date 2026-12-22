@@ -154,6 +154,8 @@ function mdInline(s) {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
 }
+// 번호 목록. "2. 18. 회의에서", "2099. 3. 5. 접수"처럼 날짜로 시작하는 줄은 목록이 아니다("1. 12. 4. 결제"는 1번 항목)
+const MD_NUM = /^\s*(?!(?:\d{4}\.\s*)?\d{1,2}\.\s*\d{1,2}\.(?!\s*\d{1,2}\.))\d+[.)]\s+/;
 function mdBlock(raw) {
   const lines = raw.replace(/\r/g, '').split('\n');
   const out = [];
@@ -204,10 +206,10 @@ function mdBlock(raw) {
       out.push('<ul>' + items.join('') + '</ul>');
       continue;
     }
-    if (/^\s*\d+[.)]\s+/.test(l)) {
+    if (MD_NUM.test(l)) {
       const startNum = parseInt(l.match(/^\s*(\d+)[.)]\s+/)[1], 10);
       const items = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) items.push('<li>' + mdInline(lines[i++].replace(/^\s*\d+[.)]\s+/, '')) + '</li>');
+      while (i < lines.length && MD_NUM.test(lines[i])) items.push('<li>' + mdInline(lines[i++].replace(MD_NUM, '')) + '</li>');
       out.push(`<ol${startNum > 1 ? ` start="${startNum}"` : ''}>` + items.join('') + '</ol>');
       continue;
     }
@@ -215,7 +217,7 @@ function mdBlock(raw) {
     while (i < lines.length && lines[i].trim() &&
       !/^(#{1,6})\s+/.test(lines[i]) && !/^\s*[-*_]{3,}\s*$/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) && !/^\s*[-*•]\s+/.test(lines[i]) &&
-      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+      !MD_NUM.test(lines[i]) &&
       !(lines[i].includes('|') && i + 1 < lines.length && isSep(lines[i + 1]))) {
       para.push(mdInline(lines[i++]));
     }
@@ -639,6 +641,7 @@ function renderList() {
     if (t === 'precheck') return ['사전', 'precheck'];
     if (t === 'reason') return ['이유문', 'reason'];
     if (t === 'room') return ['조사실', 'qa'];
+    if (t === 'polish') return ['초안', 'report'];
     return ['대화', 'chat'];
   };
   list.forEach(c => {
@@ -646,7 +649,7 @@ function renderList() {
     const on = c.id === currentId;
     el.className = 'chat-item' + (on ? ' active' : '');
     el.dataset.id = c.id;
-    const [tagLabel, tagKind] = chatTagOf(c.room ? 'room' : c.task);
+    const [tagLabel, tagKind] = chatTagOf(c.room ? 'room' : c.polish ? 'polish' : c.task);
     const isLive = live?.chatId === c.id;
     el.innerHTML = `<button type="button" class="chat-open"${on ? ' aria-current="true"' : ''}>` +
         (isLive ? '<i class="chat-live-dot" title="작성 중"></i>' : '') +
@@ -1147,12 +1150,17 @@ function addResumeRow(c) {
     acts.className = 'issue-confirm-actions';
     const okBtn = document.createElement('button');
     okBtn.type = 'button'; okBtn.className = 'primary'; okBtn.textContent = '✓ 이 방향으로 계속 작성';
+    const readPlan = () => inputs.map(x => {
+      const [mode, verdict] = x.sel.value.split(':');
+      return { id: x.id, title: x.inp.value.trim(), mode, verdict: mode === 'main' ? verdict : 'auto', note: mode === 'main' ? x.note.value.trim() : '' };
+    });
+    const pickBtn = document.createElement('button');
+    pickBtn.type = 'button'; pickBtn.className = 'strong'; pickBtn.textContent = '넣을 내용 골라서 쓰기';
+    pickBtn.title = '대조표에서 보고서에 넣을 것만 체크하고, 없는 내용은 대충 적어 마무리해요';
+    pickBtn.onclick = () => pickOpen(c, readPlan());
     okBtn.onclick = () => {
       if (controller) return alert('다른 대화가 작성 중이에요. 끝난 뒤에 눌러 주세요.');
-      const plan = inputs.map(x => {
-        const [mode, verdict] = x.sel.value.split(':');
-        return { id: x.id, title: x.inp.value.trim(), mode, verdict: mode === 'main' ? verdict : 'auto', note: mode === 'main' ? x.note.value.trim() : '' };
-      });
+      const plan = readPlan();
       if (!plan.some(x => x.mode !== 'drop')) return alert('최소 1개 이상의 쟁점을 남겨 주세요.');
       const pg = c.progress;
       const idx = issuePause.stepIndex;
@@ -1180,7 +1188,7 @@ function addResumeRow(c) {
       delete pg.table; delete pg.issuePause; delete pg.issuesConfirmed; delete pg.issueGuidance; pg.pieces = [];
       save(); renderMsgs(); send('', true);
     };
-    acts.append(okBtn, redoBtn);
+    acts.append(okBtn, pickBtn, redoBtn);
     box.appendChild(acts);
     row.appendChild(box);
   } else if (precheckPause) {
@@ -1389,7 +1397,8 @@ function inlineHints(m) {
   });
   return out;
 }
-const canEdit = m => Boolean(m.content && taskById(m.task) && !m.room);
+const byHand = m => Boolean(m.room || m.polish);  // 사람이 적은 글(조사실 문답, 초안 다듬기). 고치는 것도 그 화면에서 한다
+const canEdit = m => Boolean(m.content && taskById(m.task) && !byHand(m));
 function decorate(el, m) {
   el.querySelectorAll('pre').forEach(pre => {
     const b = document.createElement('button');
@@ -1537,7 +1546,19 @@ function actionsBar(m) {
     r.onclick = () => roomEnter(c);
     d.appendChild(r);
   }
-  if (isLast && !controller && !m.room) {
+  if (m.polish && c?.polish) {
+    const r = document.createElement('button');
+    r.type = 'button'; r.className = 'strong'; r.textContent = '초안 화면 열기';
+    r.onclick = () => polishEnter(c);
+    d.appendChild(r);
+    if (c.pick) {
+      const p = document.createElement('button');
+      p.type = 'button'; p.textContent = '다시 고르기';
+      p.onclick = () => pickOpen(c);
+      d.appendChild(p);
+    }
+  }
+  if (isLast && !controller && !byHand(m)) {
     const rg = document.createElement('button');
     rg.type = 'button'; rg.textContent = '↻ 다시 생성';
     rg.title = '이 답변을 지우고 같은 질문으로 다시 작성해요';
@@ -1551,7 +1572,7 @@ function actionsBar(m) {
     };
     d.appendChild(rg);
   }
-  if (m.task && m.parts && !controller && !m.room) {
+  if (m.task && m.parts && !controller && !byHand(m)) {
     const rerun = document.createElement('button');
     rerun.type = 'button'; rerun.textContent = '↻ 같은 자료로 다시 작성';
     rerun.title = '후속 대화가 있어도 기존 첨부 자료 그대로 추가 요청을 넣어 업무를 처음부터 다시 작성해요';
@@ -4423,7 +4444,7 @@ $('rdApply').onclick = async () => {
 const xdlg = $('exportDlg');
 let exporting = null;
 const caseHolder = c => project(c?.projectId) || c;  // 사건 정보는 프로젝트(없으면 대화)에 기억
-const canExport = m => { const tk = taskById(m.task); return tk?.export && !(m.room && !m.parts?.length) && (m.parts || tk.export.startsWith('qa_') || tk.export === 'analysis'); };
+const canExport = m => { const tk = taskById(m.task); return tk?.export && !(byHand(m) && !m.parts?.length) && (m.parts || tk.export.startsWith('qa_') || tk.export === 'analysis'); };
 
 // 사건번호·사건명을 대화(AI가 쓴 사건 개요 → 첨부 자료) → 같은 자료를 쓴 다른 대화 → 파일 이름 순으로 찾는다. 못 찾으면 빈칸
 function guessCase(c, m) {
@@ -4666,7 +4687,7 @@ $('sideCollapseBtn').onclick = () => applySideCollapsed(true);
 $('menuBtn').onclick = () => toggleSidebar(window.innerWidth > 820 ? true : undefined);
 $('sideOverlay').onclick = () => toggleSidebar(false);
 $('sidebar').addEventListener('click', e => {
-  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
+  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openPolish, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
 });
 
 function goHome() {

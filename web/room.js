@@ -97,9 +97,9 @@ const roomTouch = () => save();
 const roomFilled = x => Boolean(String(x.a || '').trim());
 
 // 확인 요청 하나. 짧은 답만 받으므로 한 번에 받는다(글자가 흘러나오지 않음)
-async function roomCall(messages, n, signal) {
+async function roomCall(messages, n, signal, model = $('model').value) {
   const body = {
-    model: $('model').value, stream: false, think: false, messages, logprobs: true, top_logprobs: 20,
+    model, stream: false, think: false, messages, logprobs: true, top_logprobs: 20,
     max_tokens: n, chat_template_kwargs: { enable_thinking: false },  // llama-server 용(Ollama 는 options 를 본다)
     options: { ...(CTX_KNOWN ? { num_ctx: CTX } : {}), ...(THREADS > 0 ? { num_thread: THREADS } : {}), temperature: 0, num_predict: n }
   };

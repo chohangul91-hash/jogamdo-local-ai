@@ -1223,6 +1223,54 @@
   .room-num { margin-top: 8px; color: var(--warn); font-weight: 600; }
   .room-mini { margin-top: 8px; font-size: 12px; padding: 4px 10px; border-radius: 7px; }
   .room-foot { display: flex; align-items: center; gap: 12px; padding: 14px 0 4px; flex-wrap: wrap; }
+  /* 골라서 쓰기: 쟁점마다 체크 줄, 직접 적기, 결론 방향 */
+  #pickDlg { width: min(920px, calc(100vw - 24px)); }
+  #pickDlg .dlg > * { flex: none; }
+  #pickMiss[hidden] { display: none; }
+  .pk-issue { padding: 16px 0; border-bottom: 1px solid var(--line-soft); }
+  .pk-top { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
+  .pk-top .pk-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 700; }
+  .pk-top select { flex: none; width: auto; }
+  .pk-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 9px 0; cursor: pointer; }
+  .pk-row input { margin-top: 5px; width: 16px; height: 16px; }
+  .pk-fact { font-size: 14.5px; line-height: 1.65; }
+  .pk-said { font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+  .pk-tag { font-size: 12px; padding: 2px 8px; border-radius: 7px; background: var(--side-hover); color: var(--text-2); white-space: nowrap; }
+  .pk-tag.sure { color: var(--text); font-weight: 600; }
+  .pk-tag.split { background: var(--warn-bg); color: var(--warn); }
+  .pk-issue .field { margin-top: 8px; }
+  .pk-issue textarea, #pickMeasures { font-size: 14.5px; line-height: 1.65; resize: none; }
+  .pk-lost { display: flex; gap: 12px; align-items: center; padding: 6px 0; }
+  .pk-lost > div { flex: 1; }
+  .pk-idle { padding: 6px 0; color: var(--text-2); font-size: 13.5px; }
+  /* 초안 다듬기: 왼쪽 초안, 오른쪽 다듬은 글 */
+  #polishDlg { width: min(1180px, calc(100vw - 24px)); }
+  #polishRows, #polishDlg details { flex: none; }
+  #polishDlg details[open] .field { margin-top: 10px; }
+  #polishState.busy { color: var(--accent); }
+  .po-row { padding: 16px 0; border-bottom: 1px solid var(--line-soft); scroll-margin: 80px 0 90px; }
+  .po-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .po-top h3 { margin: 0; padding: 0; border: 0; }
+  .po-top button { font-size: 12.5px; padding: 5px 14px; border-radius: 8px; }
+  .po-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .po-cols textarea { width: 100%; font-size: 14.5px; line-height: 1.7; resize: vertical; }
+  .po-res { min-width: 0; font-size: 14.5px; line-height: 1.75; }
+  .po-res.old { opacity: .55; }
+  .po-head { font-weight: 700; margin: 6px 0 2px; }
+  .po-block { padding: 6px 12px; border-left: 2px solid var(--line); margin-bottom: 10px; }
+  .po-block.doubt { border-left-color: var(--warn); }
+  .po-text { cursor: text; border-radius: 6px; }
+  .po-text { white-space: pre-line; }
+  .po-text.plain { cursor: default; }
+  .po-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .po-text mark { color: inherit; border-radius: 3px; padding: 0 1px; }
+  mark.po-new { background: none; border-bottom: 2px dotted var(--muted); }
+  mark.po-bad { background: var(--warn-bg); border-bottom: 2px solid var(--warn); }
+  .po-prob { color: var(--warn); font-size: 12.5px; font-weight: 600; margin-top: 4px; }
+  .po-quiet { color: var(--muted); font-size: 12.5px; padding: 8px 0; }
+  .po-foot { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .po-foot .room-mini { margin-top: 0; padding: 2px 0; border: 0; background: none; color: var(--muted); font-weight: 500; }
+  .po-foot .room-mini:hover { color: var(--accent); }
   .dm-tabs {
     display: flex; gap: 4px; background: var(--bg-elevated); padding: 3px; border-radius: 9px;
     border: 1px solid var(--line);
@@ -1432,6 +1480,7 @@
   @media (max-width: 820px) {
     .room-row { grid-template-columns: minmax(0, 1fr) 28px; }
     .room-row .room-res { grid-column: 1; grid-row: 2; }
+    .po-cols { grid-template-columns: minmax(0, 1fr); gap: 10px; }
     #menuBtn { display: inline-flex; }
     #sideCollapseBtn { display: none; }
     body.sidebar-collapsed aside { width: 264px; padding: 12px 10px 10px; opacity: 1; pointer-events: auto; }
@@ -1502,6 +1551,9 @@
   <div class="side-nav">
     <button type="button" id="openRoom" class="nav-row" title="문답을 적는 동안 답변이 앞서 모은 기록과 어긋나는지 바로 보여 줘요">
       <span>조사실 · 실시간 대조</span>
+    </button>
+    <button type="button" id="openPolish" class="nav-row" title="대충 적은 초안을 AI가 보고서 문장으로 다듬어요. 가벼운 모델로도 돼요">
+      <span>보고서 초안 다듬기</span>
     </button>
     <button type="button" id="openRedact" class="nav-row" title="PDF 사건기록의 개인정보를 찾아 검게 가린 사본을 만들어요">
       <span>PDF 개인정보 가리기</span>
@@ -1933,6 +1985,43 @@
   </div>
 </dialog>
 
+<dialog id="pickDlg" aria-labelledby="pickTitle">
+  <div class="dlg">
+    <h2 id="pickTitle">보고서에 넣을 내용 고르기</h2>
+    <div class="rd-note">확인된 사실만 미리 체크해 뒀어요. <b>체크한 것과 직접 적은 것만</b> 보고서에 들어가요. 판정이 틀릴 때도 있으니 따온 말을 읽어 보세요.</div>
+    <div id="pickIssues"></div>
+    <div><button type="button" id="pickMore">쟁점 더하기</button></div>
+    <section id="pickMiss" hidden><b>빠졌을 수 있는 것</b><div id="pickLost"></div></section>
+    <label class="field">조치사항<textarea id="pickMeasures" rows="1" spellcheck="false" placeholder="대충 적어도 돼요. 예: 징계요구 견책정도. 업무배제는 기각"></textarea></label>
+    <div class="dlg-actions">
+      <span class="rd-note" id="pickSum" role="status"></span>
+      <span class="spacer"></span>
+      <button type="button" id="pickClose">닫기</button>
+      <button type="button" class="primary" id="pickGo">보고서로 마무리</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="polishDlg" aria-labelledby="polishTitle">
+  <div class="dlg">
+    <h2 id="polishTitle"><span id="polishTitleText">보고서 초안</span> <span class="guide-limit-pill" id="polishState" role="status">준비됨</span></h2>
+    <div class="rd-note">왼쪽에 대충 적으면 오른쪽에 보고서 문장으로 다듬어 줘요. AI는 말투와 오탈자만 고치고 <b>내용은 보태지 않아요</b>. 점선은 초안에 없던 낱말이라 뜻이 바뀌지 않았는지 봐 주세요. 다듬은 글은 눌러서 바로 고칠 수 있어요.</div>
+    <div class="rd-note" id="polishRecord"></div>
+    <details>
+      <summary>모델과 우리 기관에서 쓰는 말</summary>
+      <label class="field">다듬는 모델 (업무용 모델과 따로 기억해요. 문장만 고치는 일이라 가벼운 모델로도 돼요)<select id="polishModel"></select></label>
+      <label class="field">한 줄에 하나씩 <code>대충 쓴 말=보고서에 쓸 말</code><textarea id="polishTerms" rows="5" spellcheck="false"></textarea></label>
+    </details>
+    <div id="polishRows"></div>
+    <div class="dlg-actions">
+      <span class="rd-note">Ctrl+Enter 이 장 다듬기 · 적는 대로 저장돼요</span>
+      <span class="spacer"></span>
+      <button type="button" id="polishAll">모두 다듬기</button>
+      <button type="button" class="primary" id="polishDone">보고서로 정리하고 닫기</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="settingsDlg">
   <form method="dialog" class="dlg" id="settingsForm">
     <h2>설정</h2>
@@ -1997,6 +2086,8 @@
           <li><b>원문 그대로 읽는 분량</b> — 이 PC에서는 <span id="guideRoom">확인 중</span>까지입니다. 넘으면 사건과 가까운 문장만 골라 넣으니, 중복·참고 문서는 빼고 넣으세요.</li>
           <li><b>역할 태그 확인</b> — 파일 옆 <b>[신고인]·[피신고인]·[참고인]</b> 표시를 맞춰야 진술이 섞이지 않습니다.</li>
           <li><b>조사실</b> — 신고서·확인서·기관 회신을 넣고 문답을 적으면, 답변과 어긋나는 기록 문장이 옆에 바로 뜹니다.</li>
+          <li><b>골라서 쓰기</b> — 조사결과보고서가 대조표에서 멈추면 넣을 줄만 체크하고, 없는 내용은 대충 적어 보고서로 마무리합니다.</li>
+          <li><b>보고서 초안 다듬기</b> — 대충 적은 초안을 장마다 보고서 문장으로 고쳐 줍니다. 내용은 보태지 않으니 가벼운 모델로도 됩니다.</li>
           <li><b>스캔본·HWP</b> — 분량이 많거나 스캔 PDF라면 <b>사건기록 정제</b>로 <code>.txt</code> 변환 후 넣으면 깔끔합니다.</li>
         </ul>
       </div>
@@ -2037,6 +2128,8 @@
 <script src="gates.js"></script>
 <script src="app.js"></script>
 <script src="room.js"></script>
+<script src="polish.js"></script>
+<script src="pick.js"></script>
 <div id="shutdownOverlay" hidden>
   <div class="shutdown-card">
     <h2>조감도를 안전하게 종료했어요</h2>
