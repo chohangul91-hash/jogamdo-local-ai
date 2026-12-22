@@ -246,6 +246,71 @@ async function pickBlock(write, judge, line, sources = []) {
   return { text: plain ? pickPlain(r) + tail() : text + tail(text), plain, why, odds, tried: text };
 }
 
+/* ---------- 신고취지에 넣은 대조표 줄 → "신고인은 ~라고 주장하였다"(블록 화면 block.js 에서 쓴다) ---------- */
+const PICK_CLAIM = `너는 조사보고서의 "신고취지"를 쓴다. 신고인이 문제 삼은 일 하나를 받아 보고서 문장 하나로 옮긴다.
+
+지킬 것
+1. 신고인의 주장일 뿐 확인된 사실이 아니다. "신고인은 ~라고 주장하였다"로 쓴다.
+2. "문제 삼은 일"이 문장에 드러나야 한다. 시킨 일이면 피신고인이 시켰다고 쓰고, 횟수·날짜·금액이면 그 숫자를 쓴다. 이유, 평가, 법 조항, 다른 사실은 보태지 않는다.
+3. 누가 누구에게 한 일인지 빠뜨리지 않는다. "신고인은 문을 찼다고 주장하였다"가 아니라 "신고인은 피신고인이 문을 찼다고 주장하였다"이다. 신고인의 말 속의 "제가", "저를"은 신고인이므로 "자신"으로 쓴다.
+4. 욕설이나 문제 된 말은 돌려 말하지 말고 " " 안에 그대로 쓴다. 숫자와 날짜는 그대로 옮긴다.
+5. 자료 이름과 [ ] 표시는 쓰지 않는다. 결과 문장만 쓴다.
+
+예
+문제 삼은 일: 창고 문을 찼는지 여부
+신고인: "피신고인이 창고 문을 발로 찼습니다"
+결과: 신고인은 피신고인이 창고 문을 발로 찼다고 주장하였다.
+
+문제 삼은 일: 사전 통보 여부
+신고인: "저는 미리 들은 적이 없습니다"
+결과: 신고인은 자신이 미리 들은 적이 없다고 주장하였다.
+
+문제 삼은 일: 토요일 이삿짐 운반 지시
+신고인: "금요일과 토요일에 부장님 댁 짐을 날랐고"
+결과: 신고인은 피신고인의 지시로 토요일에 피신고인 집의 짐을 날랐다고 주장하였다.
+
+문제 삼은 일: 벌금을 걷은 횟수
+신고인: "세 번 걷었습니다"
+결과: 신고인은 피신고인이 벌금을 세 번 걷었다고 주장하였다.`;
+const pickGivenClaim = r => pickGiven(r).replace(/^세부사실/, '문제 삼은 일').replace(/\n판정:.*$/, '');
+// "~ 지시"처럼 문제 삼은 일에만 있는 내용도 신고 내용이다. 대조표용 질문(pickAskSame)은 이것을 없는 내용으로 본다
+const pickAskClaim = (r, text) => [{ role: 'system', content: '너는 보고서 문장이 신고 내용과 뜻이 같은지 보는 검토자다.' },
+  { role: 'user', content: `신고인이 피신고인을 신고한 내용:\n${pickGivenClaim(r)}\n\n보고서 문장:\n${text}\n\n보고서 문장에 신고 내용과 뜻이 달라진 곳이 있는가? 다음 중 하나라도 있으면 달라진 것이다.\n- 그 일을 한 사람과 당한 사람이 바뀜\n- 했다와 안 했다가 바뀜\n- 문제 삼은 일에도 신고인의 말에도 없는 내용이 들어감\n문제 삼은 일을 한 사람을 피신고인으로 적은 것, 말투를 다듬은 것, 일부만 옮긴 것은 달라진 것이 아니다.${/지시|강요|부탁|요구/.test(r.fact) ? ' 문제 삼은 일의 "지시"는 피신고인이 신고인에게 시켰다는 뜻이고, 신고인의 말은 신고인이 시킨 대로 한 일이다.' : ''}\n\nA. 달라진 곳이 있다\nB. 달라진 곳이 없다\n\nA 또는 B 한 글자로만 답한다.` }];
+// 신고취지에서 빠지면 안 되는 수: 문제 삼은 일에 날짜·금액이 있으면 그것, 없으면 신고인의 말에 나온 수("네 차례")
+function pickLostNum(r, text) {
+  const src = /\d/.test(r.fact) ? r.fact : r.said[0].map(q => q.text).join(' '), nums = polishNums(text);
+  const count = [...src.matchAll(/(?<![가-힣])(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:번|차례|명|건|개|장|사람)(?![가-힣]*째)/g)].filter(m => !text.replace(/\s/g, '').includes(m[0].replace(/\s/g, '')) && !nums.has(POLISH_COUNT[m[1]]) && !new RegExp(`(?<![가-힣])${m[1]}\\s*(?:번|차례|명|건|개|장|사람)`).test(text));
+  return [...polishNumDiff(src, text).lost, ...count.map(m => m[0])];
+}
+const pickWith = (w, a = '과', b = '와') => { const n = w.replace(/["')\]\s]+$/, '').slice(-1).charCodeAt(0) - 0xAC00; return w + (n >= 0 && n < 11172 && n % 28 ? a : b); };
+async function pickClaim(write, judge, line, sources = []) {
+  const p = pickParse(line), r = pickTag({ ...p, said: [p.said[0], [], []], verdict: '한쪽 진술뿐', warn: '' }, sources), files = [...new Set(pickCites({ said: [p.said[0]] }).map(n => pickFile(n, sources)))], cite = files.length ? ` [${files.join(', ')}]` : '';
+  if (!r.said[0].length) {
+    return { text: `신고인은 ${pickWith(r.fact, '을', '를')} 주장하였다.`, plain: true, probs: [{ why: '기록에서 신고인의 말을 찾지 못했어요. 신고한 내용이 맞는지 봐 주세요' }], why: ['신고인의 말이 없음'], odds: null, tried: '' };
+  }
+  const ask = [{ role: 'system', content: PICK_CLAIM }, { role: 'user', content: pickGivenClaim(r) + '\n결과:' }];
+  let text = tidyWords(pickManner(polishClean(await write(ask)).replace(/\s*\[[^\]]*\]/g, '')), knownPeople(sources).map(x => x[0])).split(/("[^"]*")/).map((t, i) => (i % 2 ? t : t.replace(/드렸다/g, '주었다'))).join('');
+  // "피신고인이 자신의 자녀를": 자신이 신고인인지 피신고인인지 헷갈린다
+  for (const m of pickGivenClaim(r).matchAll(/피신고인의?\s+([가-힣]{2})/g)) text = text.replace(new RegExp(`자신의 (?=${m[1]})`, 'g'), '피신고인의 ');
+  const why = pickProblems(r, text).filter(w => (w !== '피신고인의 말이 줄에 없음' || /피신고인[은도]\s/.test(text)) && (w !== '누가 한 일인지 없음' || !/피신고인의\s*(?:지시|부탁|요구|요청)/.test(text)));  // 신고한 일을 한 사람은 피신고인이라 이름이 나와도 된다
+  const said = r.said[0].map(q => q.text).join(' ');
+  // "옷을 찾아다 드렸습니다"는 신고인이 한 일이고, "평정을 하시는 분이라"는 피신고인을 두고 한 말이다. 작은 모델이 자주 뒤집는다
+  if ((/드렸|드리/.test(said) && /피신고인[이은]\s[^.]*(?:드[렸리]|주었)/.test(text) && !/시[켰키킨]|지시|하게\s|도록/.test(text)) || (/(?:시는|신)\s*분/.test(said) && /자신[이은]\s[^.,]*(?:분|사람)이/.test(text))) why.push('한 사람이 바뀜');
+  else if (/지시|강요|부탁|요구/.test(r.fact) && /피신고인이\s/.test(text) && !/지시|시[켰키킨]|하게\s|도록|부탁|요구|요청|강요|라고\s*(?:말|했|하)/.test(text)) why.push('시킨 일인데 피신고인이 한 일로 씀');
+  if (!/주장/.test(text) || /뒷받침|확인되지\s*않/.test(text)) why.push('신고인의 주장으로 쓰지 않음');
+  // "팔에 맞았습니다"를 "때렸다"로 쓰는 것처럼 신고인의 말보다 세게 쓴 글
+  for (const m of text.replace(/"[^"]*"/g, ' ').matchAll(/때[렸리]|폭행|구타|협박|강요|일부러|고의로|보복|괴롭/g)) if (!pickGivenClaim(r).includes(m[0].slice(0, m[0][0] === '때' ? 1 : 2))) why.push(`신고 내용에 없는 말: ${m[0]}`);
+  pickLostNum(r, text).forEach(x => why.push(`빠진 수: ${x}`));
+  let odds = null;
+  if (!why.length && judge) {
+    try { odds = roomOdds(await judge(pickAskClaim(r, text))); }
+    catch (e) { if (e.name === 'AbortError') throw e; }
+    if (odds !== null && odds >= .5) why.push('뜻이 달라 보임');
+  }
+  const plain = why.length > 0;
+  return { text: (plain ? pickPlain(r).replace(/^신고인은 /, `신고인은 ${pickWith(r.fact)} 관련하여 `).replace(/말에 관하여 진술하였다\.$/, '말을 문제 삼았다.').replace(/진술하였다\.$/, '주장하였다.') : text) + cite, plain, why, odds, tried: text };
+}
+
 /* ---------- 고른 것 → 장별 초안 ---------- */
 const PICK_DIR = {
   admit: ['인정', '이 부분 신고 내용은 사실로 인정된다.'], partial: ['일부 인정', '이 부분 신고 내용은 일부만 사실로 인정된다.'],
@@ -273,7 +338,7 @@ function pickUnused(texts, issues, sources) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { PICK_DIR, pickDrafts, pickUnused, pickCell, pickIssues, pickLine, pickParse, pickCites, pickFile, pickPlain, pickMessages, pickProblems, pickBlock };
+  module.exports = { PICK_DIR, pickDrafts, pickUnused, pickCell, pickIssues, pickLine, pickParse, pickCites, pickFile, pickPlain, pickMessages, pickProblems, pickBlock, pickClaim };
 }
 
 /* ---------- 화면 ---------- */
@@ -367,21 +432,25 @@ function pickSum(me) {
 async function pickDone() {
   const { c, pk } = pick, d = pickDrafts(pk);
   if (!d.facts && !d.conclusion) { alert('보고서에 넣을 내용을 하나 이상 체크하거나 적어 주세요.'); return; }
+  await pickFinish(c, pk.base, d, $('pickDlg'), 'facts');
+}
+// 고른 초안(d: 장 → 글)을 초안 다듬기 화면으로 넘겨 마무리한다. d에 없는 장은 분석이 쓴 글(base)을 그대로 둔다. first: 처음 보여 줄 장
+async function pickFinish(c, base, d, dlg, first) {
   const items = c.polish?.items || {}, mine = Object.keys(d).filter(k => items[k] && items[k].draft !== (items[k].from ?? '') && items[k].draft !== d[k]);
   if (mine.length && !confirm('초안 화면에서 직접 고친 초안이 있어요. 지금 고른 내용으로 바꿀까요?')) return;
   c.polish = { items };
-  for (const [slot, text] of Object.entries(pk.base)) {
-    if (!text?.trim() || items[slot]?.draft?.trim() || !POLISH_PARTS.some(p => p.slot === slot)) continue;
-    items[slot] = { draft: text, done: text, out: polishBlocks(text).map(b => (b.head ? b : { ...b, res: b.text, base: true })) };
+  for (const [slot, text] of Object.entries(base)) {
+    if (!text?.trim() || slot in d || items[slot]?.draft?.trim() || !POLISH_PARTS.some(p => p.slot === slot)) continue;
+    items[slot] = { draft: text, done: text, from: text, out: polishBlocks(text).map(b => (b.head ? b : { ...b, res: b.text, base: true })) };
   }
   for (const [slot, text] of Object.entries(d)) items[slot] = { ...(items[slot] || { out: [] }), draft: text, from: text };
   if (!c.messages.some(m => m.polish)) c.messages.push({ role: 'assistant', task: 'report', polish: true, content: '', parts: [] });
-  $('pickDlg').close();
+  dlg.close();
   await polishEnter(c, true);
   if (polish?.c !== c) return;
   polishWrite(polish); save();
-  Object.keys(d).forEach(slot => polishTake(polish, slot));
-  polish.rows.get('facts').row.scrollIntoView?.({ block: 'start' });
+  Object.keys(d).filter(slot => !polishByCode(POLISH_PARTS.find(p => p.slot === slot))).forEach(slot => polishTake(polish, slot));  // 조사 경과는 AI 없이 옮긴다
+  polish.rows.get(first).row.scrollIntoView?.({ block: 'start' });
 }
 
 if (typeof document !== 'undefined' && document.getElementById('pickDlg')) {

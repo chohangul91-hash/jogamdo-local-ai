@@ -87,7 +87,8 @@ function polishBlocks(draft) {
   for (const raw of String(draft || '').normalize('NFC').split('\n')) {
     const line = raw.trim();
     if (!line) { open = null; continue; }
-    if (/^▸/.test(line)) { open = null; out.push({ mark: '', text: line, under: head, row: true }); continue; }  // 고르기 화면에서 체크한 대조표 줄(pick.js)
+    const row = line.match(/^(?:([가-하]\.)\s*)?(▸.*)$/);  // 고르기 화면에서 체크한 대조표 줄(pick.js). 신고취지에서는 "가." 뒤에 온다
+    if (row) { open = null; out.push({ mark: row[1] || '', text: row[2], under: head, row: true }); continue; }
     if (/^=\s*\S/.test(line)) { open = null; out.push({ mark: '', text: line, under: head, fixed: true, res: line.replace(/^=\s*/, '') }); continue; }  // AI 없이 그대로 넣는 줄
     const mark = (line.match(POLISH_MARK) || [])[1] || '', body = mark ? line.replace(POLISH_MARK, '') : line;
     const paren = /^\([^()]{1,30}\)$/.test(line);
@@ -310,6 +311,7 @@ async function polishEnter(c, kept = true) {
   if (controller) { alert('지금 작성 중인 답변이 끝난 뒤에 열어 주세요.'); return; }
   const me = polish = { c, kept, ctrl: new AbortController(), sources: [], rows: new Map(), queue: [], running: false };
   $('polishTitleText').textContent = c.title;
+  $('polishHint').textContent = 'Ctrl+Enter 이 장 다듬기 · 적는 대로 저장돼요' + (c.pick || c.blocks ? ' · =는 그대로 들어가는 줄, ▸는 대조표에서 온 줄' : '');
   $('polishTerms').value = state.settings.polishTerms ?? POLISH_TERMS;
   // 다듬기는 가벼운 모델로도 되므로 업무용 모델과 따로 고르고 기억한다. 고른 적이 없으면 시험에서 충분했던 e4b를 먼저 쓴다
   const have = [...$('model').options].map(o => o.value);
@@ -410,7 +412,7 @@ function polishBlockEl(me, part, b) {
   (b.probs || []).forEach(p => polishAdd(el, 'po-prob', '⚠ ' + p.why));
   (b.nums || []).forEach(n => polishAdd(el, 'po-prob', `⚠ 기록에 없는 ${n.kind}: ${n.raw}`));
   // 고르기에서 넘어온 보고서는 기록에서 온 글과 사람이 적은 글을 구분해 보여 준다
-  const from = me.c.pick && !b.row && !b.fixed && !b.base ? '직접 적음' : b.plain ? '원문 인용으로 씀' : '';
+  const from = (me.c.pick || me.c.blocks) && !b.row && !b.fixed && !b.base ? '직접 적음' : b.plain ? '원문 인용으로 씀' : '';
   const foot = polishAdd(el, 'po-foot', [from, b.edited ? '직접 고침' : ''].filter(Boolean).join(' · '));
   if (b.fixed) return el;
   const again = document.createElement('button');
@@ -469,9 +471,9 @@ async function polishRunPart(me, part) {
     if (b.head || b.res) continue;
     try {
       const write = messages => polishCall(me, messages, b), judge = messages => roomCall(messages, 1, me.ctrl.signal, polishModel());
-      const r = b.row ? await pickBlock(write, judge, b.text, me.sources) : await polishBlock(write, judge, part.kind, b, terms, knownPeople(me.sources));
+      const r = b.row ? await (part.slot === 'purpose' ? pickClaim : pickBlock)(write, judge, b.text, me.sources) : await polishBlock(write, judge, part.kind, b, terms, knownPeople(me.sources));
       if (!r.text) throw new Error('빈 답이 왔어요');
-      Object.assign(b, { res: r.text, probs: r.probs || [], plain: r.plain, news: r.plain ? [] : polishNew(b.text + (b.under || '') + (b.row ? '자료에 따르면 뒷받침 일치' : ''), r.text, terms), nums: polishRecordNums(me, r.text) });
+      Object.assign(b, { res: r.text, probs: r.probs || [], plain: r.plain, news: r.plain ? [] : polishNew(b.text + (b.under || '') + (b.row ? '자료에 따르면 뒷받침 일치 주장' : ''), r.text, terms), nums: polishRecordNums(me, r.text) });
     } catch (e) {
       if (e.name !== 'AbortError') { b.fail = e.message; if (polish === me) polishPaint(me, part); }
       throw e;

@@ -1243,6 +1243,53 @@
   .pk-lost { display: flex; gap: 12px; align-items: center; padding: 6px 0; }
   .pk-lost > div { flex: 1; }
   .pk-idle { padding: 6px 0; color: var(--text-2); font-size: 13.5px; }
+  /* 블록으로 보고서 만들기: 왼쪽 사실 블록, 오른쪽 보고서 칸. 두 쪽이 따로 스크롤되어 끌어다 놓는 동안 칸이 보인다 */
+  #blockDlg { width: min(1240px, calc(100vw - 24px)); }
+  #blockDlg [hidden] { display: none; }
+  #blockDlg .dlg { height: 90vh; max-height: 90vh; overflow: hidden; }
+  #blockDlg .dlg > * { flex: none; }
+  #blockDlg .dlg > #blockWork { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 24px; }
+  #blockCases { display: grid; gap: 10px; justify-items: start; }
+  .bl-side { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .bl-tools { display: flex; gap: 8px; }
+  .bl-tools input { flex: 1; min-width: 0; font-size: 14px; }
+  .bl-tools button { flex: none; }
+  #blockList, #blockParts { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 12px 2px; }
+  .bl-group { font-size: 13px; font-weight: 700; color: var(--text-2); margin: 16px 0 6px; }
+  .bl-group:first-child { margin-top: 0; }
+  .bl-card, .bl-item { border: 1px solid var(--line); border-radius: 9px; background: var(--panel); cursor: grab; }
+  .bl-card { margin-bottom: 8px; }
+  .bl-card:hover, .bl-item:hover { border-color: var(--muted); }
+  .bl-card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .bl-pick { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 4px; width: 100%; padding: 9px 12px; border: 0; background: none; color: inherit; text-align: left; font-weight: 400; cursor: inherit; }
+  .bl-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .bl-text { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+  .bl-one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bl-card .pk-said { max-width: 100%; }
+  .bl-where { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  .bl-foot { display: flex; gap: 8px; }
+  .bl-foot .room-mini { margin-top: 0; }
+  .bl-card .bl-foot { padding: 0 12px 9px; }
+  .bl-part { padding: 14px 0 16px; border-bottom: 1px solid var(--line-soft); }
+  .bl-part:first-child { padding-top: 0; }
+  .bl-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .bl-top h3 { margin: 0; padding: 0; border: 0; font-size: 15px; }
+  .bl-count { color: var(--muted); font-size: 12.5px; }
+  .bl-zone { padding: 8px 10px 10px; border-radius: 10px; background: var(--bg-elevated); }
+  .bl-zone + .bl-zone { margin-top: 10px; }
+  .bl-part.on > .bl-zone, .bl-zone.on { background: var(--side-hover); box-shadow: inset 0 0 0 2px var(--accent); }
+  .bl-label { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 700; }
+  .bl-item { display: flex; align-items: baseline; gap: 10px; padding: 7px 12px; margin-bottom: 6px; }
+  .bl-item.on { border-top: 2px solid var(--accent); }
+  .bl-item .room-mini { flex: none; margin-top: 0; padding: 2px 0; border: 0; background: none; color: var(--muted); }
+  .bl-item .room-mini:hover { color: var(--accent); }
+  #blockJump { display: flex; flex-wrap: wrap; gap: 6px; }
+  #blockJump button { font-size: 12.5px; font-weight: 600; padding: 6px 11px; border-radius: 8px; }
+  #blockJump button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); color: var(--accent); }
+  .bl-mid { flex: 1; min-width: 0; }
+  .bl-hole { padding: 10px 12px; margin-bottom: 6px; border: 1px dashed var(--line); border-radius: 9px; color: var(--muted); font-size: 13px; }
+  .bl-here { border-color: var(--accent); color: var(--accent); }
+  .bl-type { width: 100%; font-size: 14px; }
   /* 초안 다듬기: 왼쪽 초안, 오른쪽 다듬은 글 */
   #polishDlg { width: min(1180px, calc(100vw - 24px)); }
   #typoDlg { width: min(760px, calc(100vw - 24px)); }
@@ -1494,6 +1541,10 @@
     .room-row { grid-template-columns: minmax(0, 1fr) 28px; }
     .room-row .room-res { grid-column: 1; grid-row: 2; }
     .po-cols { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    #blockDlg .dlg > #blockWork { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; }
+    #blockDlg .dlg-actions { flex-wrap: wrap; }
+    #blockJump { flex-wrap: nowrap; overflow-x: auto; }
+    #blockJump button { flex: none; }
     #menuBtn { display: inline-flex; }
     #sideCollapseBtn { display: none; }
     body.sidebar-collapsed aside { width: 264px; padding: 12px 10px 10px; opacity: 1; pointer-events: auto; }
@@ -1564,6 +1615,9 @@
   <div class="side-nav">
     <button type="button" id="openRoom" class="nav-row" title="문답을 적는 동안 답변이 앞서 모은 기록과 어긋나는지 바로 보여 줘요">
       <span>조사실 · 실시간 대조</span>
+    </button>
+    <button type="button" id="openBlock" class="nav-row" title="사건기록에서 나온 사실을 블록처럼 칸에 끌어다 놓아 조사결과보고서를 만들어요">
+      <span>블록으로 보고서 만들기</span>
     </button>
     <button type="button" id="openPolish" class="nav-row" title="대충 적은 초안을 AI가 보고서 문장으로 다듬어요. 가벼운 모델로도 돼요">
       <span>보고서 초안 다듬기</span>
@@ -2001,6 +2055,45 @@
   </div>
 </dialog>
 
+<dialog id="blockDlg" aria-labelledby="blockTitle">
+  <div class="dlg">
+    <h2 id="blockTitle">블록으로 보고서 만들기</h2>
+    <div class="rd-note" id="blockNote">블록을 끌어다 칸에 놓거나, 블록을 누른 뒤 <b>여기에 넣기</b>를 누르세요. 한 블록을 여러 칸에 넣어도 돼요. <b>넣은 것만</b> 보고서에 들어가요.</div>
+    <div id="blockCases" hidden></div>
+    <div id="blockWork">
+      <div class="bl-side">
+        <div class="bl-tools">
+          <input type="text" id="blockText" aria-label="기록에 없는 내용 적기" placeholder="기록에 없는 내용 대충 적기">
+          <button type="button" id="blockAdd">블록 더하기</button>
+        </div>
+        <select id="blockShow" aria-label="보여 줄 블록">
+          <option value="all">모든 블록</option>
+          <option value="left">안 넣은 것만</option>
+          <option value="fact">대조표의 사실</option>
+          <option value="progress">조사 경과</option>
+          <option value="purpose">신고취지</option>
+          <option value="basic">기초사실</option>
+          <option value="statements">진술요지</option>
+          <option value="own">직접 적은 것</option>
+        </select>
+        <div id="blockList"></div>
+      </div>
+      <div class="bl-side">
+        <div id="blockJump" role="group" aria-label="보고서 칸으로 가기"></div>
+        <div id="blockParts"></div>
+      </div>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" id="blockEmpty">모두 빼기</button>
+      <button type="button" id="blockAuto">처음 배치로</button>
+      <span class="rd-note" id="blockSum" role="status"></span>
+      <span class="spacer"></span>
+      <button type="button" id="blockClose">닫기</button>
+      <button type="button" class="primary" id="blockGo">보고서로 만들기</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="pickDlg" aria-labelledby="pickTitle">
   <div class="dlg">
     <h2 id="pickTitle">보고서에 넣을 내용 고르기</h2>
@@ -2030,7 +2123,7 @@
     </details>
     <div id="polishRows"></div>
     <div class="dlg-actions">
-      <span class="rd-note">Ctrl+Enter 이 장 다듬기 · 적는 대로 저장돼요</span>
+      <span class="rd-note" id="polishHint">Ctrl+Enter 이 장 다듬기 · 적는 대로 저장돼요</span>
       <span class="spacer"></span>
       <button type="button" id="polishAll">모두 다듬기</button>
       <button type="button" class="primary" id="polishDone">보고서로 정리하고 닫기</button>
@@ -2127,6 +2220,7 @@
           <li><b>원문 그대로 읽는 분량</b> — 이 PC에서는 <span id="guideRoom">확인 중</span>까지입니다. 넘으면 사건과 가까운 문장만 골라 넣으니, 중복·참고 문서는 빼고 넣으세요.</li>
           <li><b>역할 태그 확인</b> — 파일 옆 <b>[신고인]·[피신고인]·[참고인]</b> 표시를 맞춰야 진술이 섞이지 않습니다.</li>
           <li><b>조사실</b> — 신고서·확인서·기관 회신을 넣고 문답을 적으면, 답변과 어긋나는 기록 문장이 옆에 바로 뜹니다.</li>
+          <li><b>블록으로 보고서 만들기</b> — 분석에서 나온 사실을 신고취지·조사 경과·확인된 사실 칸에 끌어다 놓으면 칸에 맞는 문장으로 씁니다. 한 사실을 여러 칸에 넣어도 됩니다.</li>
           <li><b>골라서 쓰기</b> — 조사결과보고서가 대조표에서 멈추면 넣을 줄만 체크하고, 없는 내용은 대충 적어 보고서로 마무리합니다.</li>
           <li><b>보고서 초안 다듬기</b> — 대충 적은 초안을 장마다 보고서 문장으로 고쳐 줍니다. 내용은 보태지 않으니 가벼운 모델로도 됩니다.</li>
           <li><b>스캔본·HWP</b> — 분량이 많거나 스캔 PDF라면 <b>사건기록 정제</b>로 <code>.txt</code> 변환 후 넣으면 깔끔합니다.</li>
@@ -2171,6 +2265,7 @@
 <script src="room.js"></script>
 <script src="polish.js"></script>
 <script src="pick.js"></script>
+<script src="block.js"></script>
 <script src="typo.js"></script>
 <div id="shutdownOverlay" hidden>
   <div class="shutdown-card">

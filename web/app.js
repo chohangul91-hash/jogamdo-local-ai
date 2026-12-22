@@ -1155,9 +1155,13 @@ function addResumeRow(c) {
       return { id: x.id, title: x.inp.value.trim(), mode, verdict: mode === 'main' ? verdict : 'auto', note: mode === 'main' ? x.note.value.trim() : '' };
     });
     const pickBtn = document.createElement('button');
-    pickBtn.type = 'button'; pickBtn.className = 'strong'; pickBtn.textContent = '넣을 내용 골라서 쓰기';
+    pickBtn.type = 'button'; pickBtn.textContent = '넣을 내용 골라서 쓰기';
     pickBtn.title = '대조표에서 보고서에 넣을 것만 체크하고, 없는 내용은 대충 적어 마무리해요';
     pickBtn.onclick = () => pickOpen(c, readPlan());
+    const blockBtn = document.createElement('button');
+    blockBtn.type = 'button'; blockBtn.className = 'strong'; blockBtn.textContent = '블록으로 보고서 만들기';
+    blockBtn.title = '기록에서 나온 사실을 신고취지·조사 경과·확인된 사실 같은 칸에 끌어다 놓아 보고서를 만들어요';
+    blockBtn.onclick = () => blockOpen(c, readPlan());
     okBtn.onclick = () => {
       if (controller) return alert('다른 대화가 작성 중이에요. 끝난 뒤에 눌러 주세요.');
       const plan = readPlan();
@@ -1188,7 +1192,7 @@ function addResumeRow(c) {
       delete pg.table; delete pg.issuePause; delete pg.issuesConfirmed; delete pg.issueGuidance; pg.pieces = [];
       save(); renderMsgs(); send('', true);
     };
-    acts.append(okBtn, pickBtn, redoBtn);
+    acts.append(okBtn, blockBtn, pickBtn, redoBtn);
     box.appendChild(acts);
     row.appendChild(box);
   } else if (precheckPause) {
@@ -1557,6 +1561,12 @@ function actionsBar(m) {
       p.onclick = () => pickOpen(c);
       d.appendChild(p);
     }
+    if (c.blocks) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = '블록 다시 놓기';
+      b.onclick = () => blockOpen(c);
+      d.appendChild(b);
+    }
   }
   if (isLast && !controller && !byHand(m)) {
     const rg = document.createElement('button');
@@ -1623,6 +1633,11 @@ function actionsBar(m) {
         save(); renderMsgs(); scrollDown(true);
       };
       d.appendChild(reDir);
+      const byBlock = document.createElement('button');
+      byBlock.type = 'button'; byBlock.textContent = '블록으로 만들기';
+      byBlock.title = '이 분석에서 나온 사실을 칸에 끌어다 놓아 보고서를 새로 만들어요. 다시 분석하지 않아요';
+      byBlock.onclick = () => blockOpen(c);
+      d.appendChild(byBlock);
     } else if (m.task === 'precheck' && m.parts.length >= 2) {
       const rePc = document.createElement('button');
       rePc.type = 'button'; rePc.textContent = '✎ 판단 방향 바꿔 재작성';
@@ -4693,7 +4708,7 @@ $('sideCollapseBtn').onclick = () => applySideCollapsed(true);
 $('menuBtn').onclick = () => toggleSidebar(window.innerWidth > 820 ? true : undefined);
 $('sideOverlay').onclick = () => toggleSidebar(false);
 $('sidebar').addEventListener('click', e => {
-  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openPolish, #openTypo, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
+  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openBlock, #openPolish, #openTypo, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
 });
 
 function goHome() {
