@@ -1063,6 +1063,12 @@ function addResumeRow(c) {
     const box = document.createElement('div');
     box.className = 'verify issue-confirm';
     box.innerHTML = `<div class="issue-confirm-head"><span class="issue-confirm-icon">${ICO_CHECK}</span><div><b>쟁점·결론 방향 확정 — 확인·지정 후 계속 작성해 주세요</b><small>결론 방향을 지정하면 확인된 사실·결론·조치사항에 최우선 반영됩니다(미지정 시 자료 기준 자동 판단)</small></div></div>`;
+    if (issuePause.lost?.length) {
+      const w = document.createElement('div');
+      w.className = 'issue-confirm-lost';
+      w.textContent = `⚠ 대조표에 빠진 신고 내용이 있어요: ${issuePause.lost.map(claimLabel).join(', ')}. 이대로 계속하면 이 내용은 확인된 사실과 결론에 나오지 않아요. 넣으려면 아래 [대조표부터 다시 작성]을 눌러 주세요.`;
+      box.appendChild(w);
+    }
     const inputs = [];
     const dirOpts = [
       ['main:auto', '본안 · 자동 판단'],
@@ -1581,7 +1587,7 @@ function actionsBar(m) {
           pieces: [],
           table: m.check?.table || null,
           issueGuidance: m.issueGuidance || null,
-          issuePause: { stepIndex: tableIdx, items: metaItems, canKeepFacts: keepUntil === factsIdx, prevGuidance: m.issueGuidance || null }
+          issuePause: { stepIndex: tableIdx, items: metaItems, canKeepFacts: keepUntil === factsIdx, prevGuidance: m.issueGuidance || null, lost: (m.check?.b || []).filter(x => x.kind === LOST_CLAIM).map(x => x.raw) }
         };
         if (c.messages[c.messages.length - 1] === m && !m.edited) c.messages.pop();  // 직접 고친 결과물은 지우지 않고 남긴다
         else c.messages.push({ role: 'user', content: '조사결과보고서 결론 방향 바꿔 재작성', rerunTask: true });
@@ -2519,9 +2525,14 @@ function inferReasonRecip(head, sec, userText, messages) {
     || one(heads.some(h => /피신고인용/.test(h)), heads.some(h => /(?<!피)신고인용/.test(h)));
 }
 
+// 대조표에서 빠진 신고 내용(missingClaims)을 화면에 알리는 말
+const LOST_CLAIM = '대조표에서 빠진 신고 내용';
+const claimLabel = x => { const t = String(x).replace(/\s*\[[^\]\n]*\]\s*$/, '').replace(/["“”]/g, "'"); return `"${t.length > 60 ? t.slice(0, 60) + '…' : t}"`; };
+const lostClaimNote = x => `⚠ ${LOST_CLAIM}: ${claimLabel(x)} — 대조표에 없어 확인된 사실과 결론에도 빠져요.`;
+
 /* ---------- 결과물 고치기 ---------- */
 // 검사가 만드는 메모. 고친 뒤에는 이것만 새로 쓰고, 자료 처리 내역·자동 고침 같은 나머지 메모는 둔다
-const CHECK_NOTE = /^(?:⚠ [^\n]*?(?:: 첨부 자료에 없는 근거 이름 — |: 근거로 단 자료에서 찾지 못한 따온 말 — | 진술로 인용했지만 |: 피신고인이 인정했다고 썼지만 |: 근거로 단 문장과 했다·안 했다가 반대예요 — |: 가린 뒤에도 )|✎ [^\n]*?: (?:근거 \[자료명\]이 없는 문장|자료에서 같은 말을 찾지 못한 진술) |[⚠✎] 조문 검증)/;
+const CHECK_NOTE = /^(?:⚠ 대조표에서 빠진 신고 내용: |⚠ [^\n]*?(?:: 첨부 자료에 없는 근거 이름 — |: 근거로 단 자료에서 찾지 못한 따온 말 — | 진술로 인용했지만 |: 피신고인이 인정했다고 썼지만 |: 근거로 단 문장과 했다·안 했다가 반대예요 — |: 가린 뒤에도 )|✎ [^\n]*?: (?:근거 \[자료명\]이 없는 문장|자료에서 같은 말을 찾지 못한 진술) |[⚠✎] 조문 검증)/;
 const KEEP_ISSUE = /^(?:입력 잘림 의심|자료 미투입|자료 추출 실패)/;  // 고쳐도 달라지지 않는 것(그때 모델이 자료를 다 못 봤다는 표시)
 // texts: 칸별로 고친 글(칸이 없으면 글 하나). 화면 글·양식 글을 함께 바꾸고, 처음 쓸 때와 같은 검사를 다시 한다. 모델은 쓰지 않는다.
 async function saveEdit(c, m, texts) {
@@ -2554,6 +2565,14 @@ async function saveEdit(c, m, texts) {
   } else {
     check = { ...(m.check || {}), missing: (m.check?.missing || []).filter(f => next.content.includes(f.raw)), b: old.filter(x => KEEP_ISSUE.test(x.kind) || next.content.includes(x.raw)) };
     notes.push('⚠ 원래 자료를 찾지 못해, 고친 글을 원문과 다시 맞춰 보지 못했어요. 남은 표시는 고치기 전에 찾은 것이에요.');
+  }
+  // 대조표에서 빠졌던 신고 내용은 고친 대조표에 여전히 없을 때만 남긴다
+  const lostBefore = old.filter(x => x.kind === LOST_CLAIM);
+  if (lostBefore.length) {
+    const partText = (parts, f) => parts?.find(f)?.text || '';
+    const still = missingClaims(partText(before.parts, p => stepOf(p).slot === 'purpose'), partText(next.parts, p => stepOf(p).review));
+    check.b = check.b.filter(x => x.kind !== LOST_CLAIM).concat(lostBefore.filter(x => still.includes(x.raw)));
+    still.filter(x => lostBefore.some(y => y.raw === x)).forEach(x => notes.push(lostClaimNote(x)));
   }
   if (table) check.table = table;
   // 문항 점검처럼 문장을 따온 메모는 그 문장을 고쳤으면 뺀다
@@ -2849,6 +2868,7 @@ async function runTask(c, task, bubble, userText, ctx) {
       if (!st.perIssue) fitsOrThrow(system, user, st);
       let out, text;
       const stepNotes = [], issuesFrom = bIssues.length;
+      let lostClaims = [];  // 대조표에서 끝내 빠진 신고 내용
       if (st.perIssue) {
         // 앞 단계 메모를 "#### 쟁점" 단위로 잘라 쟁점별로 처리한다(문답조서는 일괄 1회 호출, 보고서 결론은 쟁점별 구조화 호출)
         // 쟁점을 나눌 앞 단계: 기본은 바로 앞(설계 메모), 보고서 결론은 대조표(issuesOf)
@@ -2988,6 +3008,30 @@ async function runTask(c, task, bubble, userText, ctx) {
           text = rs.text;
           const rn = changeNote(st.title, rs.changes); if (rn) stepNotes.push(rn);
         }
+        // 신고취지 하나가 표에서 통째로 빠졌으면 빠진 것만 한 번 더 쓰게 한다. 그래도 없으면 쟁점 확인 카드와 확인할 곳에 알린다.
+        // 제목만 있고 표가 빈 쟁점이 있으면 결론 단계가 멈춰 대조표부터 다시 쓰게 하므로 여기서는 더 쓰지 않는다
+        const purpose = stepParts.find(x => x.slot === 'purpose')?.text || '';
+        const lostFirst = missingClaims(purpose, text);
+        if (lostFirst.length && !splitIssues(text, null, { tableOnly: true }).dropped.length) {
+          const askMore = user + '\n\n## 이번에 쓸 것\n앞서 쓴 대조표에 아래 신고 내용이 빠졌다. 아래 내용의 표만 "#### 신고취지 번호: (쟁점명)" 제목부터 위와 같은 형식으로 쓴다. 아래에 없는 쟁점은 쓰지 않는다.\n' + lostFirst.map(x => '- ' + x).join('\n');
+          if (tokens(system.length + askMore.length) + outReserve(st) <= CTX) {
+            const more = document.createElement('div');
+            body.innerHTML = md(text); body.appendChild(more);
+            try {
+              let extraText = (await streamOnce([{ role: 'system', content: system }, { role: 'user', content: askMore }], [], more, { later: st.later, maxTokens: 6000, options: { temperature: 0.3 } })).content;
+              if (sentIdx) extraText = resolveSentenceIds(extraText, sentIdx, { tableMode: true }).text;
+              text = addClaimTables(purpose, text, extraText);
+            } catch (e) {
+              if (e?.name === 'AbortError' || controller?.signal?.aborted) throw e;
+              console.warn('빠진 신고 내용 더 쓰기', e);  // 이미 쓴 대조표는 두고, 빠진 내용은 아래에서 알린다
+            }
+          }
+        }
+        const lost = missingClaims(purpose, text);
+        const added = lostFirst.filter(x => !lost.includes(x));
+        if (added.length) stepNotes.push(`✎ ${st.title}: 처음에 빠졌던 신고 내용 ${added.length}건의 표를 더 썼어요 — ${added.map(claimLabel).join(', ')}`);
+        lost.forEach(x => { stepNotes.push(lostClaimNote(x)); bIssues.push({ gate: 'G4', kind: LOST_CLAIM, raw: x, step: st.title }); });
+        lostClaims = lost;
         // 대조표를 줄마다 새 대화(검토 AI)에 다시 확인시키고, 원문과 맞지 않는 줄에 ⚠를 붙인다
         const rv = document.createElement('div');
         body.innerHTML = md(text); body.appendChild(rv);
@@ -3114,7 +3158,7 @@ async function runTask(c, task, bubble, userText, ctx) {
       if (task.id === 'report' && st.review && !prog.issuesConfirmed) {
         const metaItems = extractIssuesMeta(text);
         if (metaItems.length) {
-          prog.issuePause = { stepIndex: i, items: metaItems };
+          prog.issuePause = { stepIndex: i, items: metaItems, ...(lostClaims.length ? { lost: lostClaims } : {}) };
           save();
           if (tpBar) {
             tpBar.querySelector('.tp-label').textContent = '쟁점 확인 대기 — 아래에서 쟁점을 확인한 뒤 계속 작성해 주세요';

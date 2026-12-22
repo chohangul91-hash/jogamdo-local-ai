@@ -184,6 +184,74 @@ t('쟁점 확인 카드에서 멈추기 전에 잡은 문제도 확인할 곳에
   assert.equal(admit(again), 1, JSON.stringify(again.check.b));
 });
 
+// 신고 내용 둘 가운데 하나(출장 제외)가 대조표에서 통째로 빠지는 경우. more: 빠진 것만 더 써 달라고 했을 때의 답
+const CLAIMS = '신고인 이나래는 정다온 팀장에 대한 조사를 요청하였다.\n가. 정다온 팀장은 주간회의에서 신고인에게 쌍시옷이 들어간 욕설을 하였다고 주장하였다. [신고서.txt]\n나. 정다온 팀장은 단체 대화방에 출장 명단을 올리면서 이나래를 제외하였다고 주장하였다. [신고서.txt]';
+const TRIP = `#### 신고취지 1: 출장 제외\n${TABLE.split('\n').slice(1, 3).join('\n')}\n| 대화방에 올린 출장 명단에서 제외한 사실 | 없음 | 없음 | 없음 | 자료 없음 |`;
+async function lostClaim(more, table = () => TABLE) {
+  const base = fakeModel();
+  const s = await open({ model: (ask, body) => {
+    const now = ask.slice(ask.lastIndexOf('## 지금 할 일'));
+    if (/## 이번에 쓸 것/.test(now)) return typeof more === 'function' ? more() : more;
+    if (/신고취지"만 쓴다/.test(now)) return CLAIMS;
+    return !body.format && /대조표"만 쓴다/.test(now) ? table() : base(ask, body);
+  } });
+  s.ctx.__docs = CASE.map(d => ({ ...d }));
+  s.run(`taskSel = 'report'; $('task').value = 'report'; newChat(); pending = __docs; renderPending(); send('조사결과보고서 작성해줘');`);
+  const card = () => until(() => !s.run('controller') && buttons(s, /이 방향으로 계속 작성/).length, '쟁점 확인 카드가 나오지 않음: ' + s.$('msgs').textContent.slice(-300));
+  await card();
+  const finish = async () => {
+    button(s, /이 방향으로 계속 작성/).click();
+    await until(() => !s.run('controller') && s.run('current().messages.at(-1).role') === 'assistant', '보고서가 끝나지 않음: ' + s.$('msgs').textContent.slice(-300));
+    return s.run('current().messages.at(-1)');
+  };
+  return { s, card, finish, asked: () => s.calls.filter(c => /## 이번에 쓸 것/.test(c.messages.at(-1).content)).length, issues: () => [...s.run('current().progress.issuePause.items')].map(x => `${x.id} ${x.title}`) };
+}
+const LOST = '대조표에서 빠진 신고 내용';
+
+t('대조표에서 신고 내용 하나가 통째로 빠지면 그것만 더 쓰게 해, 쟁점 카드와 결론에 들어간다', async () => {
+  const { s, finish, asked, issues } = await lostClaim(TRIP);
+  assert.equal(asked(), 1);
+  assert.deepEqual(issues(), ['I1 욕설', 'I2 출장 제외']);
+  assert.doesNotMatch(s.$('msgs').textContent, /빠진 신고 내용이 있어요/);
+  const m = await finish();
+  assert.equal(m.check.b.filter(x => x.kind === LOST).length, 0);
+  assert.ok(m.notes.some(n => /처음에 빠졌던 신고 내용 1건의 표를 더 썼어요/.test(n)), JSON.stringify(m.notes));
+  assert.match(m.parts.find(p => p.slot === 'conclusion').text, /출장 제외/);
+});
+
+t('더 쓰게 해도 빠지면 쟁점 카드와 확인할 곳에 알리고, 대조표에 직접 넣으면 표시가 사라진다', async () => {
+  const { s, finish, asked, issues } = await lostClaim(TABLE);
+  assert.equal(asked(), 1, '빠진 내용을 여러 번 물음');
+  assert.deepEqual(issues(), ['I1 욕설'], '이미 쓴 쟁점이 두 번 들어감');
+  assert.match(s.$('msgs').textContent, /대조표에 빠진 신고 내용이 있어요: "정다온 팀장은 단체 대화방에 출장 명단을/);
+  const m = await finish();
+  const left = m => m.check.b.filter(x => x.kind === LOST).length + ' ' + m.notes.filter(n => n.includes(LOST)).length;
+  assert.equal(left(m), '1 1', JSON.stringify(m.check.b));
+  assert.ok(s.$('msgs').textContent.includes(LOST), '화면에 알리지 않음');
+  s.ctx.__m = m; s.ctx.__trip = '\n\n' + TRIP;
+  const edit = add => s.run(`saveEdit(current(), __m, __m.parts.map(p => /대조표/.test(p.title) ? p.text + ${add} : p.text))`);
+  await edit(`'\\n'`);
+  assert.equal(left(m), '1 1', '표에 넣지 않았는데 표시가 달라짐');
+  await edit('__trip');
+  assert.equal(left(m), '0 0');
+});
+
+t('빠진 내용을 더 쓰다가 오류가 나도 이미 쓴 대조표는 남고 빠졌다고 알린다', async () => {
+  const { s, issues } = await lostClaim(() => { throw new Error('엔진 오류'); });
+  assert.deepEqual(issues(), ['I1 욕설']);
+  assert.match(s.$('msgs').textContent, /빠진 신고 내용이 있어요/);
+});
+
+t('쟁점 카드에서 대조표를 다시 쓰면 빠졌다는 알림도 새 표에 맞춰 바뀐다', async () => {
+  let n = 0;
+  const { s, card, issues } = await lostClaim('', () => (n++ ? TABLE + '\n\n' + TRIP.replace('신고취지 1', '신고취지 2') : TABLE));
+  assert.match(s.$('msgs').textContent, /빠진 신고 내용이 있어요/);
+  button(s, /대조표부터 다시 작성/).click();
+  await until(() => s.run('!!controller') || n > 1, '다시 쓰기가 시작되지 않음'); await card();
+  assert.deepEqual(issues(), ['I1 욕설', 'I2 출장 제외']);
+  assert.doesNotMatch(s.$('msgs').textContent, /빠진 신고 내용이 있어요/);
+});
+
 t('조항: 다른 법의 조항은 표시하고, 보관함에서 찾은 조문의 항·호는 표시하지 않는다', async () => {
   const facts = '가. 욕설 관련\n피신고인은 욕설을 하지 않았다고 진술하였다. [피신고인_문답조서.txt]\n';
   const art = [{ raw: '「가상 조사규정」 제24조', no: '제24조', found: true, articles: [{ reg: '가상 조사규정', text: '제24조(언어폭력) ① 욕설을 하여서는 아니 된다.\n② 반복하면 가중한다.' }] }];
