@@ -11,6 +11,7 @@
 
 사용법: python3 -I scripts/test_security.py
 """
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 import gc
 import warnings
 
@@ -396,6 +398,51 @@ class OfflineLock(unittest.TestCase):
             else:
                 os.environ['NODE_OPTIONS'] = saved[1]
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class HostileDocument(unittest.TestCase):
+    """악의로 만든 첨부 문서: 엔티티 폭탄(몇백 바이트가 수백 MB 로 불어남)이 든 DOCTYPE 을 해석 전에 거절한다."""
+    BOMB = ('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a0 "lollollol">'
+            + ''.join('<!ENTITY a%d "%s">' % (i, ('&a%d;' % (i - 1)) * 10) for i in range(1, 6))
+            + ']><x xmlns:w="w"><w:p><w:t>&a5;</w:t></w:p></x>')  # 막지 못해도 1MB 안쪽이라 시험이 PC 를 멈추지 않는다
+    PART = {'.docx': 'word/document.xml', '.hwpx': 'Contents/section0.xml',
+            '.pptx': 'ppt/slides/slide1.xml', '.xlsx': 'xl/worksheets/sheet1.xml'}
+
+    def _doc(self, ext, xml):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr(self.PART[ext], xml)
+        return b.getvalue()
+
+    def test_doctype_refused_in_every_format(self):
+        for ext in self.PART:
+            for enc in ('utf-8', 'utf-16'):
+                xml = self.BOMB.replace('?>', ' encoding="%s"?>' % enc, 1).encode(enc)
+                with self.subTest(ext=ext, enc=enc):
+                    with self.assertRaises(app.ExtractError) as cm:
+                        app.extract('a' + ext, self._doc(ext, xml))
+                    self.assertIn('DOCTYPE', str(cm.exception))
+
+    def test_ordinary_document_still_read(self):
+        xml = '<x xmlns:w="w"><w:p><w:t>글 속에 &lt;!DOCTYPE html&gt; 라고 적힌 문서</w:t></w:p></x>'
+        for ext in ('.docx', '.hwpx', '.pptx'):
+            self.assertIn('글 속에 <!DOCTYPE html> 라고 적힌 문서', app.extract('a' + ext, self._doc(ext, xml)))
+
+    def test_head_checks_host(self):
+        sent = []
+
+        class H(app.Handler):
+            def __init__(self, host):
+                self.headers, self.path, self.directory = {'Host': host}, '/', app.WEB
+
+            def send_error(self, c, *a):
+                sent.append(c)
+
+            def send_head(self):
+                sent.append('head')
+        H('evil.example').do_HEAD()
+        H(next(iter(app.ALLOWED_HOSTS))).do_HEAD()
+        self.assertEqual(sent, [403, 'head'])
 
 
 class SessionGuard(unittest.TestCase):

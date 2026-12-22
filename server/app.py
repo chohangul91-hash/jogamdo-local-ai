@@ -1453,6 +1453,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.wfile.write(body)
         super().do_GET()
 
+    def do_HEAD(self):  # 기본 처리기는 Host 를 확인하지 않는다
+        if self._guard(False):
+            super().do_HEAD()
+
     def do_PUT(self):
         if not self._guard(True):
             return

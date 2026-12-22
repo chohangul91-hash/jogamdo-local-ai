@@ -76,16 +76,27 @@ def read_member(z, info):
         data = f.read(info.file_size + 1)
     if len(data) > info.file_size:
         raise FillError('HWPX 안의 "%s" 크기 정보가 실제와 달라 열지 않았습니다.' % info.filename)
+    if info.filename.lower().endswith(_XML_EXT):
+        reject_doctype(data, info.filename)
     return data
 
 
 _XML_EXT = ('.xml', '.hpf', '.rdf')
 
 
+def reject_doctype(data, name):
+    """DOCTYPE 선언이 든 XML 은 해석하기 전에 거절한다.
+    몇백 바이트가 수백 MB 로 불어나는 엔티티 폭탄을 막는다. 맥 기본 파이썬(3.9)의 expat 2.2.8 에는 자체 방어가 없다.
+    한글·워드·엑셀·파워포인트가 만든 문서에는 DOCTYPE 이 없다. NUL 을 빼고도 보는 것은 UTF-16 으로 숨긴 선언을 찾기 위함이다."""
+    if b'<!DOCTYPE' in data or (b'\0' in data and b'<!DOCTYPE' in data.replace(b'\0', b'')):
+        raise FillError('문서 안의 "%s" 에 정상 문서에는 없는 선언(DOCTYPE)이 있어 열지 않았습니다. 보낸 사람과 파일을 확인하세요.' % name)
+
+
 def check_xml_parts(files):
     """{이름: bytes} 중 XML 부분을 모두 파싱해 보고, 깨진 것이 있으면 FillError"""
     for name, data in files.items():
         if name.lower().endswith(_XML_EXT):
+            reject_doctype(data, name)
             try:
                 ET.fromstring(data)
             except ET.ParseError as e:
