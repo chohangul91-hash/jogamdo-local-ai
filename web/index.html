@@ -1194,6 +1194,35 @@
     background: var(--panel); display: flex; gap: 8px; border-top: 1px solid var(--line); align-items: center;
   }
   #dismissDlg { width: min(1120px, calc(100vw - 24px)); }
+  /* 조사실: 왼쪽 문답, 오른쪽 대조 결과 */
+  #roomDlg { width: min(1180px, calc(100vw - 24px)); }
+  #roomDlg [hidden] { display: none; }
+  #roomSetup { display: flex; flex-direction: column; gap: 14px; }
+  #roomSetup, #roomWork { flex: none; }  /* 줄어들게 두면 문항이 넘쳐 아래 단추 줄이 문항을 가린다 */
+  #roomWork { min-height: 54vh; }
+  #roomState.busy { color: var(--accent); }
+  #roomWarn { color: var(--warn); margin-bottom: 10px; }
+  .room-row {
+    display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 28px; gap: 14px; align-items: start;
+    padding: 14px 0; border-bottom: 1px solid var(--line-soft);
+    scroll-margin: 80px 0 90px;  /* 위 제목과 아래 단추 줄에 가리지 않게 */
+  }
+  .room-qa { display: flex; flex-direction: column; gap: 6px; }
+  .room-line { display: flex; gap: 10px; align-items: flex-start; }
+  .room-line > b { flex: none; width: 16px; padding-top: 8px; font-size: 13.5px; color: var(--muted); }
+  .room-line textarea { flex: 1; min-width: 0; font-size: 14.5px; line-height: 1.65; resize: none; }
+  .room-res { font-size: 13px; line-height: 1.6; padding: 8px 0; }
+  .room-res.clash { padding: 10px 14px; border: 1px solid var(--danger-line); border-radius: 10px; background: var(--danger-bg); }
+  .room-quiet, .room-src { color: var(--muted); font-size: 12.5px; }
+  .room-head { color: var(--danger); font-weight: 700; }
+  .room-src { margin-top: 6px; }
+  .room-quote { font-size: 14px; line-height: 1.65; }
+  .room-res details { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+  .room-res details summary { cursor: pointer; }
+  .room-res details p { margin: 4px 0 0; }
+  .room-num { margin-top: 8px; color: var(--warn); font-weight: 600; }
+  .room-mini { margin-top: 8px; font-size: 12px; padding: 4px 10px; border-radius: 7px; }
+  .room-foot { display: flex; align-items: center; gap: 12px; padding: 14px 0 4px; flex-wrap: wrap; }
   .dm-tabs {
     display: flex; gap: 4px; background: var(--bg-elevated); padding: 3px; border-radius: 9px;
     border: 1px solid var(--line);
@@ -1401,6 +1430,8 @@
     #shutdownBtn { padding: 4px 7px; }
   }
   @media (max-width: 820px) {
+    .room-row { grid-template-columns: minmax(0, 1fr) 28px; }
+    .room-row .room-res { grid-column: 1; grid-row: 2; }
     #menuBtn { display: inline-flex; }
     #sideCollapseBtn { display: none; }
     body.sidebar-collapsed aside { width: 264px; padding: 12px 10px 10px; opacity: 1; pointer-events: auto; }
@@ -1469,6 +1500,9 @@
   <div id="chats"></div>
 
   <div class="side-nav">
+    <button type="button" id="openRoom" class="nav-row" title="문답을 적는 동안 답변이 앞서 모은 기록과 어긋나는지 바로 보여 줘요">
+      <span>조사실 · 실시간 대조</span>
+    </button>
     <button type="button" id="openRedact" class="nav-row" title="PDF 사건기록의 개인정보를 찾아 검게 가린 사본을 만들어요">
       <span>PDF 개인정보 가리기</span>
     </button>
@@ -1867,6 +1901,38 @@
   </form>
 </dialog>
 
+<dialog id="roomDlg" aria-labelledby="roomTitle">
+  <div class="dlg">
+    <h2 id="roomTitle"><span id="roomTitleText">조사실</span> <span class="guide-limit-pill" id="roomState" role="status">준비</span></h2>
+    <div id="roomSetup">
+      <div class="rd-note">문답을 적으면 답변이 앞서 모은 기록과 어긋나는지 옆에 바로 보여 줘요. AI는 어긋나는 문장을 <b>찾기만</b> 하고, 화면에 나오는 문장은 모두 원문 그대로예요.</div>
+      <div class="grid2">
+        <label class="field">진술인 구분<select id="roomRole"><option>피신고인</option><option>신고인</option><option>참고인</option></select></label>
+        <label class="field">진술인 이름<input type="text" id="roomName" placeholder="비워 두어도 돼요" autocomplete="off"></label>
+      </div>
+      <h3>맞춰 볼 기록</h3>
+      <div class="rd-drop" id="roomDrop">기록을 끌어다 놓거나
+        <button type="button" id="roomPick" class="drop-pick">파일 선택</button>
+        <input type="file" id="roomInput" multiple hidden accept=".pdf,.hwp,.hwpx,.docx,.txt,.md,.png,.jpg,.jpeg">
+      </div>
+      <div id="roomFiles" class="chips"></div>
+      <div class="rd-note" id="roomRoom"></div>
+      <label class="check" id="roomSheetWrap" hidden><input type="checkbox" id="roomSheet"> <span id="roomSheetText"></span></label>
+    </div>
+    <div id="roomWork" hidden>
+      <div class="rd-note" id="roomWarn" hidden></div>
+      <div id="roomRows"></div>
+      <div class="room-foot"><button type="button" id="roomAdd">+ 문항 추가</button><span class="rd-note">Enter 다음 칸 · Shift+Enter 줄바꿈 · 적는 대로 저장돼요</span></div>
+    </div>
+    <div class="dlg-actions">
+      <span class="spacer"></span>
+      <button type="button" id="roomCancel">취소</button>
+      <button type="button" class="primary" id="roomStart">조사 시작</button>
+      <button type="button" class="primary" id="roomDone" hidden>문답조서로 정리하고 닫기</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="settingsDlg">
   <form method="dialog" class="dlg" id="settingsForm">
     <h2>설정</h2>
@@ -1930,6 +1996,7 @@
         <ul>
           <li><b>원문 그대로 읽는 분량</b> — 이 PC에서는 <span id="guideRoom">확인 중</span>까지입니다. 넘으면 사건과 가까운 문장만 골라 넣으니, 중복·참고 문서는 빼고 넣으세요.</li>
           <li><b>역할 태그 확인</b> — 파일 옆 <b>[신고인]·[피신고인]·[참고인]</b> 표시를 맞춰야 진술이 섞이지 않습니다.</li>
+          <li><b>조사실</b> — 신고서·확인서·기관 회신을 넣고 문답을 적으면, 답변과 어긋나는 기록 문장이 옆에 바로 뜹니다.</li>
           <li><b>스캔본·HWP</b> — 분량이 많거나 스캔 PDF라면 <b>사건기록 정제</b>로 <code>.txt</code> 변환 후 넣으면 깔끔합니다.</li>
         </ul>
       </div>
@@ -1969,6 +2036,7 @@
 <script src="checks.js"></script>
 <script src="gates.js"></script>
 <script src="app.js"></script>
+<script src="room.js"></script>
 <div id="shutdownOverlay" hidden>
   <div class="shutdown-card">
     <h2>조감도를 안전하게 종료했어요</h2>

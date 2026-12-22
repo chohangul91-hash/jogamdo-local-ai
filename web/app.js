@@ -638,6 +638,7 @@ function renderList() {
     if (t === 'report') return ['보고서', 'report'];
     if (t === 'precheck') return ['사전', 'precheck'];
     if (t === 'reason') return ['이유문', 'reason'];
+    if (t === 'room') return ['조사실', 'qa'];
     return ['대화', 'chat'];
   };
   list.forEach(c => {
@@ -645,7 +646,7 @@ function renderList() {
     const on = c.id === currentId;
     el.className = 'chat-item' + (on ? ' active' : '');
     el.dataset.id = c.id;
-    const [tagLabel, tagKind] = chatTagOf(c.task);
+    const [tagLabel, tagKind] = chatTagOf(c.room ? 'room' : c.task);
     const isLive = live?.chatId === c.id;
     el.innerHTML = `<button type="button" class="chat-open"${on ? ' aria-current="true"' : ''}>` +
         (isLive ? '<i class="chat-live-dot" title="작성 중"></i>' : '') +
@@ -1388,7 +1389,7 @@ function inlineHints(m) {
   });
   return out;
 }
-const canEdit = m => Boolean(m.content && taskById(m.task));
+const canEdit = m => Boolean(m.content && taskById(m.task) && !m.room);
 function decorate(el, m) {
   el.querySelectorAll('pre').forEach(pre => {
     const b = document.createElement('button');
@@ -1529,7 +1530,14 @@ function actionsBar(m) {
   d.appendChild(dl);
   const c = current();
   const isLast = c && c.messages[c.messages.length - 1] === m;
-  if (isLast && !controller) {
+  // 조사실에서 직접 적은 문답은 AI 가 다시 쓰면 안 된다. 고치는 것도 조사실 화면에서 한다
+  if (m.room && c?.room) {
+    const r = document.createElement('button');
+    r.type = 'button'; r.className = 'strong'; r.textContent = '조사실 화면 열기';
+    r.onclick = () => roomEnter(c);
+    d.appendChild(r);
+  }
+  if (isLast && !controller && !m.room) {
     const rg = document.createElement('button');
     rg.type = 'button'; rg.textContent = '↻ 다시 생성';
     rg.title = '이 답변을 지우고 같은 질문으로 다시 작성해요';
@@ -1543,7 +1551,7 @@ function actionsBar(m) {
     };
     d.appendChild(rg);
   }
-  if (m.task && m.parts && !controller) {
+  if (m.task && m.parts && !controller && !m.room) {
     const rerun = document.createElement('button');
     rerun.type = 'button'; rerun.textContent = '↻ 같은 자료로 다시 작성';
     rerun.title = '후속 대화가 있어도 기존 첨부 자료 그대로 추가 요청을 넣어 업무를 처음부터 다시 작성해요';
@@ -1635,7 +1643,14 @@ function actionsBar(m) {
     x.onclick = () => openExport(m);
     d.appendChild(x);
   }
-  const next = taskById(m.task)?.next;
+  if (m.room && m.parts?.length) {
+    const other = document.createElement('button');
+    other.type = 'button'; other.textContent = '다른 사람 조사하기';
+    other.title = '같은 기록에 이 문답까지 넣고 새 조사실을 열어요';
+    other.onclick = () => roomOpenSetup();
+    d.appendChild(other);
+  }
+  const next = m.room ? (m.parts?.length ? 'report' : '') : taskById(m.task)?.next;
   if (next) {
     const n = document.createElement('button');
     n.type = 'button'; n.className = 'strong';
@@ -1678,7 +1693,7 @@ function continueTask(m, next) {
   const label = taskById(m.task).label.replace(/^\S+\s/, '');
   taskSel = next; $('task').value = next;
   newChat();
-  pending = [...srcs, { name: `${label} 결과.txt`, text: m.content, role: '기타' }];
+  pending = [...srcs, m.asSource ? { ...m.asSource } : { name: `${label} 결과.txt`, text: m.content, role: '기타' }];  // 조사실 문답은 AI 결과가 아니라 진술 자료로 넘긴다
   renderPending(); renderMsgs();
   $('input').value = `${taskById(next).label.replace(/^\S+\s/, '')} 작성해줘`;
   $('input').focus();
@@ -4408,7 +4423,7 @@ $('rdApply').onclick = async () => {
 const xdlg = $('exportDlg');
 let exporting = null;
 const caseHolder = c => project(c?.projectId) || c;  // 사건 정보는 프로젝트(없으면 대화)에 기억
-const canExport = m => { const tk = taskById(m.task); return tk?.export && (m.parts || tk.export.startsWith('qa_') || tk.export === 'analysis'); };
+const canExport = m => { const tk = taskById(m.task); return tk?.export && !(m.room && !m.parts?.length) && (m.parts || tk.export.startsWith('qa_') || tk.export === 'analysis'); };
 
 // 사건번호·사건명을 대화(AI가 쓴 사건 개요 → 첨부 자료) → 같은 자료를 쓴 다른 대화 → 파일 이름 순으로 찾는다. 못 찾으면 빈칸
 function guessCase(c, m) {
@@ -4651,7 +4666,7 @@ $('sideCollapseBtn').onclick = () => applySideCollapsed(true);
 $('menuBtn').onclick = () => toggleSidebar(window.innerWidth > 820 ? true : undefined);
 $('sideOverlay').onclick = () => toggleSidebar(false);
 $('sidebar').addEventListener('click', e => {
-  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
+  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
 });
 
 function goHome() {

@@ -64,9 +64,9 @@ const SAVE = /^한글\(\.hwpx\)/, EDIT = /^✎ 고치기$/;
 const tests = [];
 const t = (name, fn) => tests.push([name, fn]);
 
-t('화면이 오류 없이 열리고 스크립트 4개를 모두 부른다', async () => {
+t('화면이 오류 없이 열리고 스크립트 5개를 모두 부른다', async () => {
   const s = await open();
-  assert.deepEqual(s.scripts, ['tasks.js', 'checks.js', 'gates.js', 'app.js']);
+  assert.deepEqual(s.scripts, ['tasks.js', 'checks.js', 'gates.js', 'app.js', 'room.js']);
   assert.equal(s.$('stateDlg').open, false);
   assert.deepEqual(s.said, []);
 });
@@ -85,7 +85,7 @@ t('대조표 머리줄이 쟁점마다 되풀이돼도 반복으로 끊지 않�
 });
 t('스크립트끼리 같은 이름의 함수가 없다(뒤 파일이 앞 파일의 검사를 말없이 바꾸지 않게)', () => {
   const seen = {};
-  for (const f of ['tasks', 'checks', 'gates', 'app']) {
+  for (const f of ['tasks', 'checks', 'gates', 'app', 'room']) {
     for (const m of fs.readFileSync(path.join(ROOT, 'web', f + '.js'), 'utf8').matchAll(/^(?:async )?(?:function\*?|const|let|class)\s+([\w$]+)/gm)) (seen[m[1]] ??= []).push(f + '.js');
   }
   assert.deepEqual(Object.entries(seen).filter(([, v]) => v.length > 1), []);
