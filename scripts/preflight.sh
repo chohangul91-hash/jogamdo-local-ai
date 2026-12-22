@@ -346,6 +346,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_review_20261217.py" 
 node "$ROOT/scripts/test_room.mjs" "$ROOT" >/dev/null || { echo "  [실패] 조사실 시험(scripts/test_room.mjs)" >&2; exit 1; }
 node "$ROOT/scripts/test_polish.mjs" "$ROOT" >/dev/null || { echo "  [실패] 초안 다듬기 시험(scripts/test_polish.mjs)" >&2; exit 1; }
 node "$ROOT/scripts/test_pick.mjs" "$ROOT" >/dev/null || { echo "  [실패] 골라서 쓰기 시험(scripts/test_pick.mjs)" >&2; exit 1; }
+node "$ROOT/scripts/test_typo.mjs" "$ROOT" >/dev/null || { echo "  [실패] 오탈자 검수 시험(scripts/test_typo.mjs)" >&2; exit 1; }
 # 위 시험들은 checks.js·gates.js 의 함수만 본다. 그 함수를 실제 단추에 연결하는 web/app.js 는 화면을 열어서 본다
 SCREEN_OUT="$(node "$ROOT/scripts/test_screen.mjs" "$ROOT" 2>&1)" || { echo "$SCREEN_OUT" | grep -v '^\[ok\]' | sed 's/^/  /' >&2; echo "  [실패] 화면 시험(scripts/test_screen.mjs)" >&2; exit 1; }
 python3 -I -B "$ROOT/scripts/test_bundle.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 번들 산출물·잠금 파일 검사기 시험(scripts/test_bundle.py)" >&2; exit 1; }

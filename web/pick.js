@@ -128,7 +128,7 @@ function pickPlain(r) {
   if (one && two) out.push(`${one}${pickSay(r) === '진술 충돌' && !c.some(q => q.by) ? '였으나' : '였고'}, ${two}였다.`);
   else if (one || two) out.push(`${one || two}였다.`);
   [...new Set(c.map(q => q.by).filter(Boolean))].forEach(who => out.push(`${say(who, c.filter(q => q.by === who))}였다.`));
-  c.filter(q => !q.by).forEach(q => out.push(q.src ? `${pickDoc(q.src)}에는 ${pickSaid(q.text)} 기재되어 있다.` : `"${q.text}"라는 자료가 있다.`));
+  c.filter(q => !q.by).forEach(q => out.push(q.src ? `${pickDoc(q.src)}에는 ${pickSaid(q.text)} 기재되어 있다.` : `${pickSaid(q.text).replace(/고$/, '는')} 자료가 있다.`));
   if (!out.length || pickKind(r.verdict) === '자료 없음') out.push(`${r.fact}에 관한 자료는 확인되지 않는다.`);
   return out.join(' ');
 }
@@ -236,7 +236,7 @@ async function pickBlock(write, judge, line, sources = []) {
   };
   if (r.warn) return { text: pickPlain(r) + tail(), plain: true, why: ['판정에 ⚠가 있는 줄'], odds: null, tried: '' };  // 판정을 믿기 어려우니 원문만 옮긴다
   if (r.said[2].some(q => q.loose) && pickSay(r) === '독립 자료') return { text: pickPlain(r) + tail(), plain: true, why: ['누가 한 말인지 알 수 없는 자료'], odds: null, tried: '' };
-  let text = pickJosa(r, pickManner(polishClean(await write(pickMessages(r))).replace(/\s*\[[^\]]*\]/g, ''))), why = pickProblems(r, text), odds = null;
+  let text = pickJosa(r, tidyWords(pickManner(polishClean(await write(pickMessages(r))).replace(/\s*\[[^\]]*\]/g, '')), knownPeople(sources).map(p => p[0]))), why = pickProblems(r, text), odds = null;
   if (!why.length && judge) {
     try { odds = roomOdds(await judge(pickAskSame(r, text))); }
     catch (e) { if (e.name === 'AbortError') throw e; }

@@ -1245,6 +1245,19 @@
   .pk-idle { padding: 6px 0; color: var(--text-2); font-size: 13.5px; }
   /* 초안 다듬기: 왼쪽 초안, 오른쪽 다듬은 글 */
   #polishDlg { width: min(1180px, calc(100vw - 24px)); }
+  #typoDlg { width: min(760px, calc(100vw - 24px)); }
+  #typoDlg .dlg > * { flex: none; }
+  #typoSetup { display: grid; gap: 12px; }
+  #typoSetup[hidden] { display: none; }
+  #typoFile:empty { display: none; }
+  .ty-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+  .ty-row input { margin-top: 4px; flex: none; }
+  .ty-mid { flex: 1; min-width: 0; display: grid; gap: 3px; }
+  .ty-fix { font-size: 14.5px; }
+  .ty-fix s { color: var(--muted); }
+  .ty-ctx { color: var(--text-2); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+  .ty-ctx mark { background: var(--warn-bg); color: inherit; border-radius: 3px; padding: 0 1px; }
+  .ty-note { color: var(--warn); font-size: 12.5px; }
   #polishRows, #polishDlg details { flex: none; }
   #polishDlg details[open] .field { margin-top: 10px; }
   #polishState.busy { color: var(--accent); }
@@ -1554,6 +1567,9 @@
     </button>
     <button type="button" id="openPolish" class="nav-row" title="대충 적은 초안을 AI가 보고서 문장으로 다듬어요. 가벼운 모델로도 돼요">
       <span>보고서 초안 다듬기</span>
+    </button>
+    <button type="button" id="openTypo" class="nav-row" title="다 쓴 보고서에서 틀리게 적힌 글자만 찾아요. 한글·워드·PDF 파일을 놓거나 글을 붙여 넣으세요">
+      <span>오탈자 검수</span>
     </button>
     <button type="button" id="openRedact" class="nav-row" title="PDF 사건기록의 개인정보를 찾아 검게 가린 사본을 만들어요">
       <span>PDF 개인정보 가리기</span>
@@ -2022,6 +2038,31 @@
   </div>
 </dialog>
 
+<dialog id="typoDlg" aria-labelledby="typoTitle">
+  <div class="dlg">
+    <h2 id="typoTitle">오탈자 검수 <span class="guide-limit-pill" id="typoState" role="status">준비됨</span></h2>
+    <div class="rd-note">틀리게 적힌 글자만 찾아요. 문장은 바꾸지 않고, <b>고른 것만</b> 고쳐요.</div>
+    <div id="typoSetup">
+      <button type="button" id="typoHere" hidden></button>
+      <div class="rd-drop" id="typoDrop">보고서 파일을 끌어다 놓거나
+        <button type="button" id="typoPick" class="drop-pick">파일 선택</button>
+        <input type="file" id="typoInput" accept=".hwpx,.hwp,.docx,.pdf,.txt,.md" hidden>
+      </div>
+      <div class="rd-note" id="typoFile" role="status"></div>
+      <label class="field">글 붙여 넣기<textarea id="typoText" rows="4" spellcheck="false"></textarea></label>
+      <div><button type="button" id="typoStart">붙여 넣은 글 검수</button></div>
+    </div>
+    <div id="typoRows" aria-live="polite"></div>
+    <div class="dlg-actions">
+      <span class="rd-note" id="typoSum"></span>
+      <span class="spacer"></span>
+      <button type="button" id="typoList" hidden>목록 복사</button>
+      <button type="button" id="typoClose">닫기</button>
+      <button type="button" class="primary" id="typoDone" hidden></button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="settingsDlg">
   <form method="dialog" class="dlg" id="settingsForm">
     <h2>설정</h2>
@@ -2130,6 +2171,7 @@
 <script src="room.js"></script>
 <script src="polish.js"></script>
 <script src="pick.js"></script>
+<script src="typo.js"></script>
 <div id="shutdownOverlay" hidden>
   <div class="shutdown-card">
     <h2>조감도를 안전하게 종료했어요</h2>

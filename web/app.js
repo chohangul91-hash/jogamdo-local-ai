@@ -1657,6 +1657,12 @@ function actionsBar(m) {
     e.onclick = () => openEdit(m, wrap.closest('.row'));
     d.appendChild(e);
   }
+  if (m.role === 'assistant' && !m.room && taskById(m.task) && (m.parts?.length || m.content)) {
+    const t = document.createElement('button');
+    t.type = 'button'; t.textContent = '오탈자 검수'; t.title = '틀리게 적힌 글자만 찾아요. 고른 것만 고쳐요';
+    t.onclick = () => typoOpen(m);
+    d.appendChild(t);
+  }
   if (canExport(m)) {
     const x = document.createElement('button');
     x.type = 'button'; x.className = 'strong';
@@ -4687,7 +4693,7 @@ $('sideCollapseBtn').onclick = () => applySideCollapsed(true);
 $('menuBtn').onclick = () => toggleSidebar(window.innerWidth > 820 ? true : undefined);
 $('sideOverlay').onclick = () => toggleSidebar(false);
 $('sidebar').addEventListener('click', e => {
-  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openPolish, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
+  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openPolish, #openTypo, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
 });
 
 function goHome() {

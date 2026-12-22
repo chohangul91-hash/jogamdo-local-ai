@@ -165,12 +165,6 @@ const POLISH_PERSON = /(?:신고인|피신고인|참고인|피해자|목격자|�
 const POLISH_NAME = /(?<![가-힣])[김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용][가-힣]{2}\s*(?:은|는|이|가)(?=\s)/;
 
 const polishWho = head => /신고인|참고인|피해자|목격자|관계인|\([가-힣○]{2,5}(?:\s[^)]*)?\)|[가-힣]{2,4}\s*(?:씨|님)/.test(String(head || '').replace(/관련|발언/g, ''));
-// 기록에 이름표와 함께 적힌 사람들. [이름, 신고인·피신고인이면 그 역할]
-function polishPeople(sources = []) {
-  const role = new Map(partyRoleNames(sources)), names = new Map([...role].map(([n, r]) => [n, /^피?신고인$/.test(r) ? r : '']));
-  for (const s of sources) for (const m of String(s.text || '').normalize('NFC').matchAll(/(?:진술인|작성자|확인자|참고인|목격자|성\s*명)\s*[:：]\s*([가-힣]{2,4})(?=[\s(（/,]|$)/g)) if (!names.has(m[1]) && !NOT_NAMES.has(m[1])) names.set(m[1], '');
-  return [...names];
-}
 // 초안의 사람 이름이 결과에서 사라졌거나 앞 글자가 떨어졌는지 본다("마참고가 갔다" → "참고가 갔다"). 신고인·피신고인으로 바꿔 부른 것은 괜찮다
 function polishLostNames(draft, text, people = []) {
   const flat = String(text).replace(/\s+/g, ''), lost = new Set();
@@ -240,9 +234,10 @@ const polishAskSame = (block, text) => [{ role: 'system', content: '너는 고�
 async function polishBlock(write, judge, kind, block, terms = [], people = []) {
   if (kind === 'said' && !polishWho(block.under)) kind = 'fact';  // 누구의 진술인지 소제목이 없으면 말끝을 보고 가린다
   const messages = polishMessages(kind, block, terms);
-  let text = polishClean(await write(messages)), probs = polishProblems(kind, block, text, people);
+  const tidy = t => tidyWords(polishClean(t), people.map(p => p[0]));
+  let text = tidy(await write(messages)), probs = polishProblems(kind, block, text, people);
   if (probs.length) {
-    const next = polishClean(await write([...messages, { role: 'assistant', content: text }, { role: 'user', content: polishAgain(probs) }]));
+    const next = tidy(await write([...messages, { role: 'assistant', content: text }, { role: 'user', content: polishAgain(probs) }]));
     const left = polishProblems(kind, block, next, people);
     if (next && left.length < probs.length) { text = next; probs = left; }
   }
@@ -256,7 +251,7 @@ async function polishBlock(write, judge, kind, block, terms = [], people = []) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { POLISH_PARTS, POLISH_TERMS, polishTerms, polishTermsIn, polishBlocks, polishDates, polishForm, polishLines, polishMessages, polishClean, polishNumDiff, polishPeople, polishProblems, polishNear, polishNew, polishWho, polishAskSame, polishBlock };
+  module.exports = { POLISH_PARTS, POLISH_TERMS, polishTerms, polishTermsIn, polishBlocks, polishDates, polishForm, polishLines, polishMessages, polishClean, polishNumDiff, polishProblems, polishNear, polishNew, polishWho, polishAskSame, polishBlock };
 }
 
 /* ---------- 화면 ---------- */
@@ -265,6 +260,7 @@ const polishByCode = part => part.kind === 'form' || part.kind === 'lines';
 const polishItem = (me, slot) => (me.c.polish.items[slot] ??= { draft: '', out: [] });
 const polishKey = (kind, b) => [kind, b.under || '', b.text].join('\n');
 const polishModel = () => $('polishModel').value || $('model').value;
+const polishLight = () => { const have = [...$('model').options].map(o => o.value); return have.includes(state.settings.polishModel) ? state.settings.polishModel : have.find(m => /e4b/i.test(m)) || $('model').value; };
 const polishTermList = () => polishTerms(state.settings.polishTerms ?? POLISH_TERMS);
 // 고칠 것이 남은 장인가(초안이 바뀌었거나 아직 답을 받지 못한 문단이 있음)
 const polishLeft = it => Boolean(it?.draft.trim()) && (it.draft !== it.done || it.out.some(b => !b.head && !b.res));
@@ -318,7 +314,7 @@ async function polishEnter(c, kept = true) {
   // 다듬기는 가벼운 모델로도 되므로 업무용 모델과 따로 고르고 기억한다. 고른 적이 없으면 시험에서 충분했던 e4b를 먼저 쓴다
   const have = [...$('model').options].map(o => o.value);
   $('polishModel').innerHTML = have.map(m => `<option>${esc(m)}</option>`).join('');
-  $('polishModel').value = have.includes(state.settings.polishModel) ? state.settings.polishModel : have.find(m => /e4b/i.test(m)) || $('model').value;
+  $('polishModel').value = polishLight();
   $('polishRows').innerHTML = '';
   POLISH_PARTS.forEach(p => polishAddRow(me, p));
   polishSummary(me);
@@ -473,7 +469,7 @@ async function polishRunPart(me, part) {
     if (b.head || b.res) continue;
     try {
       const write = messages => polishCall(me, messages, b), judge = messages => roomCall(messages, 1, me.ctrl.signal, polishModel());
-      const r = b.row ? await pickBlock(write, judge, b.text, me.sources) : await polishBlock(write, judge, part.kind, b, terms, polishPeople(me.sources));
+      const r = b.row ? await pickBlock(write, judge, b.text, me.sources) : await polishBlock(write, judge, part.kind, b, terms, knownPeople(me.sources));
       if (!r.text) throw new Error('빈 답이 왔어요');
       Object.assign(b, { res: r.text, probs: r.probs || [], plain: r.plain, news: r.plain ? [] : polishNew(b.text + (b.under || '') + (b.row ? '자료에 따르면 뒷받침 일치' : ''), r.text, terms), nums: polishRecordNums(me, r.text) });
     } catch (e) {
@@ -485,11 +481,10 @@ async function polishRunPart(me, part) {
     polishPaint(me, part); polishWrite(me); save(); polishSummary(me);
   }
 }
-async function polishCall(me, messages, b) {
-  const max = Math.min(3000, 300 + tokens(b.text.length) * 3);
+async function polishCall(me, messages, b, { model = polishModel(), temperature = .2, max = Math.min(3000, 300 + tokens(b.text.length) * 3) } = {}) {
   const body = {
-    model: polishModel(), stream: false, think: false, messages, max_tokens: max, temperature: .2, seed: 1 + (b.tries || 0), chat_template_kwargs: { enable_thinking: false },  // 뒤쪽은 llama-server 용
-    options: { ...(CTX_KNOWN ? { num_ctx: CTX } : {}), ...(THREADS > 0 ? { num_thread: THREADS } : {}), temperature: .2, seed: 1 + (b.tries || 0), num_predict: max }
+    model, stream: false, think: false, messages, max_tokens: max, temperature, seed: 1 + (b.tries || 0), chat_template_kwargs: { enable_thinking: false },  // 뒤쪽은 llama-server 용
+    options: { ...(CTX_KNOWN ? { num_ctx: CTX } : {}), ...(THREADS > 0 ? { num_thread: THREADS } : {}), temperature, seed: 1 + (b.tries || 0), num_predict: max }
   };
   const r = await fetch(OLLAMA + '/api/chat', { method: 'POST', signal: me.ctrl.signal, body: JSON.stringify(body) });
   if (!r.ok) throw new Error((await r.text()) || r.statusText);

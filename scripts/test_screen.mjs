@@ -66,7 +66,7 @@ const t = (name, fn) => tests.push([name, fn]);
 
 t('화면이 오류 없이 열리고 스크립트 7개를 모두 부른다', async () => {
   const s = await open();
-  assert.deepEqual(s.scripts, ['tasks.js', 'checks.js', 'gates.js', 'app.js', 'room.js', 'polish.js', 'pick.js']);
+  assert.deepEqual(s.scripts, ['tasks.js', 'checks.js', 'gates.js', 'app.js', 'room.js', 'polish.js', 'pick.js', 'typo.js']);
   assert.equal(s.$('stateDlg').open, false);
   assert.deepEqual(s.said, []);
 });

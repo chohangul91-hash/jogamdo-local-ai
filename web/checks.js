@@ -1081,6 +1081,24 @@ function partyRoleNames(sources = []) {
   for (const [name, roles] of seen) if (roles.size === 1) out.set(name, [...roles][0]);
   return out;
 }
+// 기록에 이름표와 함께 적힌 사람들. [이름, 신고인·피신고인이면 그 역할]
+function knownPeople(sources = []) {
+  const role = new Map(partyRoleNames(sources)), names = new Map([...role].map(([n, r]) => [n, /^피?신고인$/.test(r) ? r : '']));
+  for (const s of sources) for (const m of String(s.text || '').normalize('NFC').matchAll(/(?:진술인|작성자|확인자|참고인|목격자|성\s*명)\s*[:：]\s*([가-힣]{2,4})(?=[\s(（/,]|$)/g)) if (!names.has(m[1]) && !NOT_NAMES.has(m[1])) names.set(m[1], '');
+  return [...names];
+}
+// 이름 뒤 조사(나신고은 → 나신고는)와 날짜(2099년 6월 11일 → 2099. 6. 11.)를 보고서 표기로 맞춘다. 따옴표 속 말과 [자료 이름]은 원문이라 그대로 둔다
+const JOSA_PAIR = { 은: '는', 는: '은', 이: '가', 가: '이', 을: '를', 를: '을', 과: '와', 와: '과' };
+function tidyWords(text, names = [], changes = []) {
+  const who = [...new Set(names)].filter(n => /^[가-힣]{2,4}$/.test(n)).sort((a, b) => b.length - a.length), all = new Set(who);
+  const re = who.length && new RegExp(`(?<![가-힣])((?:${who.join('|')})(?:\\s?(?:${PERSON_TITLE}))?)([은는이가을를과와])(?=[\\s,.)]|$)`, 'g');
+  const note = (from, to, reason) => { if (from !== to && !changes.some(c => c.from === from)) changes.push({ from, to, reason }); return to; };
+  return String(text || '').split(/("[^"\n]*"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’|\[[^\]\n]*\])/).map((s, i) => {
+    if (i % 2) return s;
+    if (re) s = s.replace(re, (m, w, j) => all.has(m) ? m : _hasJong(w) === '은이을과'.includes(j) ? m : note(m, w + JOSA_PAIR[j], '이름 뒤 조사 맞춤'));
+    return s.replace(/(?<!\d)(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일(?!\s*(?:부터|~|-|∼)\s*\d{1,2}일)(?:\.(?!\d))?/g, (m, y, mo, d) => note(m, `${y}. ${+mo}. ${+d}.`, '날짜 표기 맞춤'));
+  }).join('');
+}
 function quoteSpeaker(before, after = '', opts = {}) {
   const recip = /^(?:신고인|피신고인)$/.test(opts?.recipientRole || '') ? opts.recipientRole : '';
   const roleMap = opts?.partyNames instanceof Map ? opts.partyNames : partyRoleNames(opts?.sources || []);
@@ -3171,7 +3189,7 @@ function postStep(task, st, text, sources, opts = {}) {
       const stripped = stripSentenceIds(t);
       if (stripped !== t) { changes.push({ from: '[S###]', to: '', reason: '문장 색인 번호 제거' }); t = stripped; }
     }
-    return t;
+    return tidyWords(t, knownPeople(sources).map(p => p[0]), changes);
   };
   if (!st.slots) return { text: fix(st.slot || '', text).trim(), changes, opposite };
   const chunks = text.split(/^\s*(=+\s*.+?\s*=+)\s*$/m);  // [앞, 제목줄1, 내용1, …]
@@ -4592,4 +4610,4 @@ function finishQA(text, { ids = null } = {}) {
   return { text: out, spoken, neutral, masked, leaks: ids ? reporterLeaks(out, ids) : [] };
 }
 
-if (typeof module !== 'undefined') module.exports = { SURNAMES, NOT_NAMES, missingClaims, addClaimTables, sourcePassages, findPassages, applyEdit, locateRaw, recheckTable, respondentProfile, reporterIdentifiers, maskReporterIdentity, reporterLeaks, toSpokenQuestion, neutralizeQuestion, mergeDupSections, mixedDateSections, orgSubjectLint, finishQA, quoteBlocks, partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };
+if (typeof module !== 'undefined') module.exports = { SURNAMES, NOT_NAMES, knownPeople, tidyWords, missingClaims, addClaimTables, sourcePassages, findPassages, applyEdit, locateRaw, recheckTable, respondentProfile, reporterIdentifiers, maskReporterIdentity, reporterLeaks, toSpokenQuestion, neutralizeQuestion, mergeDupSections, mixedDateSections, orgSubjectLint, finishQA, quoteBlocks, partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };
