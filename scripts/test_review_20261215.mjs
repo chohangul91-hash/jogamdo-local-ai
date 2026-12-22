@@ -19,21 +19,6 @@ function test(name, fn) {
   catch (e) { fail++; console.log('[실패] ' + name + ': ' + e.message); }
 }
 
-// R01: 해시 연동 원클릭 확인 잠금
-test('R01 미확인 대기열 잠금·원클릭 확인·수정 무효화', () => {
-  const m = { role: 'assistant', task: 'report', content: '피해액은 5억 원이다.', check: { b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } };
-  assert.equal(g.canAdvance(m, 'export'), false);
-  assert.equal(g.canAdvance(m, 'next'), false);
-  assert.match(g.withDraftLabel(m, m.content), /^\[미확인 초안\]/);
-  m.approval = g.approvalRecord(m);
-  assert.equal(g.canAdvance(m, 'export'), true);
-  assert.equal(g.canAdvance(m, 'next'), true);
-  assert.equal(g.withDraftLabel(m, m.content), m.content);
-  m.content = '피해액은 6억 원이다.';
-  assert.equal(g.approvalValid(m), false);
-  assert.equal(g.canAdvance(m, 'export'), false);
-});
-
 // R02: 참고인·신고인·피신고인 3자 역할 불일치 일반화
 test('R02 참고인 발언을 신고인 진술로 귀속하면 roleMismatch 로 잡는다', () => {
   const srcs = [
@@ -110,53 +95,12 @@ test('평가개선 oppositeClaims 복합절 앞절 반전 탐지', () => {
   assert.ok(res.length > 0, JSON.stringify(res));
 });
 
-test('R01 reviewRecord가 items 배열을 pending과 함께 포함한다', () => {
-  const m = { role: 'assistant', task: 'report', content: '피해액은 5억 원이다.',
-    check: { b: [{ gate: 'G4', kind: '금액', raw: '5억 원', step: '확인된 사실' }] } };
-  const rec = g.reviewRecord(m);
-  assert.equal(rec.pending, 1);
-  assert.ok(Array.isArray(rec.items) && rec.items.length === 1, JSON.stringify(rec));
-  assert.equal(rec.items[0].raw, '5억 원');
-});
-
-test('R02 blockerTexts가 [object Object] 없이 한글 안내 문자열 배열을 돌려준다', () => {
-  const m = { role: 'assistant', task: 'report', content: '피해액은 5억 원이다.',
-    check: { b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } };
-  for (const kind of ['export', 'next']) {
-    const texts = g.blockerTexts(m, kind);
-    assert.equal(texts.length, 1);
-    assert.equal(typeof texts[0], 'string');
-    assert.ok(!texts.join(' · ').includes('[object Object]'), texts.join(' · '));
-    assert.match(texts[0], /원문 확인 대기 항목 1건/);
-  }
-});
-
 test('R04 1자리 미존재 문장 ID [S5] 탐지 및 1~2자리 ID stripSentenceIds 제거', () => {
   const idx = ctx.buildSentenceIndex([{ name: '1_신고서.txt', text: '신고인은 2026년 5월 1일 피해를 입었다.' }]);
   const res = ctx.resolveSentenceIds('피신고인은 폭언을 하였다. [S5]', idx);
   assert.ok(res.invalid.includes('S5'), JSON.stringify(res));
   const stripped = ctx.stripSentenceIds('[S5] 폭언을 하였다. [S65] [S001] [S5 · 근거 확인 필요] [S65, S001]');
   assert.equal(stripped.trim(), '폭언을 하였다.');
-});
-
-test('R01 exportBodyText/exportContentHash가 report·reason·analysis 본문 변조 시 승인을 무효화한다', () => {
-  const cases = [
-    { kind: 'report', slots: { 쟁점: '원본 쟁점', 결론: '원본 결론' }, tampered: { kind: 'report', slots: { 쟁점: '변조 쟁점', 결론: '원본 결론' } } },
-    { kind: 'reason', parts: [{ title: '1. 경위', text: '원본 A' }], tampered: { kind: 'reason', parts: [{ title: '1. 경위', text: '변조 A' }] } },
-    { kind: 'analysis', text: '원본 분석 문장', tampered: { kind: 'analysis', text: '변조 분석 문장' } },
-  ];
-  for (const c of cases) {
-    const m = { role: 'assistant', task: c.kind, content: '피해액은 5억 원이다.',
-      check: { b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } };
-    m.approval = g.approvalRecord(m, '확인자', '2026-12-15T00:00:00Z', c);
-    assert.equal(g.approvalValid(m, c), true);
-    assert.equal(g.approvalValid(m, c.tampered), false);
-    const recOk = g.reviewRecord(m, c);
-    assert.equal(recOk.exportHash, g.exportContentHash(c));
-    assert.ok(recOk.approval);
-    const recBad = g.reviewRecord(m, c.tampered);
-    assert.equal(recBad.approval, null);
-  }
 });
 
 test('R02 [파일명] 표기 없는 인용(큰따옴표·작은따옴표·짧은 줄) 화자 역할 불일치 검출 및 오탐 방지', () => {
@@ -200,17 +144,10 @@ test('R01(fa631d2) 결정 이유서(귀하 호칭)·precheck verifyClaims 정책
   const appJs = fs.readFileSync(path.join(ROOT, 'web', 'app.js'), 'utf8');
   assert.match(tasksJs, /title:\s*'신고인용 이유문'[^\n]*verifyClaims:\s*true[^\n]*recipientRole:\s*'신고인'/);
   assert.match(tasksJs, /title:\s*'피신고인용 이유문'[^\n]*verifyClaims:\s*true[^\n]*recipientRole:\s*'피신고인'/);
-  assert.match(appJs, /const verifyClaims\s*=/);
+  assert.match(appJs, /function claimPolicy\(task, st\)/);
 });
 
-test('R01~R05(3ce1c32) exportBodyText kind 우선·무대괄호 질문인용·이유서/사전조사 상반진술·존칭 께서·짧은인용 오차단 방지', () => {
-  // R01: kind 와 무관한 parts/slots 필드가 붙어도 kind 에 맞는 본문만 직렬화한다
-  const repWithParts = { kind: 'report', slots: { conclusion: '진짜 결론' }, parts: [{ title: 'x', text: '가짜 파트' }] };
-  assert.ok(g.exportBodyText(repWithParts).includes('진짜 결론'));
-  assert.ok(!g.exportBodyText(repWithParts).includes('가짜 파트'));
-  const qaWithParts = { kind: 'qa_reporter', text: '진짜 문답', parts: [] };
-  assert.equal(g.exportBodyText(qaWithParts), '진짜 문답');
-
+test('R02~R05(3ce1c32) 무대괄호 질문인용·이유서/사전조사 상반진술·존칭 께서·짧은인용 오차단 방지', () => {
   const sources = [
     {
       name: '01_신고서.txt', role: '신고인',

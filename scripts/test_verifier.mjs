@@ -267,6 +267,14 @@ t('조사에서 한 진술·본인 인정으로 쓰면 그대로 진술 주체�
 t('대조표 빈칸을 "없음"이라고 따옴표로 써도 ⚠를 붙이지 않는다', () =>
   assert.deepEqual(C.checkRow(['서류를 던진 사실', '"없음"', '"해당 없음"', '"회의실에서 큰 소리가 났습니다"', '한쪽 진술뿐'], TALK), []));
 
+t('첨부 이름을 정확히 적은 근거는 "자료:"·역할 표시가 붙거나 앞 번호만 다른 자료가 여럿이어도 없는 이름으로 보지 않는다', () => {
+  const docs = ['04_4_기관회신.txt', '05_4_기관회신.txt', '05_6_결정문.txt', '07_6_결정문.txt'].map(name => ({ name, role: '기타', text: '공식 기록은 11.62초이다.' }));
+  const unknown = cite => C.citeCheck(`한선수의 100m 공식 기록은 11.62초로 확인된다고 적혀 있다 [${cite}].`, docs).unknown;
+  for (const ok of ['05_6_결정문.txt', '자료: 05_6_결정문.txt', '자료: 05_4_기관회신.txt, 05_6_결정문.txt', '자료: 05_6_결정문.txt (참고인)', '05_6_결정문']) assert.deepEqual(unknown(ok), [], ok);
+  for (const no of ['결정문', '자료: 결정문', '09_6_결정서.txt', '자료: 없는파일.txt']) assert.deepEqual(unknown(no), [no], no);
+  assert.equal(C.repairCites('기록이 확인된다 [자료: 05_6_결정문.txt].', docs).text, '기록이 확인된다 [05_6_결정문.txt].');
+});
+
 let pass = 0;
 for (const [name, fn] of tests) {
   try { fn(); pass++; console.log(`[ok] ${name}`); } catch (e) { console.log(`[실패] ${name}: ${String(e.message).split('\n')[0].slice(0, 200)}`); }

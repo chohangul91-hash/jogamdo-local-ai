@@ -903,8 +903,12 @@ const FILE_EXT = /\.(txt|md|hwpx?|hwx|pdf|docx?|xlsx?|jpe?g|png|gif|heic|mp3|m4a
 const FORM_HEAD = /^\s*[\[(（]?\s*(?:별지|별표)\s*(?:제\s*)?\d+(?:\s*의\s*\d+)?\s*호?\s*(?:서식)?\s*[\])）]?\s*/;
 // 밑줄은 citeBase 에서 띄어쓰기로 바꾼 뒤라 \b 로 숫자 덩어리 경계를 잡는다(lookbehind 는 오래된 브라우저에서 안 돌아 쓰지 않는다).
 const DATE_CHUNK = /['‘’]?\b(?:\d{4}|\d{2})\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일|['‘’]?\b(?:\d{4}|\d{2})\s*[.\-]\s*\d{1,2}\s*[.\-]\s*\d{1,2}\b\.?|\b\d{6,8}\b/g;
+// 모델은 사건 자료의 머리말 '[자료: 파일명.txt (신고인)]'을 그대로 근거로 옮겨 적기도 한다. 앞의 '자료:'와 확장자 뒤의 역할 표시는 이름이 아니므로 뗀다.
+const CITE_LABEL = /^\s*(?:근거|자료|출처)\s*[:：]\s*/;
+const stripCiteLabel = n => String(n).normalize('NFC').replace(CITE_LABEL, '').replace(/\s*\(줄인\s*자료\)/g, '')
+  .replace(/(\.[A-Za-z0-9]{2,4})\s*\((?:신고인|피신고인|참고인|기관\s*회신|규정|기타|모름)\)\s*$/, '$1').trim();
 const citeBase = n => {
-  let t = String(n).normalize('NFC').trim().replace(/^\s*근거\s*[:：]\s*/, '').replace(/\s*\(줄인\s*자료\)/g, '').replace(FILE_EXT, '').replace(/_/g, ' ').trim();
+  let t = stripCiteLabel(n).replace(FILE_EXT, '').replace(/_/g, ' ').trim();
   for (let i = 0; i < 3; i++) {
     t = t.replace(FORM_HEAD, '');
     // 짧은 연도도 날짜의 일부이므로 목록 번호로 떼어 내지 않는다.
@@ -973,7 +977,11 @@ function allowedCite(part, opts = {}) {
 }
 function citeMatches(part, sources) {
   const k = citeKey(part);
-  return k.length < 2 ? [] : citeDateCandidates(part, sources).filter(s => k === citeKey(s.name));
+  if (k.length < 2) return [];
+  // 여러 사건을 함께 올리면 앞 번호만 다른 '결정문'이 여럿이다. 이름을 정확히 적었으면 번호를 떼고 비교하기 전에 그 자료로 정한다
+  const exact = n => stripCiteLabel(n).replace(FILE_EXT, '').trim(), same = sources.filter(s => exact(s.name) === exact(part));
+  if (same.length === 1) return same;
+  return citeDateCandidates(part, sources).filter(s => k === citeKey(s.name));
 }
 function citeMatch(part, sources) {
   const hits = citeMatches(part, sources);
@@ -2082,7 +2090,7 @@ function repairCites(text, sources, opts = {}) {
   const repaired = text.replace(/\[([^\[\]\n]{2,160})\]|\(근거\s*[:：]([^()\n]+)\)/g, (whole, bracket, paren) => {
     const missing = [];
     const parts = (bracket || paren).trim().split(/\s*[,，;]\s*/).map(raw => {
-      const part = raw.trim();
+      const part = raw.trim().replace(CITE_LABEL, '');
       if (!part) return '';
       const shownName = name => (bracket || /[()]/.test(name)) ? safeBracketCite(name) : name;
       const hits = citeMatches(part, sources), hit = hits.length === 1 ? hits[0] : null;
@@ -3982,48 +3990,209 @@ function buildSourceProcessReport(allSources = [], fit = {}, taskId = '', duplic
   return { items, counts, text: items.length ? [head, ...lines].join('\n') : '' };
 }
 
-// ---------- W6: 업무 후속 대화 메시지 빌더 (첨부 원문 재전송 차단) ----------
-// 후속 질문에는 첨부 원문 전체가 아니라 '업무 결과 + 업무에서 쓴 줄인 자료(카드·발췌)'만 넣는다.
-// 그래도 기억 한도를 넘으면 줄인 자료를 빼고 결과물만 보내며(droppedDocs: true), 결과만으로도 넘치면 overLimit: true 를 돌려준다.
-function buildFollowupMessages({ system = '', messages = [], savedDocs = [], sourceReportText = '', ctx = 32768, reserve = 4500, charsPerToken = 1.4 } = {}) {
+// ---------- 기록 찾기: 질문(또는 결과물의 한 문장)과 가장 가까운 원문 대목 ----------
+// 두 글자 조각(바이그램) BM25. 규정 검색(server/regs.py)과 같은 방식이라 조사·어미가 달라도 찾는다. 모델은 쓰지 않는다.
+const _gramsOf = t => {
+  const s = String(t || '').normalize('NFC').toLowerCase().replace(/[^0-9a-z가-힣]/g, ''), out = [];
+  for (let i = 0; i < s.length - 1; i++) out.push(s.slice(i, i + 2));
+  return out;
+};
+const _QLINE = /^\s*(?:문\s*(?:\d{1,3}\s*[.)])?|질문|조사관)\s*[:：.]?\s/, _ALINE = /^\s*(?:답변?|진술인)\s*[:：.]?\s/;
+// 자료를 대목으로 나눈다: 짧게 끊긴 줄(PDF)은 160자까지 잇고, 줄바꿈 없이 긴 글은 문장으로 끊는다. 문·답은 섞지 않는다.
+function sourcePassages(text) {
+  const units = [];
+  let cur = '';
+  const flush = () => { if (cur.trim()) units.push(cur.trim()); cur = ''; };
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    if (!line) { flush(); continue; }
+    if (_QLINE.test(line + ' ') || _ALINE.test(line + ' ') || cur.length + line.length > 160) flush();
+    if (line.length <= 400) { cur += (cur ? '\n' : '') + line; continue; }
+    flush();
+    for (const s of splitSentencesSafe(line)) {
+      if (cur.length + s.length > 300) flush();
+      cur += (cur ? ' ' : '') + s;
+      while (cur.length > 600) { units.push(cur.slice(0, 600)); cur = cur.slice(600); }  // 마침표도 없는 긴 글
+    }
+    flush();
+  }
+  flush();
+  return units;
+}
+// queries: [[글, 가중치], …]. prefer: 먼저 볼 자료 이름(문장에 [자료명]이 달린 경우).
+// 반환: { hits: [{ name, role, text, score }] 점수순, docs: 자료 순서대로 maxChars 안에서 이어 붙인 것, count }
+function findPassages(queries, sources, { maxChars = 12000, k = 60, prefer = [] } = {}) {
+  const units = [], bySrc = (sources || []).map(s => {
+    const from = units.length;
+    sourcePassages(s.text).forEach(t => units.push({ s, t }));
+    return [from, units.length];
+  });
+  const want = new Map();
+  for (const [q, w] of queries) for (const g of new Set(_gramsOf(q))) want.set(g, Math.max(want.get(g) || 0, w));
+  if (!units.length || !want.size) return { hits: [], docs: [], count: 0 };
+  const df = new Map(), tfs = [], lens = [];
+  for (const u of units) {
+    const grams = _gramsOf(u.s.name.replace(/\.[^.]+$/, '') + ' ' + u.t), tf = new Map();
+    for (const g of grams) if (want.has(g)) tf.set(g, (tf.get(g) || 0) + 1);
+    tf.forEach((_, g) => df.set(g, (df.get(g) || 0) + 1));
+    tfs.push(tf); lens.push(grams.length);
+  }
+  const avg = lens.reduce((a, b) => a + b, 0) / units.length || 1, liked = new Set(prefer.map(n => String(n).normalize('NFC')));
+  const score = tfs.map((tf, i) => {
+    let v = 0;
+    tf.forEach((n, g) => { v += want.get(g) * Math.log(1 + (units.length - df.get(g) + .5) / (df.get(g) + .5)) * n * 2.2 / (n + 1.2 * (.25 + .75 * lens[i] / avg)); });
+    return liked.has(String(units[i].s.name).normalize('NFC')) ? v * 1.5 : v;
+  });
+  const order = score.map((v, i) => [v, i]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, k);
+  const srcOf = i => bySrc.findIndex(([a, b]) => i >= a && i < b);
+  const picked = new Set();
+  let used = 0;
+  const hits = [];
+  for (const [v, i] of order) {
+    const [a, b] = bySrc[srcOf(i)];
+    // 앞뒤 한 대목을 함께 넣고, 질문을 찾았으면 다음 질문이 나올 때까지의 답을, 답을 찾았으면 그 질문을 함께 넣는다
+    let from = Math.max(a, i - 1), to = Math.min(b - 1, i + 1);
+    if (_ALINE.test(units[i].t + ' ')) while (from > a && !_QLINE.test(units[from].t + ' ') && i - from < 4) from--;
+    if (_QLINE.test(units[i].t + ' ')) while (to + 1 < b && !_QLINE.test(units[to + 1].t + ' ') && to - i < 4) to++;
+    const add = [];
+    for (let j = from; j <= to; j++) if (!picked.has(j)) add.push(j);
+    const size = add.reduce((n, j) => n + units[j].t.length + 2, 0);
+    if (used + size > maxChars) { if (!hits.length) { picked.add(i); hits.push({ name: units[i].s.name, role: units[i].s.role, text: units[i].t.slice(0, maxChars), score: v }); } break; }
+    const seen = picked.has(i);  // 앞서 찾은 대목에 이미 들어 있으면 따로 세지 않는다
+    add.forEach(j => picked.add(j)); used += size;
+    if (!seen) hits.push({ name: units[i].s.name, role: units[i].s.role, text: units.slice(from, to + 1).map(u => u.t).join('\n'), score: v });
+  }
+  const docs = [];
+  bySrc.forEach(([a, b], si) => {
+    let text = '', last = -1;
+    for (let j = a; j < b; j++) if (picked.has(j)) { text += (last < 0 ? '' : j === last + 1 ? '\n' : '\n…\n') + units[j].t; last = j; }
+    if (text) docs.push({ name: sources[si].name, role: sources[si].role, text: text.slice(0, maxChars) });
+  });
+  return { hits, docs, count: hits.length };
+}
+
+// ---------- W6: 업무 후속 대화 메시지 빌더 ----------
+// 이어서 묻는 질문에 자료를 넣는 순서(sources = 원문 전체가 있을 때):
+//   full    원문 전체가 들어가면 그대로 넣는다(질문이 바뀌어도 앞부분이 같아 다시 읽지 않는다)
+//   search  넘치면 질문마다 원문 전체에서 가까운 대목을 다시 찾아 마지막 질문에 붙인다. 자리가 남으면 처음에 쓴 줄인 자료도 함께 둔다
+// 대화가 길어 찾은 대목을 넣을 자리가 없으면 오래된 질문·답부터 뺀다(마지막 업무 결과와 직전 문답은 남긴다).
+// 그래도 자리가 없으면 결과물만 보내며(droppedDocs: true), 결과만으로도 넘치면 overLimit: true 를 돌려준다.
+const PASS_MIN = 6000, PASS_MAX = 12000;
+function buildFollowupMessages({ system = '', messages = [], savedDocs = [], sourceReportText = '', ctx = 32768, reserve = 4500, charsPerToken = 1.4, sources = [], newDocs = [], fence = x => x } = {}) {
   const estTok = chars => Math.ceil(chars / charsPerToken);
-  const followupGuide =
+  const guide = seen =>
     '\n\n## 후속 대화 안내\n' +
-    '- 아래는 이미 작성한 업무 결과에 대한 후속 질문이다. 첨부 원문 전체는 다시 보내지 않고, 결과물과 줄인 자료 요약만 참고한다.\n' +
+    '- 아래는 이미 작성한 업무 결과에 대한 후속 질문이다. ' + ({
+      full: '첨부 자료 원문을 함께 보낸다.',
+      search: '자료가 많아 원문 전체 대신, 이번 질문과 가까운 원문 대목을 찾아 마지막 질문에 붙였다. 답은 그 대목을 먼저 근거로 삼는다.\n- 붙인 대목은 기록의 일부다. 거기에 없으면 "찾은 대목에서는 확인되지 않는다"고 쓰고, 기록 전체에 없다고 단정하지 않는다.',
+    }[seen] || '첨부 원문 전체는 다시 보내지 않고, 결과물과 줄인 자료 요약만 참고한다.') + '\n' +
     '- 받은 자료 목록과 처리 방식은 아래 안내를 그대로 따른다. 읽지 않은 자료를 읽었다고 하거나 "잠시만 기다려 달라 / 즉시 다시 작성하겠다"고 약속만 하지 않는다.\n' +
     '- 문서 전체를 다시 작성해야 하는 요청이면, 화면의 [같은 자료로 다시 작성] 단추를 눌러 다시 작성하도록 안내한다.' +
     (sourceReportText ? '\n\n' + sourceReportText : '');
-  const sysBase = String(system || '') + followupGuide;
   // 이전 user 메시지에서 대용량 첨부 원문은 떼고, 첨부 파일 이름 목록만 짧게 남긴다.
-  const strippedMsgs = (messages || []).map(m => {
-    if (m.role !== 'user' || !m.attachments?.length) return { role: m.role, content: String(m.content || '') };
+  let turns = (messages || []).map(m => {
+    if (m.role !== 'user' || !m.attachments?.length) return { role: m.role, content: String(m.content || ''), keep: Boolean(m.parts) };
     const names = m.attachments.map(a => a.name).join(', ');
     return { role: 'user', content: `[이전 첨부 자료 ${m.attachments.length}건: ${names}]\n\n${String(m.content || '')}` };
   });
-  const docsBlock = (savedDocs || []).length
-    ? '\n\n## 업무에서 사용한 자료 (줄인 자료·발췌본)\n' +
-      savedDocs.map(d => `[자료: ${d.name}${d.role ? ` (${d.role})` : ''}${d.card ? ' · 정밀 카드' : d.exTrimmed ? ' · 핵심 발췌' : ''}]\n${d.text}`).join('\n\n')
+  const block = (title, docs) => docs.length
+    ? `\n\n## ${title}\n` + fence(docs.map(d => `[자료: ${d.name}${d.role ? ` (${d.role})` : ''}${d.card ? ' · 정밀 카드' : d.exTrimmed ? ' · 핵심 발췌' : ''}]\n${d.text}`).join('\n\n'))
     : '';
-  const historyChars = strippedMsgs.reduce((n, m) => n + m.content.length, 0);
-  const needWithDocs = estTok(sysBase.length + docsBlock.length + historyChars) + reserve;
-  if (docsBlock && needWithDocs <= ctx) {
-    return {
-      messages: [{ role: 'system', content: sysBase + docsBlock }, ...strippedMsgs],
-      droppedDocs: false,
-      overLimit: false,
-      estTokens: needWithDocs,
-    };
-  }
-  const droppedDocs = Boolean(docsBlock);
-  const noDocsNote = droppedDocs ? '\n\n(기억 한도 때문에 이번 질문에는 자료 원문·발췌본을 뺐다. 이미 작성한 결과물 기준으로만 답한다.)' : '';
-  const sysNoDocs = sysBase + noDocsNote;
-  const needNoDocs = estTok(sysNoDocs.length + historyChars) + reserve;
-  return {
-    messages: [{ role: 'system', content: sysNoDocs }, ...strippedMsgs],
-    droppedDocs,
-    overLimit: needNoDocs > ctx,
-    estTokens: needNoDocs,
+  const chars = list => list.reduce((n, m) => n + m.content.length, 0);
+  const pack = (sys, list, extra = {}) => {
+    const estTokens = estTok(sys.length + chars(list)) + reserve;
+    return { messages: [{ role: 'system', content: sys }, ...list.map(({ role, content }) => ({ role, content }))], droppedDocs: false, overLimit: estTokens > ctx, estTokens, mode: '', passages: 0, files: [], droppedTurns: 0, ...extra };
   };
+  const saved = block('업무에서 사용한 자료 (줄인 자료·발췌본)', savedDocs || []);
+  const all = sources || [];
+  if (all.length) {
+    const full = pack(String(system || '') + guide('full') + block('첨부 자료 원문', all), turns, { mode: 'full' });
+    if (!full.overLimit) return full;
+    const sys = String(system || '') + guide('search');
+    const room = () => Math.floor((ctx - reserve) * charsPerToken) - sys.length - chars(turns) - 300;
+    const lastKeep = turns.reduce((n, m, i) => (m.keep ? i : n), -1);
+    turns.forEach((m, i) => { m.keep = i === lastKeep || i >= turns.length - 3; });
+    let droppedTurns = 0;
+    while (room() < PASS_MIN) {
+      const i = turns.findIndex(m => !m.keep);
+      if (i < 0) break;
+      turns.splice(i, 1); droppedTurns++;
+    }
+    const withSaved = saved && room() - saved.length >= PASS_MIN;
+    const budget = Math.min(PASS_MAX, room() - (withSaved ? saved.length : 0));
+    const last = turns[turns.length - 1];
+    if (budget >= 1500 && last?.role === 'user') {
+      const asks = (messages || []).filter(m => m.role === 'user').map(m => String(m.content || ''));
+      const newer = (newDocs || []).filter(d => d.text), newSize = newer.reduce((n, d) => n + d.text.length, 0);
+      const whole = newer.length && newSize <= budget * 0.7 ? newer : [];  // 방금 붙인 자료는 되도록 통째로
+      const names = new Set(whole.map(d => d.name));
+      const found = findPassages([[asks.at(-1) || '', 1], [asks.at(-2) || '', 0.3]], all.filter(d => !names.has(d.name)), { maxChars: budget - (whole.length ? newSize : 0) });
+      const docs = whole.concat(found.docs);
+      if (docs.length) {
+        const list = [...turns.slice(0, -1), { role: 'user', content: block('이번 질문과 가까운 원문 대목', docs).trim() + '\n\n## 질문\n' + last.content }];
+        const out = pack(sys + (withSaved ? saved : ''), list, { mode: 'search', passages: found.count, files: docs.map(d => d.name), droppedTurns });
+        if (!out.overLimit) return out;
+      }
+    }
+  }
+  const sysBase = String(system || '') + guide('');
+  if (saved) {
+    const out = pack(sysBase + saved, turns);
+    if (!out.overLimit) return out;
+  }
+  const droppedDocs = Boolean(saved || all.length);
+  return pack(sysBase + (droppedDocs ? '\n\n(기억 한도 때문에 이번 질문에는 자료 원문·발췌본을 뺐다. 이미 작성한 결과물 기준으로만 답한다.)' : ''), turns, { droppedDocs });
+}
+
+// ---------- 화면에서 고친 글 ----------
+// 결과물은 화면 글(content)과 양식 칸별 글(parts) 두 벌이다. 한글 파일은 parts 로 만들므로 둘을 함께 바꾼다.
+// texts: parts 순서대로(없으면 [content]) 고친 글
+function applyEdit(m, texts) {
+  if (!m.parts?.length) return { content: String(texts[0] ?? ''), parts: m.parts };
+  let content = String(m.content || ''), from = 0;
+  const parts = m.parts.map((p, i) => ({ ...p, text: String(texts[i] ?? p.text ?? '') }));
+  const labelled = m.parts.every(p => content.includes(`■ ${p.title}\n`));
+  for (const [i, p] of m.parts.entries()) {
+    const at = p.text ? content.indexOf(p.text, from) : -1;
+    if (at < 0) {  // 자리를 못 찾으면 칸별 글로 화면 글을 다시 짠다
+      content = parts.map(x => (labelled ? `■ ${x.title}\n\n${x.text}` : x.text)).join('\n\n');
+      break;
+    }
+    content = content.slice(0, at) + parts[i].text + content.slice(at + p.text.length);
+    from = at + parts[i].text.length;
+  }
+  return { content, parts };
+}
+// 밑줄 친 곳(raw)이 든 줄을 찾는다. nth: 화면에서 같은 말 가운데 몇 번째인지(0부터). 반환: { part, line } 또는 null
+function locateRaw(texts, raw, nth = 0) {
+  let seen = 0, last = null;
+  for (const [part, text] of texts.entries()) {
+    for (const [line, s] of String(text || '').split('\n').entries()) {
+      for (let at = s.indexOf(raw); at >= 0; at = s.indexOf(raw, at + raw.length)) {
+        last = { part, line };
+        if (seen++ === nth) return last;
+      }
+    }
+  }
+  return last;
+}
+// 대조표를 고친 뒤: 바뀐 줄만 프로그램 검사를 다시 하고, 그대로인 줄은 앞서 한 판정(검토 AI 포함)을 둔다
+function recheckTable(text, before, oldRows, sources) {
+  const same = new Set(String(before || '').split('\n').filter(isRow));
+  const rows = [];
+  const out = String(text || '').split('\n').map(line => {
+    if (!isRow(line)) return line;
+    const cells = cellsOf(line);
+    const old = same.has(line) && (oldRows || []).find(r => r.fact === cells[0]);
+    if (old) { rows.push(old); return line; }
+    while (cells.length < 5) cells.push('');
+    cells[4] = cells[4].replace(/\s*⚠.*$/, '');
+    const problems = checkRow(cells, sources);
+    rows.push({ fact: cells[0], problems, second: '' });
+    if (problems.length) cells[4] += ' ⚠ ' + problems.join('; ');
+    return '| ' + cells.join(' | ') + ' |';
+  });
+  return { text: out.join('\n'), rows };
 }
 
 // /api/skills/verify-regs 의 [WARN] 줄을 (규정명, 조·항·호/별표) 항목 단위로 분해해 check.missing 과 완전 일치하는 항목만 중복 제거한다.
@@ -4211,7 +4380,7 @@ function maskReporterIdentity(text, ids = {}) {
   return { text: out, changes };
 }
 
-// 가린 뒤에도 남은 신고인 식별정보(저장 잠금 대상)
+// 가린 뒤에도 남은 신고인 식별정보(확인할 곳으로 올린다)
 function reporterLeaks(text, ids = {}) {
   const t = String(text || ''), leaks = [];
   for (const n of ids.names || []) {
@@ -4346,4 +4515,4 @@ function finishQA(text, { ids = null } = {}) {
   return { text: out, spoken, neutral, masked, leaks: ids ? reporterLeaks(out, ids) : [] };
 }
 
-if (typeof module !== 'undefined') module.exports = { respondentProfile, reporterIdentifiers, maskReporterIdentity, reporterLeaks, toSpokenQuestion, neutralizeQuestion, mergeDupSections, mixedDateSections, orgSubjectLint, finishQA, quoteBlocks, partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };
+if (typeof module !== 'undefined') module.exports = { sourcePassages, findPassages, applyEdit, locateRaw, recheckTable, respondentProfile, reporterIdentifiers, maskReporterIdentity, reporterLeaks, toSpokenQuestion, neutralizeQuestion, mergeDupSections, mixedDateSections, orgSubjectLint, finishQA, quoteBlocks, partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };

@@ -95,12 +95,12 @@ console.log(JSON.stringify({
                 rv_ext = regs.verify('「근로기준법」 제5조 제1항에 따른 별표 9를 참고한다.')
                 self.assertFalse(any(c.get('found') is False for c in rv_ext), rv_ext)
 
-                # 2) web/app.js 는 /api/skills/verify-regs 의 [WARN] 만 bIssues 에 승격하고 [CHECK] 는 notes 유지
+                # 2) web/app.js 는 /api/skills/verify-regs 의 [WARN] 만 확인할 곳(issues)에 올리고 [CHECK] 는 notes 유지
                 app_js = read_text('web/app.js')
                 vr_block = re.search(r"/api/skills/verify-regs[\s\S]{0,900}", app_js)
                 self.assertIsNotNone(vr_block)
                 self.assertIn('[WARN]', vr_block.group(0))
-                self.assertIn('bIssues.push', vr_block.group(0))
+                self.assertIn('issues.push(...mergeSkillRegWarns', vr_block.group(0))
 
                 # 3) M7 양방향 경계: 명시 다중 인용은 [WARN] 유지, 규정명 없는 단독 인용은 ok_elsewhere 로 오경고 억제
                 sv_explicit = skills.verify_regs('「가상복무규정」 제5조 및 「가상감사규정」 제5조에 따라 처리한다.', all_regs)
@@ -968,7 +968,7 @@ console.log(JSON.stringify({ falseBlocked, missed }));
         self.assertEqual(res['missed'], [], f'R03 단문 부분 부인 중 부인 행위 미탐: {res["missed"]}')
 
     def test_r04_bundle_source_pairs_and_gates_docs_aligned(self):
-        """R04: check_bundle.source_pairs() 범위 확대 및 gates.js·README.md G6 주석/설명 정합."""
+        """R04: check_bundle.source_pairs() 범위 확대 및 승인 기능 제거 뒤 gates.js·README.md 정합."""
         scripts_dir = os.path.join(ROOT, 'scripts')
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
@@ -982,16 +982,15 @@ console.log(JSON.stringify({ falseBlocked, missed }));
         ):
             self.assertIn(expected, zip_targets, f'source_pairs 누락: {expected}')
 
-        gates_js = read_text('web/gates.js')
-        self.assertIn('G4 원문 확인·승인 해시 연동으로 통합', gates_js)
+        # 승인·판단 체크리스트는 2026-12-22 사용자 결정으로 없앴다. 설명과 코드 어느 쪽에도 되살아나지 않게 본다
         readme = read_text('README.md')
-        self.assertNotIn('확인 대기열·승인·판단 체크리스트', readme)
-        # 기존 export 심볼 보존 확인
+        for word in ('원문 확인 완료', '확인기록.txt', '미확인 초안', '판단 체크리스트'):
+            self.assertNotIn(word, readme)
         exports = run_node_js(r"""
 const g = require('./web/gates.js');
-console.log(JSON.stringify(['JUDGMENT_TASKS','JUDGMENT_CHECKLIST','needsJudgment','judgmentValid','judgmentRecord'].filter(k => k in g)));
+console.log(JSON.stringify(Object.keys(g).filter(k => /approv|judgment|signer|blocker|draft/i.test(k))));
 """)
-        self.assertEqual(exports, ['JUDGMENT_TASKS', 'JUDGMENT_CHECKLIST', 'needsJudgment', 'judgmentValid', 'judgmentRecord'])
+        self.assertEqual(exports, [])
 
 
 class TestReview15847a7(unittest.TestCase):

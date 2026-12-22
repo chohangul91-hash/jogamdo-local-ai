@@ -85,7 +85,7 @@ _CSP = (
 )
 
 MAX_UPLOAD = 150 * 1024 * 1024
-MAX_CHARS = 200000
+MAX_CHARS = 1000000  # 한 파일에서 읽는 글자 수. 넘으면 뒤쪽을 버리고 화면에 알린다(cut_info)
 MAX_LIST = 500
 TEXT_EXT = {'.txt', '.md', '.csv', '.tsv', '.json', '.xml', '.html', '.htm', '.css', '.js', '.ts', '.tsx', '.jsx',
             '.py', '.java', '.c', '.cpp', '.h', '.swift', '.sh', '.yaml', '.yml', '.toml', '.ini', '.log', '.sql', '.srt'}
@@ -229,8 +229,14 @@ def extract(name, data):
     if not text:
         raise ExtractError('읽을 수 있는 글자가 없습니다')
     if len(text) > MAX_CHARS:
-        text = text[:MAX_CHARS] + '\n…(너무 길어서 뒷부분 생략)'
+        text = text[:MAX_CHARS] + '\n…(너무 길어서 뒷부분 %d자 생략)' % (len(text) - MAX_CHARS)
     return text
+
+
+def cut_info(text):
+    """extract() 가 뒤쪽을 버렸으면 {'cut': {'total': 전체, 'kept': 읽은 글자 수}}, 아니면 {}. 화면이 첨부 칩과 결과 메모에 적는다."""
+    m = re.search(r'\n…\(너무 길어서 뒷부분 (\d+)자 생략\)$', text) if len(text) > MAX_CHARS else None
+    return {'cut': {'total': m.start() + int(m.group(1)), 'kept': m.start()}} if m else {}
 
 
 _RF_PAGE_MARK = re.compile(r'^\[\d+쪽\]$')
@@ -256,7 +262,7 @@ def extract_with_precheck(name, data):
     """파일 첨부·프로젝트 폴더가 함께 쓰는 자료 읽기: 글자를 뽑고, 색인·모델 투입 전에 스킬 점검(색인 표식 위조·AI 지시문 의심 줄)을 붙여 돌려준다.
     원문 글자는 바꾸지 않는다. 막을지(차단)·사람 확인을 받을지(확인 필요)는 화면이 정한다."""
     text = extract(name, data)
-    return {'text': text, 'precheck': skills.precheck(text, NODE)}
+    return {'text': text, 'precheck': skills.precheck(text, NODE), **cut_info(text)}
 
 
 def refine_record_text(text):
@@ -704,7 +710,7 @@ def _export_docs_build(req):
         slots = req.get('slots') or {}
         out_p = path(label)
         if templates_mgr.has_custom(kind):
-            # export_body_text 와 동일하게 해시 검증된 slots 만 사용하되, 출력은 표준 장절 순서(REPORT_SLOTS)대로 배치한다
+            # 화면이 보낸 순서와 상관없이 표준 장절 순서(REPORT_SLOTS)대로 배치한다
             body_text = '\n\n'.join(str(slots[k]) for k in hwpx.ordered_slot_keys(kind, slots) if k != 'records' and slots[k] is not None and str(slots[k]))
             files = [templates_mgr.fill_custom(kind, body_text, meta, out_p)]
         else:
@@ -1010,120 +1016,6 @@ def _write_out_log(rows):
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-
-
-def _fnv1a_js(text):
-    """web/gates.js 의 contentHash(FNV-1a 32비트, UTF-16 코드 단위 기준)와 동일한 해시를 계산한다."""
-    b = str(text or '').encode('utf-16-le')
-    h = 2166136261
-    for code in struct.unpack('<' + 'H' * (len(b) // 2), b):
-        h = ((h ^ code) * 16777619) & 0xFFFFFFFF
-    return format(h, 'x')
-
-
-def export_body_text(req):
-    """내보내기 요청 본문(text·slots·parts)을 export_docs 와 동일한 kind 우선 규칙으로 직렬화한다."""
-    if not isinstance(req, dict):
-        return ''
-    kind = req.get('kind')
-    if kind:
-        if kind == 'reason':
-            parts = req.get('parts') if isinstance(req.get('parts'), list) else []
-            return '\n\n'.join('%s\n%s' % (p.get('title') or '', p.get('text') or '') for p in parts if isinstance(p, dict))
-        if kind in ('report', 'precheck'):
-            slots = req.get('slots') if isinstance(req.get('slots'), dict) else {}
-            return '\n\n'.join('%s\n%s' % (k, slots[k]) for k in sorted(slots.keys()) if slots[k] is not None)
-        if kind.startswith('qa_') or kind == 'analysis':
-            return str(req.get('text') or '')
-        raise ValueError('알 수 없는 문서 종류: %s' % kind)
-    if isinstance(req.get('parts'), list):
-        parts = req.get('parts') or []
-        return '\n\n'.join('%s\n%s' % (p.get('title') or '', p.get('text') or '') for p in parts if isinstance(p, dict))
-    if isinstance(req.get('slots'), dict):
-        slots = req.get('slots') or {}
-        return '\n\n'.join('%s\n%s' % (k, slots[k]) for k in sorted(slots.keys()) if slots[k] is not None)
-    return str(req.get('text') or '')
-
-
-def check_review(review, req=None):
-    """저장 전 원문 확인 기록과 실제 전송 본문 해시를 검증한다."""
-    if not isinstance(review, dict):
-        raise ValueError('원문 확인 기록이 없어 한글 파일로 저장할 수 없습니다. 화면에서 다시 저장해 주세요.')
-    review_hash = review.get('hash')
-    if not isinstance(review_hash, str) or not review_hash.strip():
-        raise ValueError('본문 해시가 없어 원문 확인 기록을 검증할 수 없습니다. 화면에서 다시 저장해 주세요.')
-    items = review.get('items')
-    if items is not None and not isinstance(items, list):
-        raise ValueError('원문 확인 항목 형식이 올바르지 않습니다.')
-    pending_raw = review.get('pending', 0)
-    if isinstance(pending_raw, bool):
-        raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
-    try:
-        pending = int(pending_raw if pending_raw is not None else 0)
-    except (TypeError, ValueError):
-        raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
-    if pending < 0:
-        raise ValueError('원문 확인 대기 건수 형식이 올바르지 않습니다.')
-    actual_hash = None
-    has_exp = False
-    if req is not None:
-        actual_hash = _fnv1a_js(export_body_text(req))
-        has_exp = 'exportHash' in review and review.get('exportHash') is not None
-        expected = review.get('exportHash') if has_exp else review_hash
-        if not isinstance(expected, str) or expected.strip() != actual_hash:
-            raise ValueError('전송된 본문과 원문 확인 해시가 일치하지 않습니다. 화면에서 다시 저장해 주세요.')
-    effective_pending = max(pending, len(items or []))
-    if effective_pending <= 0:
-        return
-    ap = review.get('approval')
-    if not isinstance(ap, dict) or not str(ap.get('at') or '').strip():
-        raise ValueError('확인하지 않은 원문 대조 항목이 %d건 있어 한글 파일로 저장할 수 없습니다. 화면에서 "원문 확인 완료"를 눌러 주세요.' % effective_pending)
-    ap_hash = ap.get('hash')
-    if not isinstance(ap_hash, str) or ap_hash.strip() != review_hash.strip():
-        raise ValueError('확인 이후 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
-    if req is not None:
-        ap_exp = ap.get('exportHash')
-        if has_exp:
-            if not isinstance(ap_exp, str) or ap_exp.strip() != actual_hash:
-                raise ValueError('확인 이후 내보내기 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
-        elif ap_exp is not None:
-            if not isinstance(ap_exp, str) or ap_exp.strip() != actual_hash:
-                raise ValueError('확인 이후 내보내기 본문이 바뀌어 다시 확인이 필요합니다. 화면에서 "원문 확인 완료"를 다시 눌러 주세요.')
-
-
-def write_review(files, review):
-    """원문 확인 기록을 저장한 한글 파일 옆에 _확인기록.txt 로 남긴다."""
-    if not files or not isinstance(review, dict):
-        return None
-    ap = review.get('approval')
-    if not isinstance(ap, dict) or not str(ap.get('at') or '').strip():
-        return None
-    stem, _ = os.path.splitext(files[0])
-    rec_path = stem + '_확인기록.txt'
-    lines = [
-        '조감도 원문 확인 기록',
-        '확인 시각: %s' % str(ap.get('at') or ''),
-    ]
-    if ap.get('by'):
-        lines.append('확인자: %s' % str(ap.get('by')))
-    if review.get('hash'):
-        lines.append('본문 해시: %s' % str(review.get('hash')))
-    items = review.get('items') if isinstance(review.get('items'), list) else []
-    if not items and isinstance(ap.get('items'), list):
-        items = ap.get('items')
-    pending_raw = review.get('pending', 0)
-    pending = pending_raw if isinstance(pending_raw, int) and not isinstance(pending_raw, bool) and pending_raw >= 0 else 0
-    count = max(len(items), pending)
-    lines.append('확인 대기 항목 수: %d' % count)
-    for idx, it in enumerate(items, 1):
-        if isinstance(it, dict):
-            step = (' (%s)' % it['step']) if it.get('step') else ''
-            lines.append('  %d. [%s] %s%s' % (idx, it.get('kind', ''), it.get('raw', ''), step))
-        elif isinstance(it, str):
-            lines.append('  %d. %s' % (idx, it))
-    with open(rec_path, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines) + '\n')
-    return rec_path
 
 
 def note_outputs(files, owner):
@@ -1600,7 +1492,7 @@ class Handler(SimpleHTTPRequestHandler):
                 raw = extract(name, self._body())
                 res = refine_record_text(raw)
                 res['name'] = name
-                return self._json(res)
+                return self._json({**res, **cut_info(raw)})
             if url.path == '/api/dismiss/parse-cover':  # 사전조사 결과보고서 1건 → 표지 항목 자동 추출
                 q = {k: unquote(v[0]) for k, v in parse_qs(url.query).items()}
                 name = q.get('name') or '사전조사결과보고서.pdf'
@@ -1656,7 +1548,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not q.get('name'):
                     return self._json({'error': '규정명을 적어 주세요'})
                 text = extract(q.get('file', ''), self._body())
-                return self._json({'reg': regs.add(q['name'].strip(), q.get('date', '').strip(), q.get('file', ''), text)})
+                return self._json({'reg': regs.add(q['name'].strip(), q.get('date', '').strip(), q.get('file', ''), text), **cut_info(text)})
             if url.path == '/api/templates/register':  # 기관 HWPX 양식 등록 + 1회 AI 구조 인식
                 q = {k: unquote(v[0]) for k, v in parse_qs(url.query).items()}
                 try:
@@ -1739,14 +1631,11 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({'error': str(e)})
             if url.path == '/api/export':
                 try:
-                    review = req.get('review')
-                    check_review(review, req)
                     files = export_docs(req)
-                    record = write_review(files, review)
                     empty = hwpx.missing_slots(req.get('kind'), req.get('slots') or {})
                     warnings = ['AI가 쓰지 않아 [확인 필요]로 채운 칸: ' + ', '.join(empty)] if empty else []
-                    note_outputs(files + ([record] if record else []), req.get('owner'))
-                    return self._json({'files': files, 'warnings': warnings, 'record': record})
+                    note_outputs(files, req.get('owner'))
+                    return self._json({'files': files, 'warnings': warnings})
                 except (hwpx.FillError, KeyError, ValueError) as e:
                     return self._json({'error': '한글 파일을 만들지 못했습니다: %s' % e})
             if url.path == '/api/dismiss/export-covers':  # 표지 1~50건 개별 hwpx 일괄 저장

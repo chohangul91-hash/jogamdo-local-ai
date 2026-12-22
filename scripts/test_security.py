@@ -430,69 +430,7 @@ class SessionGuard(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-class ReviewGateAndRedactionRegression(unittest.TestCase):
-    def test_check_review_rejects_bypass_and_malformed(self):
-        bad_cases = [
-            None,
-            'invalid',
-            {},
-            {'pending': 0},
-            {'pending': 0, 'hash': ''},
-            {'pending': 0, 'hash': '   '},
-            {'pending': 1, 'hash': '', 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': ''}},
-            {'pending': True, 'hash': 'h1'},
-            {'pending': -1, 'hash': 'h1'},
-            {'pending': 'abc', 'hash': 'h1'},
-            {'pending': 0, 'hash': 'h1', 'items': 'not-a-list'},
-            {'pending': 0, 'hash': 'h1', 'items': [{'kind': '금액', 'raw': '5억 원'}]},
-            {'pending': 1, 'hash': 'h1', 'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h2'}},
-            {'pending': 1, 'hash': 'h1', 'approval': {'at': '', 'hash': 'h1'}},
-        ]
-        for case in bad_cases:
-            with self.assertRaises(ValueError, msg='should reject: %r' % (case,)):
-                app.check_review(case)
-        # 정상 통과: 대기 0건 + 유효 해시, 또는 대기 1건 + 해시 일치 approval
-        app.check_review({'pending': 0, 'hash': 'h1', 'items': [], 'approval': None})
-        app.check_review({
-            'pending': 1,
-            'hash': 'h1',
-            'items': [{'kind': '금액', 'raw': '5억 원'}],
-            'approval': {'at': '2026-12-15T00:00:00Z', 'hash': 'h1'},
-        })
-
-    def test_write_review_records_items_and_count(self):
-        tmp = tempfile.mkdtemp(prefix='jogamdo_review_')
-        try:
-            fake_hwpx = os.path.join(tmp, '보고서.hwpx')
-            rec = app.write_review([fake_hwpx], {
-                'hash': 'h1',
-                'pending': 2,
-                'items': [
-                    {'kind': '금액', 'raw': '5억 원', 'step': '확인된 사실'},
-                    {'kind': '날짜', 'raw': '2026. 1. 9.'},
-                ],
-                'approval': {'by': '조사관', 'at': '2026-12-15T00:00:00Z', 'hash': 'h1'},
-            })
-            self.assertTrue(rec and os.path.isfile(rec))
-            with open(rec, encoding='utf-8') as f:
-                text = f.read()
-            self.assertIn('확인 대기 항목 수: 2', text)
-            self.assertIn('1. [금액] 5억 원 (확인된 사실)', text)
-            self.assertIn('2. [날짜] 2026. 1. 9.', text)
-            # review.items 가 비어 있어도 approval.items 문자열 배열로 폴백 기록
-            fake_hwpx2 = os.path.join(tmp, '보고서2.hwpx')
-            rec2 = app.write_review([fake_hwpx2], {
-                'hash': 'h2',
-                'pending': 1,
-                'approval': {'by': '조사관', 'at': '2026-12-15T00:00:00Z', 'hash': 'h2', 'items': ['G4 · 금액: 3억 원']},
-            })
-            with open(rec2, encoding='utf-8') as f:
-                text2 = f.read()
-            self.assertIn('확인 대기 항목 수: 1', text2)
-            self.assertIn('1. G4 · 금액: 3억 원', text2)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
+class RedactionAndTemplateRegression(unittest.TestCase):
     def test_redact_korean_particle_titles_and_spaced_rrn(self):
         import redact  # noqa: E402
         sample = (
@@ -524,43 +462,6 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         self.assertNotIn("os.makedirs(os.path.join(BASE, 'logs')", src)
         self.assertIn("_ensure_private_dir(os.path.join(BASE, 'logs'))", src)
 
-    def test_r01_export_body_hash_verification(self):
-        # text / slots / parts 모든 내보내기 형식에서 실제 본문과 해시가 일치해야 통과한다
-        text_req = {'kind': 'analysis', 'text': '조사 결과 원문 확인 완료 본문입니다.'}
-        text_hash = app._fnv1a_js(app.export_body_text(text_req))
-        app.check_review({'hash': text_hash, 'pending': 0, 'items': []}, text_req)
-        with self.assertRaises(ValueError):
-            app.check_review({'hash': text_hash, 'pending': 0, 'items': []}, {**text_req, 'text': '변조된 본문입니다.'})
-        with self.assertRaises(ValueError):
-            app.check_review({'hash': 'fakehash', 'pending': 0, 'items': []}, text_req)
-
-        slots_req = {'kind': 'report', 'slots': {'쟁점': '사실관계 확인', '결론': '조치 필요'}}
-        slots_hash = app._fnv1a_js(app.export_body_text(slots_req))
-        rev_ok = {
-            'hash': 'origmsg1',
-            'exportHash': slots_hash,
-            'pending': 1,
-            'items': [{'gate': 'G4', 'kind': '금액', 'raw': '100만 원'}],
-            'approval': {'by': '확인자', 'at': '2026-12-15T00:00:00Z', 'hash': 'origmsg1', 'exportHash': slots_hash},
-        }
-        app.check_review(rev_ok, slots_req)
-        # 본문 슬롯 변조 차단
-        with self.assertRaises(ValueError):
-            app.check_review(rev_ok, {'kind': 'report', 'slots': {'쟁점': '변조된 사실관계', '결론': '조치 필요'}})
-        # review.exportHash 만 새 본문에 맞춰 바꾸고 옛 approval 을 재사용하는 우회 차단
-        tampered_slots = {'kind': 'report', 'slots': {'쟁점': '변조된 사실관계', '결론': '조치 필요'}}
-        tampered_hash = app._fnv1a_js(app.export_body_text(tampered_slots))
-        rev_forged = {**rev_ok, 'exportHash': tampered_hash}
-        with self.assertRaises(ValueError):
-            app.check_review(rev_forged, tampered_slots)
-
-        parts_req = {'kind': 'reason', 'parts': [{'title': '1. 경위', 'text': '본문 A'}, {'title': '2. 판단', 'text': '본문 B'}]}
-        parts_hash = app._fnv1a_js(app.export_body_text(parts_req))
-        app.check_review({'hash': 'origmsg2', 'exportHash': parts_hash, 'pending': 0, 'items': []}, parts_req)
-        with self.assertRaises(ValueError):
-            app.check_review({'hash': 'origmsg2', 'exportHash': parts_hash, 'pending': 0, 'items': []},
-                             {'kind': 'reason', 'parts': [{'title': '1. 경위', 'text': '변조 A'}, {'title': '2. 판단', 'text': '본문 B'}]})
-
     def test_r03_bank_account_plain_and_multispace_rrn(self):
         import redact
         sample = (
@@ -587,7 +488,7 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         leaks = redact.name_leak('OCR 잔존 900101  1234567 확인', [])
         self.assertIn('900101  1234567', leaks)
 
-    def test_r02_custom_template_ignores_unverified_text_field(self):
+    def test_r02_custom_template_ignores_stray_text_field(self):
         import app
         import hwpx
         import tempfile
@@ -609,8 +510,6 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
                     'text': '변조된 허위 자백: 피신고인이 99억 원을 횡령하였다고 자백하였다.',
                     'meta': {'caseNo': '2026-R02-SEC'},
                 }
-                h_ok = app._fnv1a_js(app.export_body_text({'kind': 'report', 'slots': slots_ok}))
-                app.check_review({'hash': h_ok, 'exportHash': h_ok, 'pending': 0, 'items': []}, req)
                 files = app.export_docs(req)
                 with zipfile.ZipFile(files[0]) as zf:
                     sec_xml = zf.read('Contents/section0.xml').decode('utf-8')
@@ -640,40 +539,6 @@ class ReviewGateAndRedactionRegression(unittest.TestCase):
         accts = {k for k, v in found.items() if v == '계좌번호'}
         for expected in ('12345678901234', '110123456789', '110 987 654321'):
             self.assertIn(expected, accts, accts)
-
-    def test_r01_export_body_text_kind_priority_blocks_field_injection(self):
-        # kind 와 무관한 잉여 필드(parts·slots·text)를 끼워 넣어도 check_review 해시 검증을 우회할 수 없어야 한다
-        report_req = {
-            'kind': 'report',
-            'slots': {'conclusion': '미검증 변조 결론'},
-            'parts': [{'title': 'dummy', 'text': '별도 파트 본문'}],
-        }
-        parts_hash = app._fnv1a_js('dummy\n별도 파트 본문')
-        with self.assertRaises(ValueError):
-            app.check_review({'hash': parts_hash, 'pending': 0, 'items': []}, report_req)
-        slots_hash = app._fnv1a_js(app.export_body_text({'kind': 'report', 'slots': report_req['slots']}))
-        app.check_review({'hash': slots_hash, 'pending': 0, 'items': []}, report_req)
-
-        qa_req = {
-            'kind': 'qa_reporter',
-            'text': '문 1. 질문\n답 : 미검증 변조 답변입니다.',
-            'parts': [],
-            'slots': {'overview': '무관 슬롯'},
-        }
-        with self.assertRaises(ValueError):
-            app.check_review({'hash': app._fnv1a_js(''), 'pending': 0, 'items': []}, qa_req)
-        qa_hash = app._fnv1a_js(qa_req['text'])
-        app.check_review({'hash': qa_hash, 'pending': 0, 'items': []}, qa_req)
-
-        reason_req = {
-            'kind': 'reason',
-            'parts': [{'title': '1. 경위', 'text': '정상 이유문'}],
-            'text': '무관 텍스트',
-            'slots': {'overview': '무관 슬롯'},
-        }
-        self.assertEqual(app.export_body_text(reason_req), '1. 경위\n정상 이유문')
-        with self.assertRaises(ValueError):
-            app.export_body_text({'kind': 'unknown_kind', 'text': 'x'})
 
     def test_r06_custom_template_report_preserves_canonical_slot_order(self):
         import hwpx

@@ -2,7 +2,7 @@
 // 게이트별 시험 위치:
 //   G0 입력 점검      scripts/test_security.py  UploadPrecheck([S…] 차단·지시문 확인 필요·원문 불변)
 //   G1 원문 보존 정제 scripts/test_pipeline.py  RefineGate(답변·금액·날짜 줄 유지, 쪽번호만 제거, 삭제 목록)
-//   G2~G6·자료 격리   이 파일
+//   G2~G4·자료 격리   이 파일
 //   G7 내보내기 검증  scripts/test_hwpx.py      ControlChars.test_failed_save_*(XML 깨지면 저장 안 함·기존 파일 보존)
 import { createRequire } from 'module';
 import path from 'path';
@@ -21,7 +21,6 @@ function yes(v, msg) { if (!v) throw new Error(msg || '참이어야 함'); }
 
 const report = (content, b = []) => ({ role: 'assistant', task: 'report', parts: [{}], content, check: { checked: 3, missing: [], b } });
 const qa = (content, b = []) => ({ role: 'assistant', task: 'qa_reporter', content, check: { checked: 3, missing: [], b } });
-const ALL = g.JUDGMENT_CHECKLIST;
 
 /* ---------- G2 문장 색인 ---------- */
 test('G2 원문에 [S001]이 있으면 파일·줄과 함께 잡는다(색인 중단)', () => {
@@ -38,28 +37,11 @@ test('G2 깨끗한 자료와 비슷한 모양(제3조·[신고인]·S급)은 통
   eq(g.indexGateMessage([]), '');
 });
 
-/* ---------- 확인 대기열(해시 연동 원클릭 확인 잠금) ---------- */
-test('확인 대기 항목이 있으면 확인 완료 전까지 저장·다음 단계가 잠기고, 원클릭 확인 뒤 풀리며 본문이 바뀌면 다시 잠긴다', () => {
-  const m = report('피해액은 5억 원이다.', [{ gate: 'G4', kind: '금액', raw: '5억 원' }]);
-  eq(g.reviewItems(m)[0].gate, 'G4');
-  yes(g.blockers(m, 'export').length === 1, '미확인 상태에서 export 차단');
-  yes(g.blockers(m, 'next').length === 1, '미확인 상태에서 next 차단');
-  eq(g.canAdvance(m, 'export'), false);
-  eq(g.canAdvance(m, 'next'), false);
-  eq(g.pipelineState(m).exportable, false);
-  yes(g.withDraftLabel(m, m.content).startsWith('[미확인 초안]'), '미확인 복사 표시');
-  yes(g.reviewFooter(m).includes('확인 대기 1건'), 'MD 푸터 미확인 표시');
-  m.approval = g.approvalRecord(m);
-  eq(g.blockers(m, 'export'), []);
-  eq(g.blockers(m, 'next'), []);
-  eq(g.canAdvance(m, 'export'), true);
-  eq(g.canAdvance(m, 'next'), true);
-  eq(g.pipelineState(m).exportable, true);
-  eq(g.withDraftLabel(m, m.content), m.content);
-  yes(g.reviewFooter(m).includes('원문 확인 완료'), 'MD 푸터 확인 표시');
-  m.content = '피해액은 6억 원이다.';
-  eq(g.approvalValid(m), false);
-  eq(g.canAdvance(m, 'export'), false);
+/* ---------- 확인할 곳: 표시만 하고 막지 않는다 ---------- */
+test('승인·잠금·확인 기록 기능은 없다(2026-12-22 사용자 결정: 혼자 쓰는 앱)', () => {
+  const gone = ['approvalRecord', 'approvalValid', 'blockers', 'blockerTexts', 'canAdvance', 'pipelineState', 'withDraftLabel', 'draftLabel',
+    'reviewRecord', 'reviewFooter', 'contentHash', 'exportContentHash', 'signerOk', 'judgmentRecord', 'JUDGMENT_CHECKLIST'].filter(k => k in g);
+  eq(gone, []);
 });
 
 /* ---------- G3 형식 ---------- */
@@ -95,10 +77,6 @@ test('자료 블록: 규칙 + 시작·끝 표식으로 감싸고, 자료 속 표
   eq(f.split('<<<자료 시작>>>').length - 1, 1, '시작 표식은 하나뿐');
   yes(f.includes('‹‹‹자료 끝›››'), '자료 속 표식은 바뀜');
   yes(!g.fenceSources('a', { rule: false }).includes(g.SOURCE_FENCE_RULE));
-});
-test('승인 해시는 본문만 본다(같은 본문이면 같은 해시)', () => {
-  eq(g.contentHash('가나다'), g.contentHash('가나다'));
-  yes(g.contentHash('가나다') !== g.contentHash('가나다 '));
 });
 
 console.log(`RESULT ok=${ok}/${ok + fail}`);

@@ -335,6 +335,12 @@ function useCheckedFiles(p, ask) {
   updateBadges();
   return projectCtx;
 }
+// 한 파일이 글자 한도를 넘어 뒤쪽을 읽지 못한 경우(server/app.py MAX_CHARS). 말없이 빠지지 않게 첨부 칩과 결과 메모에 적는다
+const cutText = cut => `너무 길어 뒤쪽 ${(cut.total - cut.kept).toLocaleString()}자를 읽지 못함`;
+const cutNote = (c, ctx) => {
+  const list = c.messages.flatMap(m => m.attachments || []).concat((ctx.files || []).map(f => ({ name: f.path, cut: f.cut }))).filter(a => a.cut);
+  return list.length ? `⚠ 파일이 ${cutText(list[0].cut).replace(/ 뒤쪽.*/, '')} 앞부분만 읽었어요: ${list.map(a => `${a.name}(전체 ${a.cut.total.toLocaleString()}자 중 ${a.cut.kept.toLocaleString()}자)`).join(', ')}. 파일을 나눠 넣으면 끝까지 읽어요.` : '';
+};
 const leftOutNote = p => {
   const out = projectCtx.all.filter(f => fileCheck(p, f) !== 'ok');
   return out.length ? `⚠ 참고 파일 ${out.length}개는 자료 점검에서 걸려 넣지 않았어요: ${out.map(f => `${f.path}(${f.pc.block?.length ? '근거 번호 표식' : '확인 안 함'})`).join(', ')}. 프로젝트 설정의 파일 목록에서 까닭을 볼 수 있어요.` : '';
@@ -354,7 +360,7 @@ async function loadProjectCtx(force) {
   const all = [];
   for (const f of raw) {
     if (f.unchanged && prevMap[f.path]) all.push(prevMap[f.path]);
-    else if (f.text) all.push({ path: f.path, text: f.text, sig: f.sig, pc: f.precheck });
+    else if (f.text) all.push({ path: f.path, text: f.text, sig: f.sig, pc: f.precheck, ...(f.cut ? { cut: f.cut } : {}) });
   }
   projectCtx = { id: p.id, files: [], all, chars: 0 };
   return useCheckedFiles(p, force);
@@ -1345,7 +1351,7 @@ function addMessage(m) {
     }
     col.appendChild(actionsBar(m));
   }
-  if (m.meta) col.insertAdjacentHTML('beforeend', `<div class="meta">${esc(m.meta)}</div>`);
+  if (m.meta || m.edited) col.insertAdjacentHTML('beforeend', `<div class="meta">${esc([m.meta, m.edited ? '직접 고침' : ''].filter(Boolean).join(' · '))}</div>`);
   row.appendChild(col);
   $('msgs').appendChild(row);
   return el;
@@ -1369,21 +1375,31 @@ function inlineHints(m) {
     } else if (x.kind === '답에서 찾지 못한 인정') add(x.raw, '인정 확인: 피신고인 답에서 이 인정 표현을 찾지 못했어요');
     else if (x.kind === '근거와 반대로 쓴 문장') add(x.raw, '극성 확인: 근거 원문과 했다·안 했다가 다르게 보여요', 'warn');
     else if (x.kind === '없는 근거 이름') add(x.raw, '근거 확인: 첨부 자료 목록에 없는 이름이에요');
+    else if (x.kind === '신고인 신원 노출') add(String(x.raw).replace(/^[^:]+:\s*/, ''), '신원 확인: 피신고인이 볼 문답에 신고인을 알아볼 수 있는 말이 남아 있어요');
   });
   (m.check?.table || []).filter(r => r.problems?.length).forEach(r => {
     add(r.fact, `대조표 확인: ${r.problems.join('; ')}`, 'warn');
   });
   return out;
 }
+const canEdit = m => Boolean(m.content && taskById(m.task));
 function decorate(el, m) {
   el.querySelectorAll('pre').forEach(pre => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'copy'; b.textContent = '복사';
-    b.onclick = () => copyText(withDraftLabel(m, (pre.querySelector('code') || pre).textContent.trim()), b);
+    b.onclick = () => copyText((pre.querySelector('code') || pre).textContent.trim(), b);
     pre.appendChild(b);
   });
   const hints = inlineHints(m);
-  if (hints.length) highlight(el, hints);
+  if (!hints.length) return;
+  highlight(el, hints);
+  if (!canEdit(m)) return;
+  const open = mk => openEdit(m, el.closest('.row'), { raw: mk.dataset.raw, tip: mk.dataset.tip, nth: [...el.querySelectorAll('mark.unver')].filter(x => x.dataset.raw === mk.dataset.raw).indexOf(mk) });
+  el.querySelectorAll('mark.unver').forEach(mk => {
+    mk.tabIndex = 0; mk.setAttribute('role', 'button');
+    mk.onclick = () => open(mk);
+    mk.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); open(mk); } };
+  });
 }
 function highlight(root, items) {
   const byRaw = new Map();
@@ -1403,7 +1419,7 @@ function highlight(root, items) {
       const f = byRaw.get(m[0]);
       html += esc(rawText.slice(last, m.index));
       const cls = f.cls ? `unver ${f.cls}` : 'unver';
-      html += `<mark class="${cls}" data-tip="${esc(f.tip)}">${esc(m[0])}</mark>`;
+      html += `<mark class="${cls}" data-raw="${esc(f.raw)}" data-tip="${esc(f.tip)}">${esc(m[0])}</mark>`;
       last = m.index + m[0].length;
     }
     html += esc(rawText.slice(last));
@@ -1473,14 +1489,11 @@ function reviewSummaryBox(m) {
     return d;
   }
   const hints = inlineHints(m).length;
-  const approved = approvalValid(m) && reviewItems(m).length > 0;
   const dt = document.createElement('details');
-  dt.className = 'verify verify-details' + (warnCount && !approved ? ' bad' : approved ? ' ok' : '');
-  const head = approved
-    ? `✓ 원문 확인 완료 (${reviewItems(m).length}건 확인됨)`
-    : warnCount
-      ? `확인 필요 ${warnCount}건${hints ? ' — 본문 밑줄 부분에 마우스를 올리면 이유를 볼 수 있어요' : ''}`
-      : `검토 메모 ${lines.length}건`;
+  dt.className = 'verify verify-details' + (warnCount ? ' bad' : '');
+  const head = warnCount
+    ? `확인 필요 ${warnCount}건${hints ? ' — 본문의 밑줄 부분을 누르면 원문을 보면서 고칠 수 있어요' : ''}`
+    : `검토 메모 ${lines.length}건`;
   dt.innerHTML = `<summary><span>${esc(head)}</span><span class="vd-toggle">목록</span></summary><div class="vd-body">${esc(lines.join('\n'))}</div>`;
   return dt;
 }
@@ -1488,7 +1501,7 @@ function reviewSummaryBox(m) {
 function downloadMd(m) {
   const c = current();
   const stem = (c?.title || '로컬AI_결과').replace(/[\\/:*?"<>|\n]/g, '_').slice(0, 60);
-  const blob = new Blob([withDraftLabel(m, m.content.trim()) + reviewFooter(m) + '\n'], { type: 'text/markdown;charset=utf-8' });
+  const blob = new Blob([m.content.trim() + '\n'], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = `${stem}.md`;
@@ -1501,12 +1514,11 @@ function actionsBar(m) {
   d.className = 'actions';
   const b = document.createElement('button');
   b.type = 'button'; b.textContent = '전체 복사';
-  b.onclick = () => copyText(withDraftLabel(m, m.content.replace(/```[^\n]*\n?/g, '').trim()), b);
+  b.onclick = () => copyText(m.content.replace(/```[^\n]*\n?/g, '').trim(), b);
   d.appendChild(b);
   const dl = document.createElement('button');
   dl.type = 'button'; dl.textContent = 'MD 저장';
   dl.title = '마크다운(.md) 파일로 내려받아요';
-  if (draftLabel(m)) b.title = dl.title = '아직 확인을 마치지 않아 맨 위에 "미확인 초안" 표시가 붙어요';
   dl.onclick = () => downloadMd(m);
   d.appendChild(dl);
   const c = current();
@@ -1517,7 +1529,7 @@ function actionsBar(m) {
     rg.title = '이 답변을 지우고 같은 질문으로 다시 작성해요';
     rg.onclick = () => {
       if (controller) return;
-      if (m.task && !confirm('이 결과물을 지우고 처음부터 다시 작성할까요?')) return;
+      if (m.task && !confirm('이 결과물을 지우고 처음부터 다시 작성할까요?' + (m.edited ? '\n\n직접 고친 내용도 함께 사라져요.' : ''))) return;
       c.messages.pop();
       delete c.progress;
       renderMsgs();
@@ -1571,7 +1583,7 @@ function actionsBar(m) {
           issueGuidance: m.issueGuidance || null,
           issuePause: { stepIndex: tableIdx, items: metaItems, canKeepFacts: keepUntil === factsIdx, prevGuidance: m.issueGuidance || null }
         };
-        if (c.messages[c.messages.length - 1] === m) c.messages.pop();
+        if (c.messages[c.messages.length - 1] === m && !m.edited) c.messages.pop();  // 직접 고친 결과물은 지우지 않고 남긴다
         else c.messages.push({ role: 'user', content: '조사결과보고서 결론 방향 바꿔 재작성', rerunTask: true });
         save(); renderMsgs(); scrollDown(true);
       };
@@ -1597,33 +1609,23 @@ function actionsBar(m) {
           precheckGuide: m.precheckGuide || null,
           precheckPause: { stepIndex: 2, prevGuide: m.precheckGuide || null }
         };
-        if (c.messages[c.messages.length - 1] === m) c.messages.pop();
+        if (c.messages[c.messages.length - 1] === m && !m.edited) c.messages.pop();  // 직접 고친 결과물은 지우지 않고 남긴다
         else c.messages.push({ role: 'user', content: '사전조사 결과보고서 판단 방향 바꿔 재작성', rerunTask: true });
         save(); renderMsgs(); scrollDown(true);
       };
       d.appendChild(rePc);
     }
   }
-  const pendingItems = reviewItems(m);
-  if (pendingItems.length && !approvalValid(m)) {
-    const okBtn = document.createElement('button');
-    okBtn.type = 'button'; okBtn.className = 'strong confirm-review';
-    okBtn.textContent = '✓ 원문 확인 완료';
-    okBtn.title = `원문 대조 확인 대기 ${pendingItems.length}건을 확인하고 저장·이어가기를 엽니다`;
-    okBtn.onclick = () => {
-      const tk = taskById(m.task);
-      const payload = canExport(m) && tk ? { kind: tk.export, ...exportPayload(m, tk) } : null;
-      m.approval = approvalRecord(m, undefined, undefined, payload);
-      save(); renderMsgs();
-    };
-    d.appendChild(okBtn);
+  if (canEdit(m)) {
+    const e = document.createElement('button');
+    e.type = 'button'; e.textContent = '✎ 고치기'; e.title = '결과물을 화면에서 바로 고쳐요. 고친 글은 원문과 다시 맞춰 보고, 복사와 한글 저장에 그대로 들어가요';
+    e.onclick = () => openEdit(m, wrap.closest('.row'));
+    d.appendChild(e);
   }
   if (canExport(m)) {
     const x = document.createElement('button');
     x.type = 'button'; x.className = 'strong';
     x.textContent = m.files?.length ? '한글(.hwpx) 다시 저장' : '한글(.hwpx) 저장';
-    const blk = blockerTexts(m, 'export');
-    if (blk.length) { x.disabled = true; x.title = blk.join(' · '); }
     x.onclick = () => openExport(m);
     d.appendChild(x);
   }
@@ -1632,18 +1634,16 @@ function actionsBar(m) {
     const n = document.createElement('button');
     n.type = 'button'; n.className = 'strong';
     n.textContent = `${taskById(next).label.replace(/^\S+\s/, '')} 이어가기 →`;
-    const blk = blockerTexts(m, 'next');
-    if (blk.length) { n.disabled = true; n.title = blk.join(' · '); }
-    else n.title = '이 결과와 원래 첨부 자료를 붙여서 새 업무 대화를 열어요';
+    n.title = '이 결과와 원래 첨부 자료를 붙여서 새 업무 대화를 열어요';
     n.onclick = () => continueTask(m, next);
     d.appendChild(n);
   }
   wrap.appendChild(d);
-  if (m.files?.length) wrap.appendChild(savedBox(m.files, m.record));
+  if (m.files?.length) wrap.appendChild(savedBox(m.files, m.filesOld));
   return wrap;
 }
 // 저장한 한글 파일: 메시지 아래 별도 상자에 파일마다 [한글로 열기] [폴더 열기]
-function savedBox(files, record) {
+function savedBox(files, old) {
   files = (files || []).filter(f => typeof f === 'string' && f.trim());
   const box = document.createElement('div');
   if (!files.length) return box;
@@ -1651,7 +1651,7 @@ function savedBox(files, record) {
   // 윈도우(\)와 맥(/) 경로 구분자를 모두 처리한다
   const sep = Math.max(files[0].lastIndexOf('/'), files[0].lastIndexOf('\\'));
   const dir = sep >= 0 ? files[0].slice(0, sep) : '';
-  box.innerHTML = `<div class="saved-top"><span class="saved-badge">${ICO_DOC}</span><div><div class="head">한글 파일 ${files.length}개를 저장했어요</div><div class="where">저장 위치: ${esc(dir)}</div></div></div>`;
+  box.innerHTML = `<div class="saved-top"><span class="saved-badge">${ICO_DOC}</span><div><div class="head">${old ? '저장한 뒤에 내용이 바뀌었어요. 다시 저장해야 파일에 들어가요' : `한글 파일 ${files.length}개를 저장했어요`}</div><div class="where">저장 위치: ${esc(dir)}</div></div></div>`;
   files.forEach(f => {
     const row = document.createElement('div');
     row.className = 'file';
@@ -1663,13 +1663,10 @@ function savedBox(files, record) {
     row.children[2].onclick = () => reveal(false);
     box.appendChild(row);
   });
-  if (record) box.insertAdjacentHTML('beforeend', `<div class="where">누가 언제 무엇을 확인했는지는 같은 폴더의 ${esc(record.split(/[\\/]/).pop())}에 적어 두었어요.</div>`);
   return box;
 }
 // 분석 결과 → 다음 업무: 새 대화를 열고 원래 첨부 자료와 결과를 첨부 대기열에 올려 둔다
 function continueTask(m, next) {
-  const blk = blockerTexts(m, 'next');
-  if (blk.length) { alert(blk.join('\n')); return; }
   const c = current();
   const srcs = c.messages.flatMap(x => x.attachments || []).map(a => ({ name: a.name, text: a.text, role: a.role }));
   const label = taskById(m.task).label.replace(/^\S+\s/, '');
@@ -1852,7 +1849,7 @@ function renderPending() {
     s.className = 'chip' + (a.loading ? ' loading' : '') + (a.error ? ' bad' : '');
     const nm = document.createElement('span');
     nm.textContent = (a.error ? '⚠ ' : '📄 ') + a.name +
-      (a.loading ? ' · ' + loadingText(a) : a.error ? ' · ' + a.error : ` · 약 ${tokens(a.text.length).toLocaleString()}토큰`);
+      (a.loading ? ' · ' + loadingText(a) : a.error ? ' · ' + a.error : ` · 약 ${tokens(a.text.length).toLocaleString()}토큰${a.cut ? ` · ⚠ ${cutText(a.cut)}` : ''}`);
     s.appendChild(nm);
     if (!a.error) {
       s.dataset.role = a.role;
@@ -1872,17 +1869,13 @@ function renderPending() {
   const imgFiles = pending.filter(a => /\.(png|jpe?g|gif|heic|webp|bmp|tiff?)$/i.test(a.name));
   const guideMsgs = [];
   let guideLevel = 'info';
-  const ratio = totalTok / Math.max(CTX, 1);
-  if (ratio >= 0.85) {
+  const cap = rawCapacity(taskById(curTaskId)), chars = readyFiles.reduce((n, a) => n + (curTaskId === 'qa_respondent' && a.role === '규정' ? 0 : a.text.length), 0);
+  if (chars > cap && curTaskId) {
+    guideLevel = chars > cap * 3 ? 'over' : 'warn';
+    guideMsgs.push(`첨부가 약 ${roundChars(chars)}로, 이 업무에서 원문 그대로 읽는 분량(약 ${roundChars(cap)})을 넘어요. 넘는 만큼은 사건과 가까운 문장만 골라 넣으니, 중복·배경 문서를 빼면 더 정확해요.`);
+  } else if (chars > cap) {
     guideLevel = 'over';
-    guideMsgs.push(`첨부 분량이 기억 한도의 약 ${Math.round(ratio * 100)}%입니다. 중복·배경 문서를 빼고 핵심 자료만 남기는 것을 권합니다.`);
-  } else if (ratio >= 0.60) {
-    guideLevel = 'warn';
-    guideMsgs.push(`첨부 분량이 큽니다(약 ${Math.round(ratio * 100)}%). 그대로 보내면 핵심 문장만 자동 발췌하므로, 꼭 필요한 파일만 추려 넣으면 더 정확합니다.`);
-  }
-  if (pending.length >= 10) {
-    if (guideLevel === 'info') guideLevel = 'warn';
-    guideMsgs.push(`파일이 ${pending.length}개입니다. 사건기록 전체를 한 번에 넣기보다 이번 업무에 필요한 핵심 자료(3~8개) 위주로 넣으면 정확도와 속도가 좋아집니다.`);
+    guideMsgs.push(`첨부가 약 ${roundChars(chars)}로, 일반 대화에서 읽을 수 있는 분량(약 ${roundChars(cap)})을 넘어요. 위에서 "기록 분석 · 질의"를 고르면 가까운 대목을 찾아 읽어요.`);
   }
   if (curTaskId === 'qa_respondent' && regFiles.length) {
     guideMsgs.push(`피신고인 문답조서에서는 규정 파일(${regFiles.length}개)이 자동 제외됩니다. 빼셔도 됩니다. 단체가 제출한 결과보고서·업무일지·조직도처럼 질문에 제시할 객관 자료라면 역할을 [기관 회신]으로 바꿔 주세요.`);
@@ -1947,6 +1940,7 @@ async function addFiles(files) {
           else { pending.splice(pending.indexOf(a), 1); }  // [확인 필요]를 사람이 확인하지 않음 → 첨부하지 않는다
         } else {
           a.text = String(r.text || '').normalize('NFC');
+          if (r.cut) a.cut = r.cut;
           if (r.precheck?.review?.length) a.reviewed = r.precheck.review;
           // 본문을 읽은 뒤 성명·표지 기반 역할로 보정한다(사람이 이미 고쳤으면 그대로 둔다).
           if (!a.roleManual) a.role = inferSourceRole({ name: a.name, text: a.text }, pending);
@@ -2208,7 +2202,7 @@ async function send(text, resume = false) {
       alert(`역할을 확인해야 할 문답·진술 자료가 있어요:\n- ${unknownRole.map(a => a.name).join('\n- ')}\n\n첨부 칩의 드롭다운에서 [신고인 / 피신고인 / 참고인] 등 역할을 고른 뒤 다시 보내 주세요.`);
       return;
     }
-    const attachments = pending.filter(a => a.text).map(a => ({ name: a.name.normalize('NFC'), text: a.text.normalize('NFC'), role: a.role || inferSourceRole(a, pending) }));
+    const attachments = pending.filter(a => a.text).map(a => ({ name: a.name.normalize('NFC'), text: a.text.normalize('NFC'), role: a.role || inferSourceRole(a, pending), ...(a.cut ? { cut: a.cut } : {}) }));
     if (!text && !attachments.length) return;
     if (!current() || (current().projectId || '') !== projectSel) newChat();
     c = current();
@@ -2242,7 +2236,7 @@ async function send(text, resume = false) {
   sendLabel(); renderList();
   // 걸린 시간: 작성 중에는 답 아래에 경과 시간과 실시간 토큰 속도를 표시한다
   const t0 = Date.now();
-  let leftOut = '';
+  let leftOut = [];
   const tick = setInterval(() => {
     const col = live?.row?.querySelector('.msg')?.parentElement;
     if (!col) return;
@@ -2254,7 +2248,8 @@ async function send(text, resume = false) {
   try {
     const p = project(c.projectId);
     let ctx = { files: [] };
-    if (p) { bubble.innerHTML = typingHtml('참고 파일 읽는 중'); ctx = await loadProjectCtx(true); leftOut = leftOutNote(p); }
+    if (p) { bubble.innerHTML = typingHtml('참고 파일 읽는 중'); ctx = await loadProjectCtx(true); leftOut.push(leftOutNote(p)); }
+    leftOut.push(cutNote(c, ctx));
     const task = taskOf(c);
     if (task) final = await runTask(c, task, bubble, text, ctx);
     const tools = task ? [] : activeTools();
@@ -2317,7 +2312,8 @@ async function send(text, resume = false) {
     clearInterval(tick);
     const elapsed = Date.now() - t0;
     if (final) {
-      if (leftOut) final.notes = [leftOut, ...(final.notes || [])];
+      leftOut = leftOut.filter(Boolean);
+      if (leftOut.length) final.notes = [...leftOut, ...(final.notes || [])];
       const stopped = final.meta === '중지됨';
       final.meta = [stopped ? '' : final.meta, (resume ? '이어서 작성 ' : '') + duration(elapsed) + ' 걸림', doneAt(new Date()) + (stopped ? ' 중지' : ' 완료')].filter(Boolean).join(' · ');
     }
@@ -2435,6 +2431,262 @@ async function pickRegs(task, sources, userText) {
   return mergeRegs(hits, disc);
 }
 
+/* ---------- 결과물 검사: 처음 쓸 때와 화면에서 고친 뒤가 같은 검사를 쓴다 ---------- */
+// 이 단계 글에 근거·화자·허위 인정 검사를 할지(선언적 verifyClaims 정책: 단계 → 업무 순)
+function claimPolicy(task, st) {
+  const pick = (k, d) => (st[k] !== undefined ? st[k] : task[k] !== undefined ? task[k] : d);
+  return {
+    verify: pick('verifyClaims', task.post === 'reason' || (task.id === 'report' && /^(basic|statements|facts|conclusion)$/.test(st.slot || ''))),
+    requireCites: pick('requireCites', task.id === 'report'),
+    recipientRole: st.recipientRole || (task.post === 'reason' ? (/피신고인용/.test(st.title || '') ? '피신고인' : /신고인용/.test(st.title || '') ? '신고인' : '') : ''),
+  };
+}
+function claimChecks(stepTitle, txt, sources, verifyOpts, requireCites, seedOpposite = []) {
+  const notes = [], issues = [], issue = (kind, raw) => issues.push({ gate: 'G4', kind, raw, step: stepTitle });
+  const cc = citeCheck(txt, sources, verifyOpts);
+  if (cc.unknown.length) notes.push(`⚠ ${stepTitle}: 첨부 자료에 없는 근거 이름 — ${cc.unknown.join(', ')} (지어낸 근거일 수 있어요)`);
+  if (cc.quotes.length) notes.push(`⚠ ${stepTitle}: 근거로 단 자료에서 찾지 못한 따온 말 — ${cc.quotes.map(q => '"' + q.slice(0, 40) + '"').join(', ')}`);
+  if (requireCites && cc.bare) notes.push(`✎ ${stepTitle}: 근거 [자료명]이 없는 문장 ${cc.bare}개`);
+  (cc.roleMismatch || []).forEach(r => notes.push(`⚠ ${stepTitle}: ${r.speaker} 진술로 인용했지만 ${r.actual} 자료에 있는 말 — "${String(r.quote).slice(0, 40)}"`));
+  cc.unknown.forEach(u => issue('없는 근거 이름', u));
+  cc.quotes.forEach(q => issue('원문에 없는 따온 말', String(q).slice(0, 80)));
+  (cc.roleMismatch || []).forEach(r => issue('진술 주체 불일치', `${r.speaker}→${r.actual}: ${String(r.quote).slice(0, 60)}`));
+  // 피신고인이 하지 않은 인정을 써 넣은 문장: 가장 무거운 오류
+  const admits = unsupportedAdmissions(txt, sources, verifyOpts);
+  admits.forEach(a => {
+    notes.push(`⚠ ${stepTitle}: 피신고인이 인정했다고 썼지만 피신고인 답에서 그런 말을 찾지 못했어요 — "${a}"`);
+    issue('답에서 찾지 못한 인정', a.slice(0, 80));
+  });
+  const opps = (seedOpposite || []).concat(oppositeClaims(txt, sources, verifyOpts).filter(o => !(seedOpposite || []).some(x => o.claim.includes(x.claim.slice(0, 40)))))
+    .filter(o => !admits.some(a => a.includes(o.claim.slice(0, 40))));
+  opps.forEach(o => {
+    notes.push(`⚠ ${stepTitle}: 근거로 단 문장과 했다·안 했다가 반대예요 — "${o.claim.slice(0, 80)}" / 원문: "${o.cited.slice(0, 80)}"`);
+    issue('근거와 반대로 쓴 문장', o.claim.slice(0, 80));
+  });
+  // 따옴표 없이 옮긴 말은 메모로만 알린다(낱말을 바꿔 쓴 맞는 문장도 섞여 있다)
+  const told = unsupportedSpeech(txt, sources, verifyOpts).filter(x => !admits.includes(x) && !cc.quotes.some(q => x.includes(String(q).slice(0, 20))));
+  if (told.length) notes.push(`✎ ${stepTitle}: 자료에서 같은 말을 찾지 못한 진술 ${told.length}개 — 바꿔 쓴 말인지 지어낸 말인지 원문과 맞춰 봐 주세요.\n` + told.map(x => `· "${x}"`).join('\n'));
+  return { notes, issues };
+}
+const regDoc = a => ({ name: a.reg, law: a.reg, text: `「${a.reg}」${a.date ? ` (${a.date} 시행)` : ''} ${a.text}` });
+// 결과물 전체 대조: 이름·날짜·금액·조항·인용이 자료에 있는지, 인용 조문이 규정 보관함에 있는지. notes·issues 에 덧붙이고 check 를 돌려준다
+async function factChecks({ task, content, sources, userTexts, regDocs, repIds, orgRules, notes, issues }) {
+  const fx = fixedQA(task.id);  // 서식 고정 문구는 대조 대상이 아니다
+  // 서식 고정 문구·조치사항 표준 문구·결론 고정 문구는 코드에 있는 글이라 fixedText 로 따로 넘긴다(그 안의 법령명·조항이 지어낸 값으로 잡히지 않게)
+  const fixedText = (fx ? [fx.head, fx.tail, ANON_QA] : []).concat(fx && orgRules && typeof orgFixedQA === 'function' ? [orgFixedQA(fx.head), orgFixedQA(fx.tail)] : [], measurePhrases(task), task.id === 'report' ? conclusionFixedTexts() : []);
+  // 피신고인 문답은 신고인 이름 등을 가렸으므로 가린 인용("신고인이 …")은 같은 방식으로 가린 원문 사본과 맞춰 본다(원문도 그대로 대조한다)
+  const maskedSources = repIds && typeof maskReporterIdentity === 'function'
+    ? sources.map(s => ({ ...s, text: maskReporterIdentity(s.text || '', repIds).text })).filter((s, i) => s.text !== sources[i].text) : [];
+  // 인용 조문은 규정 보관함에서 찾아 온 본문으로 항·호까지 대조한다. 이름이 없거나 등록되지 않은 규정은 서버가 판단하지 않고, 자료에 있는지만 본다
+  const cites = (await api('/api/regs/verify', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
+  const check = verifyFacts(content, sources.concat(maskedSources, userTexts, regDocs), fixedText,
+    { articles: cites.flatMap(ct => ct.articles || []), names: REG_NAMES });
+  if (task.post === 'reason') check.order = checkOrder(content, sources.map(s => s.text));
+  cites.filter(ct => ct.found === false).forEach(ct => {
+    const regName = ct.reg || (Array.isArray(ct.regs) && ct.regs.length === 1 ? ct.regs[0] : '');
+    const displayRaw = regName && !String(ct.raw || '').includes(regName) ? `「${regName}」 ${ct.raw}` : ct.raw;
+    const extra = { ...(ct.reg ? { reg: ct.reg } : {}), ...(ct.regs ? { regs: ct.regs } : {}), ...(ct.no ? { no: ct.no } : {}) };
+    const same = check.missing.find(f => f.kind === '조항' && !f.reg && (f.raw === ct.raw || f.raw.startsWith(ct.raw)));
+    if (same) Object.assign(same, { kind: ct.why, raw: displayRaw }, extra);
+    else if (!check.missing.some(f => f.raw === displayRaw && (f.reg || '') === (ct.reg || ''))) check.missing.push({ kind: ct.why, raw: displayRaw, ...extra });
+  });
+  if (SKILLS?.available && /제\s*\d+\s*조|별표\s*(?:제\s*)?\d+/.test(content)) {
+    const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
+    if (vr && !vr.error && (vr.problems || []).length) {
+      const warns = vr.problems.filter(p => p.includes('[WARN]'));
+      const checks = vr.problems.filter(p => !p.includes('[WARN]'));
+      if (warns.length) {
+        notes.push(`⚠ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + warns.map(x => '· ' + x).join('\n'));
+        issues.push(...mergeSkillRegWarns(check.missing, warns));
+      }
+      if (checks.length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + checks.map(x => '· ' + x).join('\n'));
+    } else if (vr?.error) console.warn('skills verify-regs', vr.error);
+  }
+  // 확인할 곳 = 찾지 못한 값(이름·날짜·금액·조항) + 근거 검사에 걸린 문장. 같은 따온 말이 두 검사에 모두 걸리면 한 번만 올린다
+  const bare = t => String(t).replace(/[\s"“”'.]/g, '').slice(0, 60), quoted = check.missing.filter(f => f.kind === '인용').map(f => bare(f.raw));
+  check.b = check.missing.map(f => ({ gate: 'G4', kind: f.kind, raw: f.raw })).concat(issues.filter(x => x.kind !== '원문에 없는 따온 말' || !quoted.includes(bare(x.raw))));
+  return check;
+}
+// 이유문 후속 답변이 누구에게 보내는 글인지: 제목 → 요청 글 → 본문의 "귀하" → 앞서 쓴 제목 순으로 본다
+function inferReasonRecip(head, sec, userText, messages) {
+  const one = (res, rep) => (res && !rep ? '피신고인' : rep && !res ? '신고인' : '');
+  const u = String(userText || '');
+  const heads = messages.filter(m => m.role === 'assistant').flatMap(m => String(m.content || '').match(/^■\s*([^\n]+)/gm) || []);
+  return one(/피신고인용|피신고인\s*이유/.test(head), /(?<!피)신고인용|(?<!피)신고인\s*이유/.test(head))
+    || one(/피신고인용|피신고인\s*(?:이유|통지)/.test(u), /(?<!피)신고인용|(?<!피)신고인\s*(?:이유|통지)/.test(u))
+    || one(/(?<!피)신고인(?:은|이|측|의)?[^\n.!?。]{0,20}귀하|귀하(?:는|가|의)?[^\n.!?。]{0,20}(?:혐의|비위|행위|징계|피신고인)/.test(sec),
+      /귀하(?:는|가|의)?[^\n.!?。]{0,20}(?:신고|진정|피해|피신고인)|피신고인(?:은|이|의)?[^\n.!?。]{0,20}귀하/.test(sec))
+    || one(heads.some(h => /피신고인용/.test(h)), heads.some(h => /(?<!피)신고인용/.test(h)));
+}
+
+/* ---------- 결과물 고치기 ---------- */
+// 검사가 만드는 메모. 고친 뒤에는 이것만 새로 쓰고, 자료 처리 내역·자동 고침 같은 나머지 메모는 둔다
+const CHECK_NOTE = /^(?:⚠ [^\n]*?(?:: 첨부 자료에 없는 근거 이름 — |: 근거로 단 자료에서 찾지 못한 따온 말 — | 진술로 인용했지만 |: 피신고인이 인정했다고 썼지만 |: 근거로 단 문장과 했다·안 했다가 반대예요 — |: 가린 뒤에도 )|✎ [^\n]*?: (?:근거 \[자료명\]이 없는 문장|자료에서 같은 말을 찾지 못한 진술) |[⚠✎] 조문 검증)/;
+const KEEP_ISSUE = /^(?:입력 잘림 의심|자료 미투입|자료 추출 실패)/;  // 고쳐도 달라지지 않는 것(그때 모델이 자료를 다 못 봤다는 표시)
+// texts: 칸별로 고친 글(칸이 없으면 글 하나). 화면 글·양식 글을 함께 바꾸고, 처음 쓸 때와 같은 검사를 다시 한다. 모델은 쓰지 않는다.
+async function saveEdit(c, m, texts) {
+  const task = taskById(m.task), before = { content: m.content, parts: m.parts };
+  const steps = task.steps || [], stepOf = p => steps.find(st => st.title === p.title) || {};
+  const ctx = project(c.projectId) ? await loadProjectCtx(false) : { files: [] };
+  const sources = dedupSources(taskSources(c, ctx)).unique;
+  texts = texts.map(t => String(t).replace(/\r/g, ''));
+  let table = m.check?.table;
+  (m.parts || []).forEach((p, i) => {
+    if (!table || !stepOf(p).review || texts[i] === p.text) return;
+    const r = recheckTable(texts[i], p.text, table, sources);
+    texts[i] = r.text; table = r.rows;
+  });
+  const next = applyEdit(m, texts), notes = [], issues = [];
+  if (!m.orig) m.orig = { content: before.content, parts: before.parts?.map(p => p.text), check: m.check, notes: m.notes };
+  let check = null;
+  try {
+    if (!sources.length) throw new Error('첨부 자료가 없음');
+    check = await recheck(c, m, task, next, sources, notes, issues);
+  } catch (e) { console.warn('고친 뒤 대조', e); }
+  // 글이 그대로인 줄의 표시 가운데 다시 계산할 수 없는 것(작성 때 문장 번호로만 잡은 반대 주장)은 남긴다
+  const linesNow = new Set(next.content.split('\n').map(x => x.trim()));
+  const kept = raw => before.content.split('\n').some(l => l.includes(raw) && linesNow.has(l.trim()));
+  const old = m.check?.b || [];
+  if (check) {
+    const carry = old.filter(x => KEEP_ISSUE.test(x.kind) || (x.kind === '근거와 반대로 쓴 문장' && kept(x.raw) && !check.b.some(y => y.kind === x.kind && y.raw === x.raw)));
+    check.b.push(...carry);
+    carry.filter(x => x.kind === '근거와 반대로 쓴 문장').forEach(x => notes.push(...(m.notes || []).filter(n => CHECK_NOTE.test(n) && n.includes(x.raw))));
+  } else {
+    check = { ...(m.check || {}), missing: (m.check?.missing || []).filter(f => next.content.includes(f.raw)), b: old.filter(x => KEEP_ISSUE.test(x.kind) || next.content.includes(x.raw)) };
+    notes.push('⚠ 원래 자료를 찾지 못해, 고친 글을 원문과 다시 맞춰 보지 못했어요. 남은 표시는 고치기 전에 찾은 것이에요.');
+  }
+  if (table) check.table = table;
+  // 문항 점검처럼 문장을 따온 메모는 그 문장을 고쳤으면 뺀다
+  const still = line => { const q = (line.match(/^· "([^"…]{6,40})/) || [])[1]; return !q || !before.content.includes(q) || next.content.includes(q); };
+  const others = (m.notes || []).filter(n => !CHECK_NOTE.test(n) && !/^⚠ 원래 자료를 찾지 못해/.test(n)).map(n => {
+    const ls = String(n).split('\n'), left = ls.filter(still);
+    return left.length === ls.length ? n : left.some(l => /^· /.test(l)) ? left.join('\n') : '';
+  }).filter(Boolean);
+  Object.assign(m, next, { check, notes: others.concat(notes), edited: true });
+  if (!m.parts) delete m.parts;
+  if (m.files?.length) m.filesOld = true;
+  save();
+}
+async function recheck(c, m, task, next, sources, notes, issues) {
+  const regDocs = (await Promise.all((m.regs || []).map(r => api('/api/regs/lookup', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ query: `「${r.reg}」 ${r.no}` }) })
+    .then(x => (x.articles || []).find(a => a.reg === r.reg && a.no === r.no)).catch(() => null)))).filter(Boolean).map(regDoc);
+  const at = c.messages.indexOf(m), userText = [...c.messages.slice(0, at < 0 ? undefined : at)].reverse().find(x => x.role === 'user')?.content || '';
+  const opts = { allowNames: [...new Set(REG_NAMES.concat((m.regs || []).map(r => r.reg)).filter(Boolean))] };
+  const run = (title, txt, o, req) => { const r = claimChecks(title, txt, sources, o, req); notes.push(...r.notes); issues.push(...r.issues); };
+  // 서식 고정 문답은 코드에 있는 글이라 근거·화자 검사에서 뺀다
+  const fx = fixedQA(task.id), fixedLines = new Set(fx ? [fx.head, fx.tail].flatMap(t => toSkillQA(formatQA(t)).split('\n')).map(l => l.replace(/^\s*(?:문\s*\d*\.?|답\s*[:：]?)\s*/, '').trim()).filter(Boolean) : []);
+  const own = t => (fx ? t.split('\n').filter(l => !fixedLines.has(l.replace(/^\s*(?:문\s*\d*\.?|답\s*[:：]?)\s*/, '').trim())).join('\n') : t);
+  if (next.parts?.length) {
+    for (const p of next.parts) {
+      const st = (task.steps || []).find(x => x.title === p.title) || { title: p.title };
+      const pol = claimPolicy(task, st);
+      if (pol.verify) run(p.title, own(p.text), pol.recipientRole ? { ...opts, recipientRole: pol.recipientRole } : opts, pol.requireCites);
+    }
+  } else if (task.post === 'reason') {
+    for (const sec of next.content.split(/\n(?=■ )/).filter(x => x.trim())) {
+      const head = (sec.match(/^■\s*([^\n]+)/) || [])[1] || '후속 답변', recip = inferReasonRecip(head, sec, userText, c.messages);
+      run(head, sec, recip ? { ...opts, recipientRole: recip } : opts, false);
+    }
+  } else run('후속 답변', own(next.content), opts, false);
+  let repIds = null, orgRules = '';
+  if (task.id === 'qa_respondent') {
+    repIds = reporterIdentifiers(sources);
+    if (respondentProfile(sources, userText)?.type === 'organization') orgRules = 'org';
+    // 피신고인에게 보일 문답만 본다. 조사관용 설계 메모에는 신고인 이름이 있어도 된다
+    const shown = (next.parts || []).filter(p => (task.steps || []).length < 2 || task.steps.find(x => x.title === p.title)?.qa).map(p => p.text).join('\n') || next.content;
+    reporterLeaks(shown, repIds).forEach(l => {
+      notes.push(`⚠ ${task.label.replace(/^\S+\s/, '')}: 가린 뒤에도 ${l.kind}이(가) 남아 있어요 — "${l.value}"`);
+      issues.push({ gate: 'G4', kind: '신고인 신원 노출', raw: `${l.kind}: ${l.value}`.slice(0, 80), step: '' });
+    });
+  }
+  return factChecks({ task, content: next.content, sources, userTexts: c.messages.filter(x => x.role === 'user').map(x => x.content), regDocs, repIds, orgRules, notes, issues });
+}
+
+const eddlg = $('editDlg');
+let fixing = null;  // { c, m, row, texts, line: { part, line } | null, fields, first }
+const editTexts = m => (m.parts?.length ? m.parts.map(p => String(p.text || '')) : [String(m.content || '')]);
+function growArea(a) { a.style.height = 'auto'; if (a.scrollHeight) a.style.height = Math.min(a.scrollHeight + 4, 420) + 'px'; }
+function editField(label, value, rows) {
+  const l = document.createElement('label');
+  l.className = 'field';
+  const s = document.createElement('span'); s.textContent = label;
+  const a = document.createElement('textarea');
+  a.rows = rows; a.value = value; a.oninput = () => growArea(a);
+  l.append(s, a);
+  $('edFields').appendChild(l);
+  return a;
+}
+// spot: { raw, nth, tip } 밑줄 친 곳을 눌렀을 때. 없으면 글 전체를 고친다
+async function openEdit(m, row, spot = null) {
+  const c = current(), texts = editTexts(m), line = spot && locateRaw(texts, spot.raw, spot.nth);
+  fixing = { c, m, row, texts, line, fields: [] };
+  $('edFields').innerHTML = ''; $('edSources').innerHTML = '';
+  $('edWhy').hidden = !line; $('edAll').hidden = !line; $('edSources').hidden = !line;
+  $('edReset').hidden = !m.orig || Boolean(line);
+  $('edSave').disabled = false; $('edSave').textContent = '고친 내용 저장';
+  if (line) {
+    $('edTitle').textContent = '이 부분 고치기';
+    $('edWhy').textContent = spot.tip || '';
+    const cur = texts[line.part].split('\n')[line.line];
+    if (isRow(cur) && cellsOf(cur).length > 1) {  // 표 한 줄은 칸마다 따로 고친다
+      const lines = texts[line.part].split('\n');
+      let h = line.line; while (h > 0 && /^\s*\|/.test(lines[h - 1])) h--;
+      const heads = cellsOf(lines[h]);
+      fixing.cells = cellsOf(cur).map(x => x.replace(/\s*⚠.*$/, ''));
+      fixing.fields = fixing.cells.map((x, i) => editField(heads[i] || `${i + 1}번째 칸`, x, 1));
+    } else fixing.fields = [editField('고칠 글', cur, 3)];
+    if (!eddlg.open) eddlg.showModal();
+    const ctx = project(c.projectId) ? await loadProjectCtx(false) : { files: [] };
+    if (fixing?.m !== m) return;
+    const plain = cur.replace(/\[[^\]\n]*\]/g, ' ').replace(/⚠.*$/, ''), names = [...cur.matchAll(/\[([^\]\n]+)\]/g)].map(x => x[1]);
+    const { hits } = findPassages([[plain, 1], [spot.raw, 1.5]], taskSources(c, ctx), { maxChars: 2400, k: 12, prefer: names });
+    $('edSources').innerHTML = `<h3>${hits.length ? '원문에서 가장 가까운 대목' : '원문에서 가까운 대목을 찾지 못했어요'}</h3>` +
+      hits.slice(0, 4).map(x => `<div class="ed-src"><b>${esc(x.name)}${x.role ? ` · ${esc(x.role)}` : ''}</b><p>${esc(x.text)}</p></div>`).join('');
+  } else {
+    $('edTitle').textContent = '결과물 고치기';
+    fixing.fields = texts.map((t, i) => editField(m.parts?.[i]?.title || '내용', t, texts.length > 1 ? 8 : 16));
+    if (!eddlg.open) eddlg.showModal();
+  }
+  fixing.first = fixing.fields.map(a => a.value);
+  fixing.fields.forEach(growArea);
+  fixing.fields[0]?.focus();
+}
+const editChanged = () => Boolean(fixing) && fixing.fields.some((a, i) => a.value !== fixing.first?.[i]);
+const closeEdit = () => { if (editChanged() && !confirm('고친 내용을 저장하지 않고 닫을까요?')) return; fixing = null; eddlg.close(); };
+$('edCancel').onclick = closeEdit;
+eddlg.addEventListener('cancel', e => { e.preventDefault(); closeEdit(); });
+$('edAll').onclick = () => { if (editChanged() && !confirm('여기서 고친 내용은 버리고 글 전체를 열까요?')) return; openEdit(fixing.m, fixing.row); };
+$('edReset').onclick = () => {
+  const { m, row } = fixing;
+  if (!confirm('고친 내용을 모두 버리고 AI가 처음 쓴 글로 되돌릴까요?')) return;
+  const o = m.orig;
+  m.parts?.forEach((p, i) => { p.text = o.parts?.[i] ?? p.text; });
+  Object.assign(m, { content: o.content, check: o.check, notes: o.notes });
+  delete m.orig; delete m.edited;
+  if (m.files?.length) m.filesOld = true;
+  save(); fixing = null; eddlg.close(); redrawRow(m, row);
+};
+function redrawRow(m, row) { if (row?.isConnected) row.replaceWith(rowOf(m)); }
+$('editForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!fixing) return;
+  const { c, m, row, line, fields, cells } = fixing;
+  if (!editChanged()) { fixing = null; eddlg.close(); return; }
+  const texts = [...fixing.texts];
+  if (line) {
+    const lines = texts[line.part].split('\n');
+    lines[line.line] = cells ? '| ' + fields.map(a => a.value.replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/').trim()).join(' | ') + ' |' : fields[0].value;
+    texts[line.part] = lines.join('\n');
+  } else fields.forEach((a, i) => { texts[i] = a.value; });
+  if (!texts.some(t => t.trim())) { alert('글을 모두 지울 수는 없어요.'); return; }
+  $('edSave').disabled = true; $('edSave').textContent = '원문과 다시 맞추는 중…';
+  try {
+    await saveEdit(c, m, texts);
+    fixing = null; eddlg.close(); redrawRow(m, row);
+  } catch (err) { alert('고친 내용을 저장하지 못했어요: ' + err.message); }
+  finally { $('edSave').disabled = false; $('edSave').textContent = '고친 내용 저장'; }
+};
+
 // 업무 모드: 처음(또는 새 자료 첨부 시)엔 단계별로 나눠 작성, 이후엔 이어서 대화
 async function runTask(c, task, bubble, userText, ctx) {
   const p = project(c.projectId);
@@ -2447,7 +2699,7 @@ async function runTask(c, task, bubble, userText, ctx) {
   system += '\n\n' + SOURCE_FENCE_SYSTEM;  // 자료 속 지시문은 따르지 않는다(자료 블록 격리와 짝)
   // 등록된 근거 규정에서 이 사건과 관련된 조문을 골라 지시문에 붙인다
   let regsUsed = [];
-  const bIssues = [];  // 원문 대조(B) 불일치: 근거 이름·따온 말·진술 주체. 내보내기 게이트에 쓴다
+  const bIssues = [];  // 원문 대조(B) 불일치: 근거 이름·따온 말·진술 주체. 본문 표시와 [고치기]에 쓴다
   if (task.useRegs) {
     regsUsed = await pickRegs(task, sources, userText);
     if (regsUsed.length) system += '\n\n## 근거 규정 (등록된 최신 규정에서 자동으로 고른 조문)\n규정·조항은 아래 조문과 사건 자료에 있는 것만 근거로 쓴다. 인용할 때는 「규정명」 제○조 제○항 제○호 형식으로 쓴다. 아래에 없는 조항은 [적용 조항 확인 필요]로 쓴다.\n\n' +
@@ -2456,12 +2708,12 @@ async function runTask(c, task, bubble, userText, ctx) {
   // 근거 표시에 등록 규정 이름([○○규정])을 단 것은 첨부 자료 이름이 아니어도 지어낸 근거로 보지 않는다
   // (법령 이름 꼴 '~법·~시행령'은 검사 함수가 원래 허용한다). 보관함 전체 이름 + 이번에 붙인 조문의 규정 이름
   const citeOpts = { allowNames: [...new Set(REG_NAMES.concat(regsUsed.map(a => a.reg)).filter(Boolean))] };
-  // 피신고인 문답조서: 피신고인이 단체인지(질문 주어), 신고인 식별정보(문답조서에 나오면 가리고 남으면 저장 잠금). 2026-12-21 실사용 결함
+  // 피신고인 문답조서: 피신고인이 단체인지(질문 주어), 신고인 식별정보(문답조서에 나오면 가리고, 남으면 확인할 곳으로 표시). 2026-12-21 실사용 결함
   const respProfile = task.id === 'qa_respondent' && typeof respondentProfile === 'function' ? respondentProfile(sources, userText) : null;
   const repIds = task.id === 'qa_respondent' && typeof reporterIdentifiers === 'function' ? reporterIdentifiers(sources) : null;
   const orgRules = respProfile?.type === 'organization' && typeof ORG_RESPONDENT_RULES === 'string'
     ? ORG_RESPONDENT_RULES.replace('{단체}', respProfile.name || '신고서의 피신고인 단체') : '';
-  // 문답 마무리 정리: 질문 어미·전제 표현·소주제 중복을 고치고, 피신고인 문답이면 신고인 신원을 가린 뒤 남은 것을 저장 잠금에 올린다
+  // 문답 마무리 정리: 질문 어미·전제 표현·소주제 중복을 고치고, 피신고인 문답이면 신고인 신원을 가린 뒤 남은 것을 확인할 곳에 올린다
   const finishQAText = (qaText, stepTitle, notesTarget) => {
     if (typeof finishQA !== 'function') return qaText;
     const fin = finishQA(qaText, { ids: repIds });
@@ -2501,7 +2753,11 @@ async function runTask(c, task, bubble, userText, ctx) {
     const regHeader = sourceRegistryBlock(sources);
     const baseRegQuery = caseRegQuery(sources, extraRequest(userText)) + ' ' + REG_DISC_QUERY;
     const extractQuery = typeof buildExtractQuery === 'function' ? buildExtractQuery(sources, extraRequest(userText), baseRegQuery) : baseRegQuery;
-    const fit = await fitMaterial(c, steps, system + admit + thirdPartyPre + regHeader, sources, bubble, extractQuery, task.id);
+    // 기록 질의: 자료를 줄여야 하면 첫 질문에서도 원문 전체에서 질문과 가까운 대목을 찾아 함께 넣는다(발췌에서 답 문장이 빠지는 일을 막는다)
+    const near = task.id === 'record_qa' && String(userText || '').trim() && sources.reduce((n, x) => n + x.text.length, 0) > rawCapacity(task)
+      ? findPassages([[userText, 1]], sources, { maxChars: PASS_MIN }).docs : [];
+    const nearBlock = near.length ? '\n\n## 이번 질문과 가까운 원문 대목\n' + fenceSources(near.map(d => `[자료: ${d.name}]\n${d.text}`).join('\n\n'), { rule: false }) : '';
+    const fit = await fitMaterial(c, steps, system + admit + thirdPartyPre + regHeader + nearBlock, sources, bubble, extractQuery, task.id);
     const thirdParty = /^(report|qa_reporter|qa_respondent)$/.test(task.id) ? thirdPartyBlock(fit.docs) : '';
     const procReport = typeof buildSourceProcessReport === 'function' ? buildSourceProcessReport(sources, fit, task.id, duplicates) : null;
     if (procReport?.text) notes.push(procReport.text);
@@ -2514,7 +2770,7 @@ async function runTask(c, task, bubble, userText, ctx) {
     c.lastTaskDocs = fit.docs.map(d => ({ name: d.name, role: d.role, text: d.text, card: !!d.card, exTrimmed: !!d.exTrimmed }));
     c.lastSourceReport = procReport?.text || '';
     const extra = (task.id === 'record_qa'
-      ? (String(userText || '').trim() ? '\n\n## 사용자 질문\n' + String(userText).trim() : '')
+      ? nearBlock + (String(userText || '').trim() ? '\n\n## 사용자 질문\n' + String(userText).trim() : '')
       : extraBlock(userText)) + orgRules;
     if (orgRules) notes.push(`✎ 피신고인을 단체(${respProfile.name || '이름 미확인'})로 보고 질문 주어를 단체·사무국 관점으로 맞췄어요(근거: ${respProfile.why}). 개인이면 요청 글에 "피신고인은 개인"이라고 적어 다시 작성해 주세요.`);
     // fit.docs 확정 뒤 문장 인덱스를 만들어 줄인 자료·발췌 자료와 ID가 정확히 일치하게 하고, 원문 검증에도 연결한다.
@@ -2559,7 +2815,7 @@ async function runTask(c, task, bubble, userText, ctx) {
         bubble.appendChild(b);
         parts.push(done.part); stepParts.push(done.sp); meta = done.meta || meta;
         if (done.notes?.length) notes.push(...done.notes);
-        bIssues.push(...(done.issues || []));  // 멈췄다 이어 쓸 때(쟁점 확인 카드 등) 앞 단계에서 잡은 것이 저장 잠금에서 빠지지 않게
+        bIssues.push(...(done.issues || []));  // 멈췄다 이어 쓸 때(쟁점 확인 카드 등) 앞 단계에서 잡은 것이 확인할 곳에서 빠지지 않게
         continue;
       }
       const body = document.createElement('div');
@@ -2805,14 +3061,10 @@ async function runTask(c, task, bubble, userText, ctx) {
         }
       }
       // 근거 [자료명]·화자·허위 인정·반대 주장 검사: 선언적 verifyClaims 정책(단계·업무 단위 공통)에 따라 일관 실행
-      const verifyClaims = st.verifyClaims !== undefined
-        ? st.verifyClaims
-        : (task.verifyClaims !== undefined ? task.verifyClaims : (task.post === 'reason' || (task.id === 'report' && /^(basic|statements|facts|conclusion)$/.test(st.slot || ''))));
-      if (verifyClaims) {
-        const requireCites = st.requireCites !== undefined ? st.requireCites : (task.requireCites !== undefined ? task.requireCites : task.id === 'report');
-        const recipientRole = st.recipientRole || (task.post === 'reason' ? (/피신고인용/.test(st.title || '') ? '피신고인' : /신고인용/.test(st.title || '') ? '신고인' : '') : '');
-        const stepVerifyOpts = recipientRole ? { ...citeOpts, recipientRole } : citeOpts;
-        runClaimChecks(st.title, text, stepVerifyOpts, requireCites, opposite, stepNotes);
+      const policy = claimPolicy(task, st);
+      if (policy.verify) {
+        const stepVerifyOpts = policy.recipientRole ? { ...citeOpts, recipientRole: policy.recipientRole } : citeOpts;
+        runClaimChecks(st.title, text, stepVerifyOpts, policy.requireCites, opposite, stepNotes);
       } else {
         opposite.forEach(o => {
           stepNotes.push(`⚠ ${st.title}: 근거로 단 문장과 했다·안 했다가 반대예요 — "${o.claim.slice(0, 80)}" / 원문: "${o.cited.slice(0, 80)}"`);
@@ -2879,15 +3131,17 @@ async function runTask(c, task, bubble, userText, ctx) {
     content = parts.join('\n\n');
     meta = task.label + (steps.length > 1 ? ` · ${steps.length}단계` : '');
   } else {
-    // 후속 대화: 10만 토큰급 첨부 원문 전체를 다시 보내지 않고 업무 결과 + 저장된 줄인 자료(카드·발췌)만 보낸다.
+    // 후속 대화: 원문이 다 들어가면 원문을, 넘치면 질문마다 원문 전체에서 다시 찾은 대목을 업무 결과와 함께 보낸다.
     const newAtts = (last?.followupOnly && last?.attachments?.length) ? last.attachments.map(a => ({ name: a.name, role: a.role, text: a.text })) : [];
     const savedDocs = (c.lastTaskDocs || []).concat(newAtts);
     const fu = typeof buildFollowupMessages === 'function'
-      ? buildFollowupMessages({ system, messages: c.messages, savedDocs, sourceReportText: c.lastSourceReport || '', ctx: CTX, reserve: 4500, charsPerToken: CHARS_PER_TOKEN })
+      ? buildFollowupMessages({ system, messages: c.messages, savedDocs, sourceReportText: c.lastSourceReport || '', ctx: CTX, reserve: 4500, charsPerToken: CHARS_PER_TOKEN, sources, newDocs: newAtts, fence: x => fenceSources(x, { rule: false }) })
       : { messages: [{ role: 'system', content: system }].concat(c.messages.map(toModel)), droppedDocs: false, overLimit: false, estTokens: 0 };
     if (fu.overLimit) {
       throw localError(`후속 대화가 기억 한도를 넘어요(약 ${fu.estTokens.toLocaleString()} / ${CTX.toLocaleString()}토큰). 새 대화를 열거나 [같은 자료로 다시 작성] 단추를 이용해 주세요.`);
     }
+    if (fu.mode === 'search') notes.push(`🔎 자료가 많아 기록 전체에서 이번 질문과 가까운 대목 ${fu.passages}곳을 다시 찾아 읽고 답했어요(${fu.files.slice(0, 5).join(', ')}${fu.files.length > 5 ? ` 외 ${fu.files.length - 5}개` : ''}). 답이 모자라면 이름·날짜 같은 낱말을 넣어 다시 물어 보세요.`);
+    if (fu.droppedTurns) notes.push(`✎ 대화가 길어져 앞쪽 질문·답 ${fu.droppedTurns}개는 빼고 답했어요.`);
     if (fu.droppedDocs) {
       notes.push('⚠ 기억 한도 때문에 자료 원문·발췌본은 보지 못하는 상태예요. 이미 작성된 결과물 기준으로만 답했습니다.');
       bIssues.push({ gate: 'G4', kind: '자료 미투입(기억 한도)', raw: '후속 대화: 기억 한도로 원문·발췌본 제외', step: '후속 대화' });
@@ -2897,28 +3151,10 @@ async function runTask(c, task, bubble, userText, ctx) {
     content = out.content.trim();
     if (task.post === 'qa' && /```/.test(content)) content = toSkillQA(finishQAText(formatQA(content), '후속 답변', notes));
     if (task.post === 'reason') {
-      const inferReasonRecip = (head, sec) => {
-        const hRes = /피신고인용|피신고인\s*이유/.test(head), hRep = /(?<!피)신고인용|(?<!피)신고인\s*이유/.test(head);
-        if (hRes && !hRep) return '피신고인';
-        if (hRep && !hRes) return '신고인';
-        const u = String(userText || '');
-        const uRes = /피신고인용|피신고인\s*(?:이유|통지)/.test(u), uRep = /(?<!피)신고인용|(?<!피)신고인\s*(?:이유|통지)/.test(u);
-        if (uRes && !uRep) return '피신고인';
-        if (uRep && !uRes) return '신고인';
-        const sRes = /(?<!피)신고인(?:은|이|측|의)?[^\n.!?。]{0,20}귀하|귀하(?:는|가|의)?[^\n.!?。]{0,20}(?:혐의|비위|행위|징계|피신고인)/.test(sec);
-        const sRep = /귀하(?:는|가|의)?[^\n.!?。]{0,20}(?:신고|진정|피해|피신고인)|피신고인(?:은|이|의)?[^\n.!?。]{0,20}귀하/.test(sec);
-        if (sRes && !sRep) return '피신고인';
-        if (sRep && !sRes) return '신고인';
-        const prevHeads = c.messages.filter(m => m.role === 'assistant').flatMap(m => String(m.content || '').match(/^■\s*([^\n]+)/gm) || []);
-        const pRes = prevHeads.some(h => /피신고인용/.test(h)), pRep = prevHeads.some(h => /(?<!피)신고인용/.test(h));
-        if (pRes && !pRep) return '피신고인';
-        if (pRep && !pRes) return '신고인';
-        return '';
-      };
       const sections = content.split(/\n(?=■ )/).filter(s => s.trim());
       for (const sec of sections) {
         const head = (sec.match(/^■\s*([^\n]+)/) || [])[1] || '후속 답변';
-        const recip = inferReasonRecip(head, sec);
+        const recip = inferReasonRecip(head, sec, userText, c.messages);
         runClaimChecks(head, sec, recip ? { ...citeOpts, recipientRole: recip } : citeOpts, false, [], notes);
       }
     } else {
@@ -2930,74 +3166,11 @@ async function runTask(c, task, bubble, userText, ctx) {
     }
   }
   function runClaimChecks(stepTitle, txt, verifyOpts, requireCites, seedOpposite = [], notesTarget = notes) {
-    const cc = citeCheck(txt, sources, verifyOpts);
-    if (cc.unknown.length) notesTarget.push(`⚠ ${stepTitle}: 첨부 자료에 없는 근거 이름 — ${cc.unknown.join(', ')} (지어낸 근거일 수 있어요)`);
-    if (cc.quotes.length) notesTarget.push(`⚠ ${stepTitle}: 근거로 단 자료에서 찾지 못한 따온 말 — ${cc.quotes.map(q => '"' + q.slice(0, 40) + '"').join(', ')}`);
-    if (requireCites && cc.bare) notesTarget.push(`✎ ${stepTitle}: 근거 [자료명]이 없는 문장 ${cc.bare}개`);
-    (cc.roleMismatch || []).forEach(r => notesTarget.push(`⚠ ${stepTitle}: ${r.speaker} 진술로 인용했지만 ${r.actual} 자료에 있는 말 — "${String(r.quote).slice(0, 40)}"`));
-    cc.unknown.forEach(u => bIssues.push({ gate: 'G4', kind: '없는 근거 이름', raw: u, step: stepTitle }));
-    cc.quotes.forEach(q => bIssues.push({ gate: 'G4', kind: '원문에 없는 따온 말', raw: String(q).slice(0, 80), step: stepTitle }));
-    (cc.roleMismatch || []).forEach(r => bIssues.push({ gate: 'G4', kind: '진술 주체 불일치', raw: `${r.speaker}→${r.actual}: ${String(r.quote).slice(0, 60)}`, step: stepTitle }));
-    // 피신고인이 하지 않은 인정을 써 넣은 문장: 가장 무거운 오류라 사람이 원문을 확인할 때까지 저장을 막는다
-    const admits = unsupportedAdmissions(txt, sources, verifyOpts);
-    admits.forEach(a => {
-      notesTarget.push(`⚠ ${stepTitle}: 피신고인이 인정했다고 썼지만 피신고인 답에서 그런 말을 찾지 못했어요 — "${a}"`);
-      bIssues.push({ gate: 'G4', kind: '답에서 찾지 못한 인정', raw: a.slice(0, 80), step: stepTitle });
-    });
-    const opps = (seedOpposite || []).concat(oppositeClaims(txt, sources, verifyOpts).filter(o => !(seedOpposite || []).some(x => o.claim.includes(x.claim.slice(0, 40)))))
-      .filter(o => !admits.some(a => a.includes(o.claim.slice(0, 40))));
-    opps.forEach(o => {
-      notesTarget.push(`⚠ ${stepTitle}: 근거로 단 문장과 했다·안 했다가 반대예요 — "${o.claim.slice(0, 80)}" / 원문: "${o.cited.slice(0, 80)}"`);
-      bIssues.push({ gate: 'G4', kind: '근거와 반대로 쓴 문장', raw: o.claim.slice(0, 80), step: stepTitle });
-    });
-    // 따옴표 없이 옮긴 말은 알리기만 한다(낱말을 바꿔 쓴 맞는 문장도 섞여서 저장까지 막으면 지나치다)
-    const told = unsupportedSpeech(txt, sources, verifyOpts).filter(x => !admits.includes(x) && !cc.quotes.some(q => x.includes(String(q).slice(0, 20))));
-    if (told.length) notesTarget.push(`✎ ${stepTitle}: 자료에서 같은 말을 찾지 못한 진술 ${told.length}개 — 바꿔 쓴 말인지 지어낸 말인지 원문과 맞춰 봐 주세요(저장은 막지 않아요).\n` + told.map(x => `· "${x}"`).join('\n'));
+    const r = claimChecks(stepTitle, txt, sources, verifyOpts, requireCites, seedOpposite);
+    notesTarget.push(...r.notes); bIssues.push(...r.issues);
   }
-  const srcTexts = sources.map(s => s.text);
-  const fx = fixedQA(task.id);  // 서식 고정 문구는 대조 대상이 아니다
-  // 서식 고정 문구·조치사항 표준 문구·결론 고정 문구는 코드에 있는 글이라 fixedText 로 따로 넘긴다(그 안의 법령명·조항이 지어낸 값으로 잡히지 않게)
-  const fixedText = (fx ? [fx.head, fx.tail, ANON_QA] : []).concat(fx && orgRules && typeof orgFixedQA === 'function' ? [orgFixedQA(fx.head), orgFixedQA(fx.tail)] : [], measurePhrases(task), task.id === 'report' ? conclusionFixedTexts() : []);
-  // 피신고인 문답은 신고인 이름 등을 가렸으므로 가린 인용("신고인이 …")은 같은 방식으로 가린 원문 사본과 맞춰 본다(원문도 그대로 대조한다)
-  const maskedSources = repIds && typeof maskReporterIdentity === 'function'
-    ? sources.map(s => ({ ...s, text: maskReporterIdentity(s.text || '', repIds).text })).filter((s, i) => s.text !== sources[i].text) : [];
-  // 인용 조문은 규정 보관함에서 찾아 온 본문으로 항·호까지 대조한다. 이름이 없거나 등록되지 않은 규정은 서버가 판단하지 않고, 자료에 있는지만 본다
-  const cites = (await api('/api/regs/verify', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(() => ({}))).citations || [];
-  const regText = a => ({ name: a.reg, law: a.reg, text: `「${a.reg}」${a.date ? ` (${a.date} 시행)` : ''} ${a.text}` });
-  const check = verifyFacts(content, sources.concat(maskedSources, c.messages.filter(m => m.role === 'user').map(m => m.content), regsUsed.map(regText)), fixedText,
-    { articles: cites.flatMap(ct => ct.articles || []), names: REG_NAMES });
-  if (task.post === 'reason') check.order = checkOrder(content, srcTexts);
+  const check = await factChecks({ task, content, sources, userTexts: c.messages.filter(m => m.role === 'user').map(m => m.content), regDocs: regsUsed.map(regDoc), repIds, orgRules, notes, issues: bIssues });
   if (fresh && tableReview) check.table = tableReview;
-  cites.filter(ct => ct.found === false).forEach(ct => {
-    const regName = ct.reg || (Array.isArray(ct.regs) && ct.regs.length === 1 ? ct.regs[0] : '');
-    const displayRaw = regName && !String(ct.raw || '').includes(regName) ? `「${regName}」 ${ct.raw}` : ct.raw;
-    const same = check.missing.find(f => f.kind === '조항' && !f.reg && (f.raw === ct.raw || f.raw.startsWith(ct.raw)));
-    if (same) {
-      same.kind = ct.why;
-      same.raw = displayRaw;
-      if (ct.reg) same.reg = ct.reg;
-      if (ct.regs) same.regs = ct.regs;
-      if (ct.no) same.no = ct.no;
-    } else if (!check.missing.some(f => f.raw === displayRaw && (f.reg || '') === (ct.reg || ''))) {
-      check.missing.push({ kind: ct.why, raw: displayRaw, ...(ct.reg ? { reg: ct.reg } : {}), ...(ct.regs ? { regs: ct.regs } : {}), ...(ct.no ? { no: ct.no } : {}) });
-    }
-  });
-  if (SKILLS?.available && /제\s*\d+\s*조|별표\s*(?:제\s*)?\d+/.test(content)) {
-    const vr = await api('/api/skills/verify-regs', { method: 'POST', signal: timeoutSignal(30000), body: JSON.stringify({ text: content }) }).catch(e => { console.warn('skills verify-regs', e); return null; });
-    if (vr && !vr.error && (vr.problems || []).length) {
-      const warns = vr.problems.filter(p => p.includes('[WARN]'));
-      const checks = vr.problems.filter(p => !p.includes('[WARN]'));
-      if (warns.length) {
-        notes.push(`⚠ 조문 검증 차단(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + warns.map(x => '· ' + x).join('\n'));
-        bIssues.push(...mergeSkillRegWarns(check.missing, warns));
-      }
-      if (checks.length) notes.push(`✎ 조문 검증(kr-investigator-skills ${SKILLS.tag}, 규정 보관함 대조):\n` + checks.map(x => '· ' + x).join('\n'));
-    } else if (vr?.error) console.warn('skills verify-regs', vr.error);
-  }
-  // 원문 대조(B) 불일치 목록: 찾지 못한 값(이름·날짜·금액·조항) + 근거 검사 문제. 하나라도 있으면 사람이 승인하기 전까지 내보내기를 막는다
-  // 같은 따온 말이 단계 검사와 전체 대조에 모두 걸리면 한 번만 올린다
-  const bare = t => String(t).replace(/[\s"“”'.]/g, '').slice(0, 60), quoted = check.missing.filter(f => f.kind === '인용').map(f => bare(f.raw));
-  check.b = check.missing.map(f => ({ gate: 'G4', kind: f.kind, raw: f.raw })).concat(bIssues.filter(x => x.kind !== '원문에 없는 따온 말' || !quoted.includes(bare(x.raw))));
   const msg = { role: 'assistant', content, meta, check, task: task.id };
   if (notes.length) msg.notes = notes;
   if (regsUsed.length) msg.regs = regsUsed.map(a => ({ reg: a.reg, date: a.date, no: a.no, title: a.title }));
@@ -3040,13 +3213,23 @@ function prevWithin(parts, room) {
 // 1) 규정 자료는 condense 로 요약하지 않고 조문 단위로 원문만 고르고,
 // 2) 비규정 대용량 자료는 느린 LLM condense 대신 먼저 무-LLM 즉시 문장 발췌(extractiveCondense)로 예산을 맞춘 뒤,
 //    그래도 예산을 넘을 때만 핵심이 아닌 큰 자료부터 LLM '핵심 사실 카드'(condense)로 줄인다.
-async function fitMaterial(c, steps, system, sources, bubble, regQuery = '', taskId = '') {
+// 자료에 쓸 수 있는 토큰: 기억 한도에서 지시문·답 쓸 자리·앞 단계 결과 몫을 뺀 것
+function sourceBudget(steps, systemChars, taskId) {
   const longest = Math.max(...steps.map(s => (s.prompt || '').length + (s.review || '').length));
   const prevAllow = steps.length > 1 ? CTX * 0.15 : 0;  // 앞 단계 결과가 차지할 몫(넘치면 prevWithin이 오래된 단계부터 뺀다)
-  const rawBudget = CTX - tokens(system.length + longest) - Math.max(...steps.map(outReserve)) - prevAllow;
+  const raw = CTX - tokens(systemChars + longest) - Math.max(...steps.map(outReserve)) - prevAllow;
   // 문장 번호([S001] )가 붙는 업무는 약 10% 오버헤드를 예산에 미리 반영한다.
-  const hasSentIdx = /^(report|qa_reporter|qa_respondent|reason)$/.test(taskId);
-  const budget = hasSentIdx ? Math.floor(rawBudget * 0.90) : rawBudget;
+  return /^(report|qa_reporter|qa_respondent|reason)$/.test(taskId) ? Math.floor(raw * 0.90) : raw;
+}
+// 이 업무가 줄이지 않고 원문 그대로 읽는 분량(글자). 사용 가이드와 첨부 안내가 함께 쓴다
+function rawCapacity(task) {
+  if (!task) return Math.floor((CTX - 3000) * CHARS_PER_TOKEN);
+  const system = task.system.length + SOURCE_FENCE_SYSTEM.length + (task.useRegs && REGS_COUNT ? REG_BUDGET : 0) + 600;
+  return Math.max(0, Math.floor(sourceBudget(task.steps || [{ prompt: '' }], system, task.id) * CHARS_PER_TOKEN));
+}
+const roundChars = n => `${(Math.floor(n / 1000) * 1000).toLocaleString()}자`;
+async function fitMaterial(c, steps, system, sources, bubble, regQuery = '', taskId = '') {
+  const budget = sourceBudget(steps, system.length, taskId);
   const omitReg = taskId === 'qa_respondent';
   const prog = c.progress;
   // 줄인 자료는 이름으로 찾는다. 예전 대화는 이름이 NFD 로 저장됐을 수 있어 NFC 로 맞춰 비교한다
@@ -3111,6 +3294,15 @@ async function fitMaterial(c, steps, system, sources, bubble, regQuery = '', tas
           }
         }
       }
+    }
+  }
+  // 기록 질의는 작은 파일이 많으면 위의 최소량 때문에 줄지 않아 파일마다 모델을 불렀다(44개에 11번). 질문과 가까운 원문은 따로 찾아 넣으므로
+  // 모델 없이 규정 외 자료를 같은 비율로 발췌한다. 한 번에 안 맞으면 조금씩 더 줄인다
+  for (let r = 0.95; taskId === 'record_qa' && !preferDeepCard && size() > budget && r > 0.3; r -= 0.1) {
+    const ratio = r * budget / size();
+    for (const d of docs.filter(d => !d.card && d.role !== '규정' && d.text.length > 200)) {
+      const ex = extractiveCondense({ ...d, text: d.full }, regQuery, Math.max(150, Math.floor(d.text.length * ratio)));
+      if (ex?.trimmed && ex.text.length < d.text.length) { d.text = ex.text; d.exTrimmed = true; }
     }
   }
   // 2b) 사용자가 정밀 분할 분석을 골랐거나, 무-LLM 발췌 후에도 예산을 넘을 때 핵심 자료부터 LLM condense 를 돌린다.
@@ -3380,6 +3572,7 @@ async function addRefineFiles(fileList) {
     try {
       const r = await api('/api/refine/extract?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
       if (r.error) { showRfStatus(`「${f.name}」 실패: ${r.error}`, true); continue; }
+      if (r.cut) alert(`「${f.name}」 ${cutText(r.cut)}. 파일을 나눠 정제해 주세요.`);
       rfDocs.push({ name: f.name, text: r.text || '', rawChars: r.rawChars || 0, cleanChars: r.cleanChars || 0, removedLines: r.removedLines || 0, removed: r.removed || [] });
       done++;
       rebuildRfPreview();
@@ -3464,7 +3657,7 @@ $('rgAdd').onclick = async () => {
     const q = new URLSearchParams({ name, date: $('rgDate').value.trim(), file: regFile.name });
     const r = await api('/api/regs/add?' + q, { method: 'POST', body: regFile });
     if (r.error) alert(r.error);
-    else { alert(`「${r.reg.name}」 조문 ${r.reg.count}개를 등록했어요.`); $('rgName').value = ''; $('rgDate').value = ''; regFile = null; $('rgFileName').textContent = '선택된 파일 없음 (hwp·hwpx·pdf·docx·txt)'; renderRegs(); }
+    else { alert(`「${r.reg.name}」 조문 ${r.reg.count}개를 등록했어요.${r.cut ? `\n\n⚠ 파일이 ${cutText(r.cut)}. 파일을 나눠 등록해 주세요.` : ''}`); $('rgName').value = ''; $('rgDate').value = ''; regFile = null; $('rgFileName').textContent = '선택된 파일 없음 (hwp·hwpx·pdf·docx·txt)'; renderRegs(); }
   } catch (err) { alert('등록 실패: ' + err.message); }
   finally { btn.disabled = false; btn.textContent = '추가'; }
 };
@@ -4192,10 +4385,7 @@ function guessCase(c, m) {
   };
 }
 
-const bItems = m => reviewItems(m);
 function openExport(m) {
-  const blk = blockerTexts(m, 'export');
-  if (blk.length) { alert(blk.join('\n')); return; }
   exporting = m;
   const c = current(), tk = taskById(m.task), ci = caseHolder(c)?.caseInfo || {};
   const inv = state.settings.investigator || {}, last = ci.qa?.[tk.export] || {};
@@ -4272,11 +4462,10 @@ $('exportForm').onsubmit = async e => {
   try {
     const sources = [...c.messages.flatMap(x => (x.attachments || []).map(a => a.name)), ...(p?.files || [])];  // 보고서의 [자료명]을 각주로 바꿀 때 맞춰 볼 이름
     const reqBody = { kind: tk.export, meta, sources, folder: ci.toFolder && p?.folder ? p.folder : null, owner: ownerOf(c), ...exportPayload(m, tk) };
-    reqBody.review = reviewRecord(m, reqBody);
     const r = await api('/api/export', { method: 'POST', body: JSON.stringify(reqBody) });
     if (r.error) { alert(r.error); return; }
     if (r.warnings?.length) alert('저장했어요. 다만 확인해 주세요.\n\n' + r.warnings.join('\n'));
-    m.files = r.files; m.record = r.record || null;
+    m.files = r.files; delete m.filesOld; delete m.record; delete m.approval;  // 예전 판이 남긴 승인 기록은 버린다
     if (!c.renamed) c.title = autoTitle(c);  // 사건번호를 넣었으면 제목에 반영
     save(); xdlg.close(); renderList(); renderMsgs();
   } catch (err) { alert('저장 실패: ' + err.message); }
@@ -4375,8 +4564,8 @@ if ($('themeToggleTop')) $('themeToggleTop').onclick = toggleTheme;
 function openGuide() {
   const pill = $('guideCtxPill');
   if (pill) {
-    const approxChars = Math.round(CTX * 1.4 / 1000) * 1000;
-    pill.textContent = `기억 한도 ${CTX.toLocaleString()}토큰 · 약 ${approxChars.toLocaleString()}자`;
+    pill.textContent = `기억 한도 ${CTX.toLocaleString()}토큰`;
+    $('guideRoom').textContent = [['report', '조사결과보고서'], ['qa_respondent', '피신고인 문답'], ['record_qa', '기록 질의']].map(([id, name]) => `${name} 약 ${roundChars(rawCapacity(taskById(id)))}`).join(' · ');
   }
   $('guideDlg').showModal();
 }

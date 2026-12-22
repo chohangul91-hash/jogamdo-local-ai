@@ -297,7 +297,7 @@ t('문답조서: 지어낸 말은 따옴표를 벗겨 숨기지 않고 [원문 �
   for (const s of ['귀하는 "너 같은 건 죽어야 해"라고 말하였습니까?', "귀하는 '너 같은 건 죽어야 해'라고 말하였습니까?"]) {
     const r = fix(s);
     assert.equal(r, '귀하는 "너 같은 건 죽어야 해"[원문 확인 필요]라고 말하였습니까?');
-    assert.equal(C.verifyFacts(r, SAID).missing.filter(f => f.kind === '인용').length, 1, '저장을 잠그는 목록에 없음');
+    assert.equal(C.verifyFacts(r, SAID).missing.filter(f => f.kind === '인용').length, 1, '확인할 곳 목록에 없음');
   }
   assert.equal(fix('귀하는 "그만두고 당장 나가"라고 말하였습니까?'), '귀하는 그만두고 당장 나가라고 말하였습니까?');
   assert.equal(fix('"업무 분장"은 어떻게 정하였습니까?'), '업무 분장은 어떻게 정하였습니까?');

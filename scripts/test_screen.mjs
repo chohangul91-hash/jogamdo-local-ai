@@ -1,6 +1,6 @@
 // 화면 시험(노드만, 외부 패키지 없음). 사용법(저장소 루트): node scripts/test_screen.mjs [저장소 경로]
 // web/index.html 과 거기서 부르는 스크립트를 scripts/fake_dom.mjs 로 그대로 열고, 가짜 모델로 업무를 끝까지 돌린다.
-// 저장 잠금(미확인 값·판단 체크리스트)을 실제로 연결하는 곳이 web/app.js 라서, 함수만 따로 시험해서는 풀린 것을 알 수 없다.
+// 표시·고치기·저장을 실제로 연결하는 곳이 web/app.js 라서, 함수만 따로 시험해서는 끊어진 것을 알 수 없다.
 // 자료는 모두 지어낸 것이다.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -60,7 +60,7 @@ function show(s, msg) {
   return s.run('state.chats[0].messages[1]');
 }
 
-const SAVE = /^한글\(\.hwpx\)/, APPROVE = /^원문 확인 후 승인/;
+const SAVE = /^한글\(\.hwpx\)/, EDIT = /^✎ 고치기$/;
 const tests = [];
 const t = (name, fn) => tests.push([name, fn]);
 
@@ -91,26 +91,21 @@ t('스크립트끼리 같은 이름의 함수가 없다(뒤 파일이 앞 파일
   assert.deepEqual(Object.entries(seen).filter(([, v]) => v.length > 1), []);
 });
 
-t('미확인 값 경고가 있으면 저장 단추가 잠기고, 원클릭 확인 완료를 누르면 열린다', async () => {
+t('확인할 곳이 남아 있어도 저장·이어가기가 바로 되고, 승인 단추·확인자 이름·확인 기록이 없다', async () => {
   const s = await open();
-  show(s, { role: 'assistant', task: 'report', parts: [{ title: 'x', slot: 'facts', text: 'y' }], content: '가. 피해액은 5억 원이다.',
-    check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } });
-  assert.equal(button(s, SAVE).disabled, true, '미확인 상태에서 저장 단추가 잠겨야 함');
-  assert.equal(s.$('msgs').querySelector('.judgment'), null, '판단 체크리스트가 남아 있음');
-  button(s, /원문 확인 완료/).click();
-  assert.equal(button(s, SAVE).disabled, false, '원클릭 확인 뒤 저장 단추가 열려야 함');
+  const id = s.run('TASKS.find(t => t.next && t.export)?.id');
+  for (const task of ['report', id]) {
+    show(s, { role: 'assistant', task, parts: [{ title: 'x', slot: 'facts', text: '가. 피해액은 5억 원이다.' }], content: '가. 피해액은 5억 원이다.',
+      check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } });
+    assert.equal(button(s, SAVE).disabled, false, '저장 단추가 잠김');
+    buttons(s, /이어가기 →$/).forEach(b => assert.equal(b.disabled, false, '이어가기 단추가 잠김'));
+    assert.equal(buttons(s, /원문 확인 완료|승인/).length, 0, '승인 단추가 남아 있음');
+    assert.equal(s.$('msgs').querySelectorAll('mark.unver').length, 1, '의심되는 곳 표시가 없음');
+  }
   button(s, SAVE).click();
   assert.equal(s.$('exportDlg').open, true);
   s.$('exportDlg').close();
-});
-
-t('다음 업무로 넘기는 단추도 미확인 시 잠기고 원클릭 확인 뒤 열린다', async () => {
-  const s = await open();
-  const id = s.run('TASKS.find(t => t.next && t.export)?.id');
-  show(s, { role: 'assistant', task: id, parts: [{}], content: '본문', check: { checked: 0, missing: [], b: [{ gate: 'G4', kind: '이름', raw: '이몽룡' }] } });
-  assert.equal(button(s, /이어가기 →$/).disabled, true);
-  button(s, /원문 확인 완료/).click();
-  assert.equal(button(s, /이어가기 →$/).disabled, false);
+  assert.deepEqual(s.said, []);
 });
 
 /* ---------- 부인한 사건으로 보고서를 처음부터 끝까지 ---------- */
@@ -175,7 +170,7 @@ t('부인한 사건: 모델이 "인정하였다"고 쓰면 확인 대기로 잡�
   assert.ok(s.$('msgs').textContent.includes('피신고인이 인정했다고 썼지만'), '화면에 경고가 보이지 않음');
 });
 
-t('쟁점 확인 카드에서 멈추기 전에 잡은 문제도 저장 잠금에 남고, 결론 방향을 바꿔 다시 쓸 때도 따라간다', async () => {
+t('쟁점 확인 카드에서 멈추기 전에 잡은 문제도 확인할 곳에 남고, 결론 방향을 바꿔 다시 쓸 때도 따라간다', async () => {
   const { s, m } = await runReport(FACTS, undefined, '가. 피신고인 (정다온)\n피신고인은 욕설을 한 사실을 인정하였다. [피신고인_문답조서.txt]');
   const admit = m => m.check.b.filter(x => x.kind === '답에서 찾지 못한 인정').length;
   assert.equal(admit(m), 1, JSON.stringify(m.check.b));
@@ -189,7 +184,7 @@ t('쟁점 확인 카드에서 멈추기 전에 잡은 문제도 저장 잠금에
   assert.equal(admit(again), 1, JSON.stringify(again.check.b));
 });
 
-t('조항: 다른 법의 조항은 잠그고, 보관함에서 찾은 조문의 항·호는 막지 않는다', async () => {
+t('조항: 다른 법의 조항은 표시하고, 보관함에서 찾은 조문의 항·호는 표시하지 않는다', async () => {
   const facts = '가. 욕설 관련\n피신고인은 욕설을 하지 않았다고 진술하였다. [피신고인_문답조서.txt]\n';
   const art = [{ raw: '「가상 조사규정」 제24조', no: '제24조', found: true, articles: [{ reg: '가상 조사규정', text: '제24조(언어폭력) ① 욕설을 하여서는 아니 된다.\n② 반복하면 가중한다.' }] }];
   const kinds = async (line, cites) => { const { m } = await runReport(facts + line, cites); return [...m.check.b].map(x => `${x.kind} ${x.raw}`); };
@@ -281,30 +276,179 @@ t('폴더 자료: 점검에 걸린 파일은 확인해야 모델에 들어가고
   assert.ok(r.sent.includes('걸린 자료'));
 });
 
-t('복사: 확인 전에는 [미확인 초안] 표시가 붙고, 원클릭 확인 뒤 본문만 복사되고 확인 기록과 함께 저장된다', async () => {
+t('복사·저장: 확인할 곳이 있어도 본문만 그대로 나가고, 승인 정보는 보내지 않는다', async () => {
   const sent = [], copied = [];
-  const s = await open({ api: (url, body) => (url === '/api/export' ? (sent.push(body), { files: ['/o/보고서.hwpx'], warnings: [], record: '/o/보고서_확인기록.txt' }) : null) });
+  const s = await open({ api: (url, body) => (url === '/api/export' ? (sent.push(body), { files: ['/o/보고서.hwpx'], warnings: [] }) : null) });
   s.ctx.navigator.clipboard.writeText = async x => { copied.push(x); };
   const m = show(s, { role: 'assistant', task: 'report', parts: [{ title: 'x', slot: 'facts', text: '가. 피해액은 5억 원이다.' }], content: '가. 피해액은 5억 원이다.',
-    check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] } });
-  const copy = async () => { buttons(s, /^(전체 )?복사/)[0].click(); await until(() => copied.length, '복사되지 않음'); return copied.pop(); };
-  const saveBefore = button(s, SAVE);
-  assert.equal(saveBefore.disabled, true);
-  assert.ok(!String(saveBefore.title || '').includes('[object Object]'), saveBefore.title);
-  assert.match(String(saveBefore.title || ''), /원문 확인 대기 항목 1건/);
-  assert.match(await copy(), /^\[미확인 초안\]/);
-  button(s, /원문 확인 완료/).click();
-  assert.equal(await copy(), '가. 피해액은 5억 원이다.');
+    check: { checked: 1, missing: [{ kind: '금액', raw: '5억 원' }], b: [{ gate: 'G4', kind: '금액', raw: '5억 원' }] }, approval: { by: '옛 확인자', hash: 'x' }, record: '/o/옛_확인기록.txt' });
+  buttons(s, /^(전체 )?복사/)[0].click();
+  await until(() => copied.length, '복사되지 않음');
+  assert.equal(copied[0], '가. 피해액은 5억 원이다.');
   button(s, SAVE).click();
   s.$('exCaseNo').value = '20269998';
   await s.run(`$('exportForm').onsubmit({ preventDefault() {} })`);
   await until(() => sent.length && m.files, '저장 요청이 가지 않음');
   assert.equal(sent[0].kind, 'report');
-  assert.ok(sent[0].review && sent[0].review.approval && sent[0].review.approval.hash === sent[0].review.hash, '확인 기록이 함께 전송되어야 함');
-  assert.ok(Array.isArray(sent[0].review.items) && sent[0].review.items.length === sent[0].review.pending && sent[0].review.items[0].raw === '5억 원', JSON.stringify(sent[0].review));
+  assert.deepEqual([...sent[0].slots.facts], [...'가. 피해액은 5억 원이다.']);
+  assert.ok(!('review' in sent[0]) && !m.approval && !m.record, '승인 정보가 남음');
 });
 
-t('지어낸 말: 따옴표 인용과 근거와 반대인 문장은 확인 대기로 잡고, 따옴표 없이 옮긴 말은 알리기만 한다', async () => {
+/* ---------- 화면에서 고치기 ---------- */
+const FALSE_ADMIT = '피신고인은 욕설을 한 사실을 인정하였다. [피신고인_문답조서.txt]';
+const saveEdits = async s => { await s.run(`$('editForm').onsubmit({ preventDefault() {} })`); };
+t('고치기: 밑줄을 누르면 이유·원문과 함께 열리고, 고치면 화면 글·양식 글·표시가 함께 바뀐다', async () => {
+  const { s, m } = await runReport('가. 욕설 관련\n' + FALSE_ADMIT);
+  const before = m.parts.map(p => p.text), others = m.check.b.filter(x => x.kind !== '답에서 찾지 못한 인정').map(x => x.kind + x.raw);
+  m.files = ['/o/보고서.hwpx'];
+  s.run('renderMsgs()');
+  const mk = s.$('msgs').querySelectorAll('mark.unver').find(x => /인정하였다/.test(x.textContent));
+  assert.ok(mk, '허위 인정에 밑줄이 없음');
+  mk.click();
+  await until(() => s.$('editDlg').open && s.$('edSources').textContent.includes('저는 욕설을 하지 않았습니다'), '고치기 창에 원문 대목이 나오지 않음: ' + s.$('edSources').textContent);
+  assert.match(s.$('edWhy').textContent, /인정 표현을 찾지 못했어요/);
+  const area = s.$('edFields').querySelectorAll('textarea');
+  assert.equal(area.length, 1);
+  assert.ok(area[0].value.includes('인정하였다'), area[0].value);
+  area[0].value = '피신고인은 욕설을 하지 않았다고 진술하였다. [피신고인_문답조서.txt]';
+  await saveEdits(s);
+  assert.equal(s.$('editDlg').open, false);
+  assert.ok(!m.content.includes('인정하였다') && m.content.includes('욕설을 하지 않았다고 진술하였다'), m.content);
+  assert.ok(part(m, 'facts').includes('욕설을 하지 않았다고 진술하였다') && !part(m, 'facts').includes('인정하였다'), '한글 파일로 나갈 글이 안 바뀜');
+  m.parts.forEach((p, i) => { if (p.slot !== 'facts') assert.equal(p.text, before[i], '다른 칸이 바뀜: ' + p.title); });
+  assert.ok(!m.check.b.some(x => x.kind === '답에서 찾지 못한 인정') && !m.notes.join('\n').includes('인정했다고 썼지만'), JSON.stringify([m.check.b, m.notes]));
+  assert.deepEqual(m.check.b.map(x => x.kind + x.raw).sort(), others.sort(), '고치지 않은 곳의 표시가 달라짐');
+  assert.ok(!s.$('msgs').querySelectorAll('mark.unver').some(x => /인정하였다/.test(x.textContent)));
+  assert.match(s.$('msgs').textContent, /저장한 뒤에 내용이 바뀌었어요/);
+  assert.match(s.$('msgs').textContent, /직접 고침/);
+  // 결론 방향을 바꿔 다시 쓸 때도 고친 결과물은 남고, 앞 단계는 고친 글을 이어받는다
+  button(s, /결론 방향 바꿔 재작성/).click();
+  assert.ok(s.run('current().messages').includes(m), '고친 결과물이 사라짐');
+  assert.ok(s.run('current().progress.steps').some(x => x.sp.slot === 'facts' && x.sp.text.includes('욕설을 하지 않았다고 진술하였다')));
+});
+
+t('고치기: 없는 말을 새로 써 넣으면 다시 표시하고, 처음 글로 되돌릴 수 있다', async () => {
+  const { s, m } = await runReport();
+  s.run('renderMsgs()');
+  const first = m.content, b0 = JSON.stringify(m.check.b);
+  button(s, EDIT).click();
+  await until(() => s.$('editDlg').open, '고치기 창이 열리지 않음');
+  const areas = s.$('edFields').querySelectorAll('textarea'), k = m.parts.findIndex(p => p.slot === 'facts');
+  assert.equal(areas.length, m.parts.length);
+  areas[k].value += '\n' + FALSE_ADMIT + '\n피해액은 7억 원이다.';
+  await saveEdits(s);
+  assert.ok(m.check.b.some(x => x.kind === '답에서 찾지 못한 인정') && m.check.b.some(x => x.raw.includes('7억')), JSON.stringify(m.check.b));
+  assert.ok(m.content.includes('7억 원') && part(m, 'facts').includes('7억 원'));
+  button(s, EDIT).click();
+  await until(() => s.$('editDlg').open && !s.$('edReset').hidden, '되돌리기 단추가 없음');
+  s.$('edReset').click();
+  assert.equal(m.content, first);
+  assert.ok(!part(m, 'facts').includes('7억 원') && !m.edited && JSON.stringify(m.check.b) === b0);
+});
+
+t('고치기: 뜻이 바뀌지 않게만 고치면 표시가 늘거나 줄지 않는다(보고서·피신고인 문답)', async () => {
+  for (const run of [() => runReport('가. 욕설 관련\n' + FALSE_ADMIT), () => runRespondent()]) {
+    const { s, m } = await run();
+    s.run('renderMsgs()');
+    const key = m => m.check.b.map(x => `${x.kind}|${x.raw}`).sort(), was = key(m);
+    s.ctx.__m2 = m;
+    await s.run('saveEdit(current(), __m2, editTexts(__m2).map(t => t + "\\n"))');
+    assert.deepEqual(key(m), was, m.task);
+  }
+});
+
+t('고치기: 대조표는 칸마다 고치고, 고친 줄만 다시 검사한다', async () => {
+  const { s, m } = await runReport();
+  const i = m.parts.findIndex(p => /대조표/.test(p.title)), row = m.parts[i].text.split('\n').find(l => /욕설을 한 사실/.test(l));
+  assert.ok(row && m.check.table?.length, '대조표가 없음');
+  s.ctx.__m2 = m; s.ctx.__row = row;
+  s.run(`{ renderMsgs(); openEdit(__m2, $('msgs').querySelectorAll('.row').at(-1), { raw: __row.split('|')[1].trim(), nth: 0, tip: 't' }); }`);
+  const areas = s.$('edFields').querySelectorAll('textarea');
+  assert.equal(areas.length, 5, `칸 ${areas.length}개`);
+  areas[2].value = '"제가 욕설을 한 것이 맞습니다"(피신고인_문답조서.txt)';
+  await saveEdits(s);
+  const now = m.parts[i].text.split('\n').find(l => /욕설을 한 사실/.test(l));
+  assert.match(now, /제가 욕설을 한 것이 맞습니다.*⚠/, '없는 말을 넣은 줄에 표시가 없음: ' + now);
+  assert.ok(m.content.includes(now) && m.check.table.some(r => r.problems.length));
+});
+
+/* ---------- 이어서 묻기: 질문마다 기록 전체에서 다시 찾는다 ---------- */
+const FACT = '민하늘 과장은 2026. 3. 17. 창고 열쇠를 박도윤 대리에게 넘겼다고 진술하였다.';
+const bigRecord = () => Array.from({ length: 12 }, (_, i) => ({ name: `기록${i + 1}.txt`, role: '참고인',
+  text: Array.from({ length: 60 }, (_, k) => `${i + 1}번 회의에서 ${k + 1}번째 안건으로 ${['예산 집행', '근무 일정', '물품 구매', '대회 준비', '시설 점검'][(i + k) % 5]} 계획을 논의하고 담당자가 후속 조치를 정리하였다.`).concat(i === 8 ? [FACT] : []).join('\n') }));
+async function askTwice(docs, ctx, qs = ['예산 집행 회의 내용을 정리해줘', '창고 열쇠는 누가 누구에게 넘겼어?']) {
+  const s = await open({ model: () => '기록에서 확인한 내용을 정리한 답변입니다. 관련 사실을 적습니다.', confirm: () => false });
+  if (ctx) s.run(`CTX = ${ctx}`);
+  s.ctx.__docs = docs;
+  s.run(`taskSel = 'record_qa'; $('task').value = 'record_qa'; newChat(); pending = __docs; renderPending();`);
+  for (const q of qs) {
+    s.ctx.__q = q;
+    const n = s.calls.length;
+    s.run('send(__q)');
+    await until(() => s.calls.length > n && !s.run('controller'), '답이 오지 않음: ' + s.$('msgs').textContent.slice(-300));
+  }
+  return { s, req: s.calls.at(-1).messages, m: s.run('current().messages.at(-1)') };
+}
+t('이어서 묻기: 기록이 한도를 넘어도 두 번째 질문의 답이 든 원문을 다시 찾아 넣는다', async () => {
+  const { req, m, s } = await askTwice(bigRecord(), 16384);
+  assert.ok(req.at(-1).content.includes(FACT), '답이 든 문장이 요청에 없음');
+  assert.match(req.at(-1).content, /## 질문\n창고 열쇠는 누가/);
+  assert.ok(req.at(-1).content.includes('[자료: 기록9.txt (참고인)]') && req.at(-1).content.includes('<<<자료 시작>>>'), '자료 이름·격리 표식이 없음');
+  assert.match(req[0].content, /기록 전체에 없다고 단정하지 않는다/);
+  assert.ok(s.run(`tokens(${req.reduce((n, x) => n + x.content.length, 0)})`) + 4500 <= 16384, '기억 한도를 넘음');
+  assert.match(m.notes.join('\n'), /기록 전체에서 이번 질문과 가까운 대목 \d+곳/);
+  assert.ok(!m.check.b.some(x => /자료 미투입/.test(x.kind)), JSON.stringify(m.check.b));
+});
+t('기록 질의: 작은 파일이 많아 한도를 넘어도 첫 질문에 모델을 한 번만 부르고, 답이 든 원문이 들어간다', async () => {
+  const line = (i, k) => `${i + 1}번 회의에서 ${k + 1}번째 안건으로 ${['예산 집행', '근무 일정', '물품 구매'][(i + k) % 3]} 계획을 논의하고 담당자가 후속 조치를 정리하였다.`;
+  const docs = Array.from({ length: 40 }, (_, i) => ({ name: `기록${i + 1}.txt`, role: i % 2 ? '참고인' : '기타', text: Array.from({ length: 20 }, (_, k) => line(i, k)).concat(i === 27 ? [FACT] : []).join('\n') }));
+  const { s, req, m } = await askTwice(docs, 16384, ['창고 열쇠는 누가 누구에게 넘겼어?']);
+  assert.equal(s.calls.length, 1, `모델을 ${s.calls.length}번 부름`);
+  assert.ok(req.map(x => x.content).join('\n').includes(FACT), '답이 든 문장이 요청에 없음');
+  assert.ok(s.run(`tokens(${req.reduce((n, x) => n + x.content.length, 0)})`) < 16384, '기억 한도를 넘음');
+  assert.match((m.notes || []).join('\n'), /발췌/, '줄여서 읽었다는 안내가 없음: ' + JSON.stringify(m.notes));
+});
+t('이어서 묻기: 한도에 들어가는 기록은 원문을 통째로 넣고, 대화가 길어지면 오래된 문답부터 뺀다', async () => {
+  const small = await askTwice(bigRecord().slice(8, 9), 40960);
+  assert.ok(small.req[0].content.includes(FACT) && small.req.at(-1).content === '창고 열쇠는 누가 누구에게 넘겼어?');
+  assert.ok(!(small.m.notes || []).some(n => /다시 찾아|못하는 상태/.test(n)), JSON.stringify(small.m.notes));
+  const C = small.s;
+  C.ctx.__docs = bigRecord();
+  C.ctx.__msgs = [{ role: 'user', content: '첫 질문', attachments: [{ name: 'a' }] }, { role: 'assistant', content: '가'.repeat(3000), parts: [{}] },
+    ...Array.from({ length: 6 }, (_, i) => [{ role: 'user', content: `질문${i}` }, { role: 'assistant', content: `답${i} ` + '나'.repeat(2500) }]).flat(), { role: 'user', content: '창고 열쇠는 누가 넘겼어?' }];
+  const fu = C.run(`buildFollowupMessages({ system: '지시', messages: __msgs, sources: __docs, ctx: 16384 })`);
+  assert.equal(fu.mode, 'search');
+  assert.ok(fu.droppedTurns > 0 && !fu.overLimit && !fu.droppedDocs, JSON.stringify({ ...fu, messages: 0 }));
+  const all = fu.messages.map(x => x.content).join('\n');
+  assert.ok(all.includes(FACT) && all.includes('가'.repeat(3000)) && all.includes('답5 ') && !all.includes('답0 '), '남길 것과 뺄 것이 바뀜');
+});
+
+t('긴 파일: 뒤쪽을 읽지 못했으면 첨부 칩과 결과 메모에 알린다', async () => {
+  const s = await open({ model: () => '기록에서 확인한 내용을 정리한 답변입니다.', api: url => (url.startsWith('/api/extract') ? { text: '짧은 기록입니다.', precheck: {}, cut: { total: 1200000, kept: 1000000 } } : null) });
+  s.run(`taskSel = 'record_qa'; $('task').value = 'record_qa'; newChat();`);
+  await s.run(`addFiles([{ name: '긴기록.txt' }])`);
+  assert.match(s.$('pending').textContent, /너무 길어 뒤쪽 200,000자를 읽지 못함/);
+  s.run(`send('정리해줘')`);
+  await until(() => s.calls.length && !s.run('controller'), '답이 오지 않음');
+  assert.match(s.run('current().messages.at(-1)').notes.join('\n'), /긴기록\.txt\(전체 1,200,000자 중 1,000,000자\)/);
+});
+
+t('안내 분량: 사용 가이드와 첨부 안내가 실제 한도를 쓴다', async () => {
+  const s = await open();
+  const cap = ctx => s.run(`{ CTX = ${ctx}; rawCapacity(taskById('report')) }`);
+  assert.ok(cap(24576) < cap(32768) && cap(32768) < cap(40960));
+  s.run('CTX = 32768; openGuide()');
+  const said = s.$('guideRoom').textContent;
+  assert.ok(said.includes(`조사결과보고서 약 ${s.run(`roundChars(rawCapacity(taskById('report')))`)}`), said);
+  // 안내한 분량까지는 정말로 줄이지 않는다
+  for (const [over, trimmed] of [[-600, false], [4000, true]]) {
+    s.ctx.__n = s.run(`rawCapacity(taskById('record_qa'))`) + over;
+    const fit = await s.run(`{ const tk = taskById('record_qa'); fitMaterial({ progress: {} }, tk.steps, tk.system + '\\n\\n' + SOURCE_FENCE_SYSTEM, [{ name: 'a.txt', role: '기타', text: '회의에서 안건을 논의하였다. '.repeat(9999).slice(0, __n) }], document.createElement('div'), '회의', 'record_qa') }`);
+    assert.equal(fit.docs[0].exTrimmed || fit.docs[0].card, trimmed, `${over}자`);
+  }
+});
+
+t('지어낸 말: 따옴표 인용과 근거와 반대인 문장은 확인할 곳으로 잡고, 따옴표 없이 옮긴 말은 알리기만 한다', async () => {
   const ok = '가. 욕설 관련\n피신고인은 욕설을 하지 않았다고 진술하였다. [피신고인_문답조서.txt]\n';
   const told = await runReport(ok + '피신고인은 신고인에게 죽여 버리겠다고 협박하였다. [신고인_문답조서.txt]');
   assert.match(told.m.notes.join('\n'), /같은 말을 찾지 못한 진술 1개[\s\S]*죽여 버리겠다고/);
@@ -317,7 +461,7 @@ t('지어낸 말: 따옴표 인용과 근거와 반대인 문장은 확인 대�
   assert.ok(!clean.m.check.b.some(x => /반대로|따온 말|인용/.test(x.kind)) && !clean.m.notes.join('\n').includes('같은 말을 찾지 못한'), JSON.stringify([clean.m.check.b, clean.m.notes]));
 });
 
-t('후속 대화(fresh=false): 허위 인정·화자 뒤바뀜·별표 단독 인용을 검증하고 저장을 잠근다', async () => {
+t('후속 대화(fresh=false): 허위 인정·화자 뒤바뀜·별표 단독 인용을 검증해 표시하고 저장은 막지 않는다', async () => {
   const verifyRegCalls = [];
   let turn = 0;
   const s = await open({
@@ -356,7 +500,7 @@ t('후속 대화(fresh=false): 허위 인정·화자 뒤바뀜·별표 단독 �
   s.ctx.__fuMsg = msg;
   s.run(`{ current().messages.push(__fuMsg); renderMsgs(); }`);
   const saveBtns = buttons(s, SAVE);
-  assert.ok(saveBtns.length >= 1 && saveBtns.at(-1).disabled === true, '후속 대화에서 허위 인정이 검출되면 저장 단추가 잠겨야 함');
+  assert.ok(saveBtns.length >= 1 && saveBtns.at(-1).disabled === false, '저장 단추가 잠김');
 });
 
 t('R04(e50fe10): qa_reporter·qa_respondent·report 0단계·precheck 0단계에 verifyClaims 정책이 선언돼 있다', async () => {
@@ -373,7 +517,7 @@ t('R04(e50fe10): qa_reporter·qa_respondent·report 0단계·precheck 0단계에
   }
 });
 
-t('R04(e50fe10): 입력 잘림(truncWarn)과 후속 대화 자료 미투입(droppedDocs)이 확인 대기(G4)로 올라가고 저장이 잠긴다', async () => {
+t('R04(e50fe10): 입력 잘림(truncWarn)과 후속 대화 자료 미투입(droppedDocs)이 확인할 곳(G4)으로 올라가고 저장은 막지 않는다', async () => {
   const cleanReply = '가. 신고인 진술 요지\n신고인은 주간회의에서 욕설을 들었다고 진술하였다.\n\n나. 피신고인 진술 요지\n피신고인은 업무 지시 발언은 하였으나 욕설은 전혀 하지 않았다고 진술하였다.';
   const paddedCase = CASE.map((d, i) => i === 0 ? { ...d, text: d.text + '\n' + '추가 경위 참고 문장입니다. '.repeat(260) } : { ...d });
   const s1 = await open({ model: () => cleanReply, chatDone: () => ({ prompt_eval_count: 500 }) });
@@ -387,7 +531,7 @@ t('R04(e50fe10): 입력 잘림(truncWarn)과 후속 대화 자료 미투입(drop
   assert.ok(m1.check.b.some(x => x.kind === '입력 잘림 의심'), JSON.stringify(m1.check.b));
   s1.ctx.__m1 = m1;
   s1.run(`{ current().messages.push(__m1); renderMsgs(); }`);
-  assert.equal(button(s1, SAVE).disabled, true, '입력 잘림 의심 시 저장 단추가 잠겨야 함');
+  assert.equal(button(s1, SAVE).disabled, false, '저장 단추가 잠김');
 
   const s2 = await open({ model: () => cleanReply });
   s2.ctx.__case = paddedCase;
@@ -410,7 +554,7 @@ t('R04(e50fe10): 입력 잘림(truncWarn)과 후속 대화 자료 미투입(drop
   assert.ok(m2.check.b.some(x => x.kind === '자료 미투입(기억 한도)'), JSON.stringify(m2.check.b));
   s2.ctx.__m2 = m2;
   s2.run(`{ current().messages.push(__m2); renderMsgs(); }`);
-  assert.equal(buttons(s2, SAVE).at(-1).disabled, true, '후속 대화 자료 미투입 시 저장 단추가 잠겨야 함');
+  assert.equal(buttons(s2, SAVE).at(-1).disabled, false, '저장 단추가 잠김');
 });
 
 t('R04(e50fe10): 이유문(reason) 후속 대화에서 ■ 제목이 없어도 수신자 역할을 추론해 허위 인정을 잡는다', async () => {
@@ -480,7 +624,7 @@ t('피신고인 문답(단체): 질문 주어·신고인 신원·질문 어미·
   const showAt = k => qa.indexOf(k);
   assert.ok(showAt('제출된 가상협회 결과보고서에는') >= 0 && showAt('제출된 가상협회 결과보고서에는') < showAt('접수된 신고 내용에는 "'), '객관 자료가 신고 내용보다 먼저 제시되지 않음: ' + qa);
   assert.ok(!m.check.b.some(x => x.kind === '신고인 신원 노출'), JSON.stringify(m.check.b));
-  assert.ok(!m.check.b.some(x => x.kind === '인용'), '신고인 이름을 가린 인용이 원문 불일치로 잠김: ' + JSON.stringify(m.check.b));
+  assert.ok(!m.check.b.some(x => x.kind === '인용'), '신고인 이름을 가린 인용이 원문 불일치로 표시됨: ' + JSON.stringify(m.check.b));
   assert.ok(s.$('msgs').textContent.includes('피신고인을 단체(가상체육협회)로 보고'), '단체 판별 안내가 보이지 않음');
 });
 t('피신고인 문답: 요청 글에 "피신고인은 개인"이라고 적으면 단체 지시를 넣지 않는다', async () => {

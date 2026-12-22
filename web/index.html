@@ -857,12 +857,20 @@
   /* ---------- 결과물: 쟁점 확정, 사전조사 결론, 원문 대조, 저장 카드 ---------- */
   mark.unver {
     background: color-mix(in srgb, var(--danger) 12%, transparent); color: inherit;
-    border-bottom: 1.5px solid var(--danger); border-radius: 2px; padding: 0 2px; cursor: help;
+    border-bottom: 1.5px solid var(--danger); border-radius: 2px; padding: 0 2px; cursor: pointer;
   }
   mark.unver.warn {
     background: color-mix(in srgb, #d97706 12%, transparent);
     border-bottom-color: #d97706;
   }
+  mark.unver:focus-visible { outline: 2px solid var(--danger); outline-offset: 1px; }
+  #editDlg { width: min(820px, calc(100vw - 32px)); }
+  #edFields { display: flex; flex-direction: column; gap: 12px; }
+  #edFields textarea { width: 100%; font-size: 14px; line-height: 1.65; resize: vertical; }
+  #edSources { display: flex; flex-direction: column; gap: 8px; }
+  .ed-src { border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; background: var(--bg-elevated); }
+  .ed-src b { font-size: 12px; color: var(--muted); font-weight: 650; }
+  .ed-src p { margin: 4px 0 0; font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
   #hoverTip {
     position: fixed; z-index: 9999; pointer-events: none;
     max-width: 320px; padding: 7px 10px; border-radius: 8px;
@@ -877,11 +885,6 @@
   .verify.bad { color: var(--text-2); background: color-mix(in srgb, var(--danger) 4%, var(--panel)); border-color: var(--danger-line); }
   .verify b { color: inherit; font-weight: 650; }
   .verify.bad b { color: var(--danger); }
-  .verify.judgment label.check {
-    display: flex; gap: 8px; align-items: flex-start; margin: 7px 0 0; font-size: 13px; font-weight: 500; color: var(--text);
-  }
-  .verify.judgment .judgment-sign { display: flex; gap: 6px; margin-top: 8px; }
-  .verify.judgment .judgment-sign input { flex: 0 1 180px; }
   .verify pre {
     white-space: pre-wrap; font-size: 12px; margin: 6px 0 0; background: var(--panel);
     padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line);
@@ -1850,6 +1853,16 @@
   </form>
 </dialog>
 
+<dialog id="editDlg" aria-labelledby="edTitle">
+  <form method="dialog" class="dlg" id="editForm">
+    <h2 id="edTitle">이 부분 고치기</h2>
+    <div class="rd-note" id="edWhy"></div>
+    <div id="edFields"></div>
+    <div id="edSources"></div>
+    <div class="dlg-actions"><button type="button" id="edReset">처음 글로 되돌리기</button><button type="button" id="edAll">글 전체 고치기</button><span class="spacer"></span><button type="button" id="edCancel">취소</button><button class="primary" id="edSave">고친 내용 저장</button></div>
+  </form>
+</dialog>
+
 <dialog id="settingsDlg">
   <form method="dialog" class="dlg" id="settingsForm">
     <h2>설정</h2>
@@ -1911,7 +1924,7 @@
       <div class="guide-card">
         <h4><span class="g-num">02</span> 자료 첨부 요령</h4>
         <ul>
-          <li><b>3~8건 이내 권장</b> — 한 번에 한글 약 3~5만 자 이내가 안정적입니다. 중복·참고 문서는 빼고 넣으세요.</li>
+          <li><b>원문 그대로 읽는 분량</b> — 이 PC에서는 <span id="guideRoom">확인 중</span>까지입니다. 넘으면 사건과 가까운 문장만 골라 넣으니, 중복·참고 문서는 빼고 넣으세요.</li>
           <li><b>역할 태그 확인</b> — 파일 옆 <b>[신고인]·[피신고인]·[참고인]</b> 표시를 맞춰야 진술이 섞이지 않습니다.</li>
           <li><b>스캔본·HWP</b> — 분량이 많거나 스캔 PDF라면 <b>사건기록 정제</b>로 <code>.txt</code> 변환 후 넣으면 깔끔합니다.</li>
         </ul>
@@ -1921,6 +1934,7 @@
         <ul>
           <li><b>바로 실행</b> — 서식을 고른 뒤 <code>Tab</code>으로 기본 요청을 채우거나 바로 <code>Enter</code>를 누르면 시작됩니다.</li>
           <li><b>쟁점 체크포인트</b> — 조사결과보고서는 대조표 뒤에서 한 번 멈춥니다. 쟁점을 다듬고 넘기면 결론 품질이 올라갑니다.</li>
+          <li><b>바로 고치기</b> — 밑줄 친 곳은 원문과 맞지 않을 수 있는 곳입니다. 누르면 원문을 보면서 고칠 수 있고, 고친 글이 한글 파일에 들어갑니다.</li>
           <li><b>이어서 작성</b> — 중간에 멈춰도 끝난 단계까지 자동 저장되며, <b>이어서 작성</b>으로 계속할 수 있습니다.</li>
         </ul>
       </div>
@@ -1928,7 +1942,7 @@
         <h4><span class="g-num">04</span> 보안과 소요 시간</h4>
         <ul>
           <li><b>완전 오프라인</b> — 외부 네트워크·DNS 연결이 차단돼 모든 자료는 이 PC 안에서만 처리됩니다.</li>
-          <li><b>예상 시간</b> — 16GB CPU PC 기준 문답조서 15~25분, 조사결과보고서 40~60분 정도 걸립니다.</li>
+          <li><b>걸리는 시간</b> — PC 성능과 자료 양에 따라 크게 다릅니다. 결과 아래에 이번에 걸린 시간이 적히니 다음 작업 때 참고하세요.</li>
         </ul>
       </div>
     </div>

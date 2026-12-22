@@ -57,9 +57,10 @@ test('R01: 선언적 verifyClaims 확장·후속 대화(fresh=false) 원문 검�
 
   const mAfter = appJs.match(/\}\s*else\s*\{\s*\/\/\s*후속 대화[\s\S]*?return msg;/);
   assert.ok(mAfter, '후속 대화 분기를 찾지 못함');
-  assert.ok(mAfter[0].includes('citeCheck('), '후속 대화 구간에 citeCheck 누락');
-  assert.ok(mAfter[0].includes('unsupportedAdmissions('), '후속 대화 구간에 unsupportedAdmissions 누락');
-  assert.ok(mAfter[0].includes('oppositeClaims('), '후속 대화 구간에 oppositeClaims 누락');
+  assert.ok((mAfter[0].match(/runClaimChecks\(/g) || []).length >= 2 && mAfter[0].includes('factChecks('), '후속 대화 구간에 원문 검사 누락');
+  // 처음 쓸 때·이어 물을 때·화면에서 고친 뒤가 함께 쓰는 검사
+  const claim = appJs.slice(appJs.indexOf('function claimChecks('), appJs.indexOf('const regDoc ='));
+  for (const fn of ['citeCheck(', 'unsupportedAdmissions(', 'oppositeClaims(', 'unsupportedSpeech(']) assert.ok(claim.includes(fn), `claimChecks 에 ${fn} 누락`);
 
   assert.match(appJs, /SKILLS\?\.available\s*&&\s*\/[^/\n]*별표[^/\n]*\/\.test\(content\)/, '별표 단독 인용 시 verify-regs 호출 조건 누락');
 });

@@ -290,12 +290,16 @@ class Notes:
     def match(self, part):
         part = re.sub(r'^\s*(?:근거|자료)\s*[:：]\s*', '', part)
         part = re.sub(r'\s*\(줄인 자료\)\s*$', '', part).strip()
+        # 모델이 자료 머리말의 역할까지 옮겨 적은 '파일명.txt (신고인)'도 그 파일로 본다
+        part = re.sub(r'(\.[A-Za-z0-9]{2,4})\s*\((?:신고인|피신고인|참고인|기관\s*회신|규정|기타|모름)\)$', r'\1', part)
         k = _key(_base(part))
         if len(k) < 2:
             return None
-        for name, nk in self.names:
-            if k == nk:
-                return name
+        # 앞 번호만 다른 '1_결정문·2_결정문'이 함께 있으면, 이름을 정확히 적은 자료를 먼저 고르고 그래도 여럿이면 다른 자료로 각주를 달지 않는다
+        exact = lambda n: re.sub(_EXT, '', _base(n).strip(), flags=re.I)
+        for hits in ([n for n, _ in self.names if exact(n) == exact(part)], [n for n, nk in self.names if k == nk]):
+            if hits:
+                return hits[0] if len(set(hits)) == 1 else None
         # 정확히 같은 이름이 없으면 한 자료에만 겹칠 때만 연결하고, 애매하거나 없는 이름은 각주로 만들지 않고 글자로 남긴다
         near = [name for name, nk in self.names if len(k) >= 4 and (k in nk or nk in k)]
         return near[0] if len(near) == 1 else None
