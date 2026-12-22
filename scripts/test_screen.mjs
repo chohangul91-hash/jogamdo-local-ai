@@ -223,7 +223,7 @@ t('더 쓰게 해도 빠지면 쟁점 카드와 확인할 곳에 알리고, 대�
   const { s, finish, asked, issues } = await lostClaim(TABLE);
   assert.equal(asked(), 1, '빠진 내용을 여러 번 물음');
   assert.deepEqual(issues(), ['I1 욕설'], '이미 쓴 쟁점이 두 번 들어감');
-  assert.match(s.$('msgs').textContent, /대조표에 빠진 신고 내용이 있어요: "정다온 팀장은 단체 대화방에 출장 명단을/);
+  assert.match(s.$('msgs').textContent, /대조표에 빠진 신고 내용이 있어요: "정다온 팀장이 단체 대화방에 출장 명단을/);
   const m = await finish();
   const left = m => m.check.b.filter(x => x.kind === LOST).length + ' ' + m.notes.filter(n => n.includes(LOST)).length;
   assert.equal(left(m), '1 1', JSON.stringify(m.check.b));

@@ -165,13 +165,29 @@ const POLISH_PERSON = /(?:신고인|피신고인|참고인|피해자|목격자|�
 const POLISH_NAME = /(?<![가-힣])[김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용][가-힣]{2}\s*(?:은|는|이|가)(?=\s)/;
 
 const polishWho = head => /신고인|참고인|피해자|목격자|관계인|\([가-힣○]{2,5}(?:\s[^)]*)?\)|[가-힣]{2,4}\s*(?:씨|님)/.test(String(head || '').replace(/관련|발언/g, ''));
+// 기록에 이름표와 함께 적힌 사람들. [이름, 신고인·피신고인이면 그 역할]
+function polishPeople(sources = []) {
+  const role = new Map(partyRoleNames(sources)), names = new Map([...role].map(([n, r]) => [n, /^피?신고인$/.test(r) ? r : '']));
+  for (const s of sources) for (const m of String(s.text || '').normalize('NFC').matchAll(/(?:진술인|작성자|확인자|참고인|목격자|성\s*명)\s*[:：]\s*([가-힣]{2,4})(?=[\s(（/,]|$)/g)) if (!names.has(m[1]) && !NOT_NAMES.has(m[1])) names.set(m[1], '');
+  return [...names];
+}
+// 초안의 사람 이름이 결과에서 사라졌거나 앞 글자가 떨어졌는지 본다("마참고가 갔다" → "참고가 갔다"). 신고인·피신고인으로 바꿔 부른 것은 괜찮다
+function polishLostNames(draft, text, people = []) {
+  const flat = String(text).replace(/\s+/g, ''), lost = new Set();
+  for (const [n, role] of people) if (draft.includes(n) && !flat.includes(n) && !(role && new RegExp(role === '신고인' ? '(?<!피)신고인' : role).test(flat))) lost.add(n);
+  const end = '(?=(?:은|는|이|가|을|를|의|와|과|도|에게|한테|께서|씨|님)?(?:[^가-힣]|$))', known = new Set(people.map(p => p[0]));
+  for (const m of draft.matchAll(new RegExp(`(?<![가-힣])([${SURNAMES}])([가-힣]{2})${end}`, 'g')))
+    if (!known.has(m[1] + m[2]) && !flat.includes(m[1] + m[2]) && new RegExp(`(?<![가-힣])${m[2]}${end}`).test(text) && !new RegExp(`(?<![가-힣])${m[2]}`).test(draft)) lost.add(m[1] + m[2]);
+  return [...lost];
+}
 // 결과를 초안과 견줘 이상한 곳을 찾는다. { why, raw } raw 는 결과에서 표시할 글자
-function polishProblems(kind, block, text) {
+function polishProblems(kind, block, text, people = []) {
   const draft = block.text, out = [], add = (why, raw) => out.push({ why, ...(raw ? { raw } : {}) });
   if (!text) return [{ why: '결과가 비어 있어요' }];
   const n = polishNumDiff(draft, text);
   if (n.lost.length) add(`초안의 숫자가 빠졌어요: ${n.lost.join(', ')}`);
   n.added.forEach(x => add(`초안에 없는 숫자예요: ${x}`, x));
+  polishLostNames(draft, text, people).forEach(x => add(`초안의 이름이 빠졌거나 달라졌어요: ${x}`));
   // "안 옴"은 불참이지만 "안 부름"은 불참이 아니다: 부르지 않은 일이 스스로 빠진 일로 뒤집히는 것을 여기서 잡는다
   const away = /불참/.test(text) && /안\s*(?:옴|왔|온|나옴|나왔|나온|감|갔|간)|못\s*(?:옴|왔|온|감|갔|간)|불참|참석|출석/.test(draft);
   POLISH_KEEP.forEach(([a, b, what]) => { if (a.test(draft) && !b.test(text) && !(away && what === '아니라는 말')) add(`${what}이 빠졌어요`); });
@@ -221,13 +237,13 @@ const polishAgain = probs => `초안과 견주니 문제가 있다.\n- ${probs.m
 const polishAskSame = (block, text) => [{ role: 'system', content: '너는 고친 글이 원래 글과 뜻이 같은지 보는 검토자다.' },
   { role: 'user', content: `원래 글(급하게 적은 메모):\n${block.under ? block.under + '\n' : ''}${block.text}\n\n고친 글:\n${text}\n\n고친 글에 원래 글과 뜻이 달라진 곳이 있는가? 다음 중 하나라도 있으면 달라진 것이다.\n- 한 사람과 당한 사람이 바뀜\n- 했다와 안 했다, 맞다와 아니다가 바뀜\n- 의심이나 물음이 단정으로 바뀜\n- 누가 한 말인지 바뀜\n말투, 높임, 낱말을 다듬은 것은 달라진 것이 아니다.\nA = 뜻이 달라진 곳이 있다\nB = 뜻이 같다\n글자 하나로만 답하라.` }];
 // write(messages) → 글, judge(messages) → 엔진 답(한 글자 확률). 문제가 보이면 한 번만 다시 쓰게 하고, 나아졌을 때만 바꾼다
-async function polishBlock(write, judge, kind, block, terms = []) {
+async function polishBlock(write, judge, kind, block, terms = [], people = []) {
   if (kind === 'said' && !polishWho(block.under)) kind = 'fact';  // 누구의 진술인지 소제목이 없으면 말끝을 보고 가린다
   const messages = polishMessages(kind, block, terms);
-  let text = polishClean(await write(messages)), probs = polishProblems(kind, block, text);
+  let text = polishClean(await write(messages)), probs = polishProblems(kind, block, text, people);
   if (probs.length) {
     const next = polishClean(await write([...messages, { role: 'assistant', content: text }, { role: 'user', content: polishAgain(probs) }]));
-    const left = polishProblems(kind, block, next);
+    const left = polishProblems(kind, block, next, people);
     if (next && left.length < probs.length) { text = next; probs = left; }
   }
   let p = null;
@@ -240,7 +256,7 @@ async function polishBlock(write, judge, kind, block, terms = []) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { POLISH_PARTS, POLISH_TERMS, polishTerms, polishTermsIn, polishBlocks, polishDates, polishForm, polishLines, polishMessages, polishClean, polishNumDiff, polishProblems, polishNear, polishNew, polishWho, polishAskSame, polishBlock };
+  module.exports = { POLISH_PARTS, POLISH_TERMS, polishTerms, polishTermsIn, polishBlocks, polishDates, polishForm, polishLines, polishMessages, polishClean, polishNumDiff, polishPeople, polishProblems, polishNear, polishNew, polishWho, polishAskSame, polishBlock };
 }
 
 /* ---------- 화면 ---------- */
@@ -457,7 +473,7 @@ async function polishRunPart(me, part) {
     if (b.head || b.res) continue;
     try {
       const write = messages => polishCall(me, messages, b), judge = messages => roomCall(messages, 1, me.ctrl.signal, polishModel());
-      const r = b.row ? await pickBlock(write, judge, b.text, me.sources) : await polishBlock(write, judge, part.kind, b, terms);
+      const r = b.row ? await pickBlock(write, judge, b.text, me.sources) : await polishBlock(write, judge, part.kind, b, terms, polishPeople(me.sources));
       if (!r.text) throw new Error('빈 답이 왔어요');
       Object.assign(b, { res: r.text, probs: r.probs || [], plain: r.plain, news: r.plain ? [] : polishNew(b.text + (b.under || '') + (b.row ? '자료에 따르면 뒷받침 일치' : ''), r.text, terms), nums: polishRecordNums(me, r.text) });
     } catch (e) {

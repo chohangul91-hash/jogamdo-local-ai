@@ -2563,7 +2563,7 @@ function inferReasonRecip(head, sec, userText, messages) {
 
 // 대조표에서 빠진 신고 내용(missingClaims)을 화면에 알리는 말
 const LOST_CLAIM = '대조표에서 빠진 신고 내용';
-const claimLabel = x => { const t = String(x).replace(/\s*\[[^\]\n]*\]\s*$/, '').replace(/["“”]/g, "'"); return `"${t.length > 60 ? t.slice(0, 60) + '…' : t}"`; };
+const claimLabel = x => { const t = String(x).replace(/\s*\[[^\]\n]*\]\s*$/, '').replace(/^신고인은\s+/, '').replace(/["“”]/g, "'"); return `"${t.length > 60 ? t.slice(0, 60) + '…' : t}"`; };
 const lostClaimNote = x => `⚠ ${LOST_CLAIM}: ${claimLabel(x)} — 대조표에 없어 확인된 사실과 결론에도 빠져요.`;
 
 /* ---------- 결과물 고치기 ---------- */

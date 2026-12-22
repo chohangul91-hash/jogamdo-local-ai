@@ -1926,6 +1926,17 @@ function oppositeClaims(text, sources, opts = {}) {
 
 const VERDICTS = ['확인(양측 일치)', '확인(독립 자료)', '확인(본인 인정)', '진술 충돌', '한쪽 진술뿐', '자료 없음'];
 
+// 말에 나온 시각·횟수·금액·사람 수. 단위마다 모은다. 저녁 6시와 18:00은 같은 시각으로 보고, 분은 "조금 넘어" 같은 말이 많아 보지 않는다
+const COUNT_WORD = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
+function saidAmounts(text) {
+  const out = new Map(), put = (u, n) => out.set(u, (out.get(u) || new Set()).add(n)), t = String(text || '').replace(/(\d),(?=\d{3})/g, '$1');
+  for (const m of t.matchAll(/(?<![\d.])(\d{1,2})\s*시(?!\s*간)|(?<![\d.:])(\d{1,2}):\d{2}/g)) put('시각', +(m[1] || m[2]) % 12);
+  for (const m of t.matchAll(/(\d+)\s*(만|천)?\s*원/g)) put('금액', m[1] * ({ 만: 1e4, 천: 1e3 }[m[2]] || 1));
+  for (const m of t.matchAll(/(\d+|(?<![가-힣])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열))\s*(번|차례|회|명)(?![가-힣]*째)/g)) put(m[2] === '명' ? '사람 수' : '횟수', COUNT_WORD[m[1]] || +m[1]);
+  return out;
+}
+const GUESS_TOLD = new RegExp(`짐작|추측|${PAST}을\\s*(?:것|거)(?:으로|라고|이라고)?\\s*(?:생각|봅|보고|보았|봤|예상)|${PAST}을\\s*(?:것|거)\\s*같`);
+
 // 표 한 줄의 문제를 찾는다(코드로 확실히 판단할 수 있는 것만)
 function checkRow(cells, sources) {
   const problems = [];
@@ -1944,7 +1955,12 @@ function checkRow(cells, sources) {
   const kinds = VERDICTS.filter(x => squash(verdict).includes(squash(x)));
   if (!kinds.length) problems.push('판정이 정해진 말이 아님');
   if (kinds.includes('확인(양측 일치)') && (empty(rep) || empty(resp))) problems.push('양측 일치인데 한쪽 칸이 비어 있음');
-  if (kinds.includes('확인(양측 일치)') && /전해\s*들/.test(rep) && !/직접/.test(rep)) problems.push('신고인 측이 전해 들은 말이라 양측 일치로 보기 어려움');
+  if (kinds.includes('확인(양측 일치)') && /전해\s*들/.test(rep) && !/직접(?!\s*(?:본|보|들은|듣|목격|확인|겪)[^"]{0,12}(?:아니|않|못))/.test(rep)) problems.push('신고인 측이 전해 들은 말이라 양측 일치로 보기 어려움');
+  if (kinds.includes('확인(양측 일치)') && !empty(rep) && !empty(resp)) {
+    if (quotesOf(rep).every(q => GUESS_TOLD.test(q))) problems.push('신고인 측 말은 짐작이라 양측 일치로 보기 어려움');
+    const a = saidAmounts(quotesOf(rep).join(' ')), b = saidAmounts(quotesOf(resp).join(' '));
+    for (const [u, x] of a) if (b.has(u) && ![...x].some(n => b.get(u).has(n))) problems.push(`양측 일치인데 양측이 말한 ${u}${/수$/.test(u) ? '가' : '이'} 다름`);
+  }
   if (kinds.includes('확인(본인 인정)') && empty(resp)) problems.push('본인 인정인데 피신고인 칸이 비어 있음');
   if (kinds.includes('확인(독립 자료)') && empty(other)) problems.push('독립 자료인데 관계인·자료 칸이 비어 있음');
   if (!empty(resp)) {
@@ -3120,6 +3136,16 @@ function postStep(task, st, text, sources, opts = {}) {
       changes.push({ from: m, to, reason: '혼합 날짜 표기 정규화' });
       return to;
     });
+    // "가. 피신고인은 ~하였다고 주장하였다"(이름·직함으로 쓴 것도)는 피신고인이 주장한 것으로 읽힌다. 신고취지는 신고인의 주장이라 주어를 바로잡는다
+    if (key === 'purpose') {
+      const names = [...partyRoleNames(sources)].filter(([, role]) => role === '피신고인').map(([n]) => n);
+      const re = new RegExp(`^(\\s*\\**(?:[가-하]\\.\\**\\s+)?)((?:피신고인${names.map(n => '|' + n).join('')})(?:\\s*\\([^)\\n]*\\))?(?:\\s*(?:[가-힣]{0,6}(?:${PERSON_TITLE})|대표))?)([은는이가])(?=\\s(?:(?!(?<!피)신고인[은이]\\s|다\\.\\s).)*[다라]고\\s*주장(?:하였|했|한)다)`, 'gm');
+      t = t.replace(re, (m, head, who, j) => {
+        const bare = who.replace(/\s*\([^)]*\)$/, ''), to = `신고인은 ${who}${(bare.charCodeAt(bare.length - 1) - 0xAC00) % 28 ? '이' : '가'}`;
+        changes.push({ from: who + j, to, reason: '신고취지는 신고인의 주장이라 주어를 바로잡음' });
+        return head + to;
+      });
+    }
     if (key === 'progress') { const fp = filterProcedure(t, { details: true }); t = fp.text; changes.push(...fp.changes); }
     // 확인된 사실도 소제목(가. ~ 관련)을 쓰다 "피신고인에게 유리한 사실"에서 번호를 건너뛰는 일이 있어 함께 맞춘다
     if (key === 'statements' || key === 'review' || key === 'facts') t = renumberItems(t);
@@ -4566,4 +4592,4 @@ function finishQA(text, { ids = null } = {}) {
   return { text: out, spoken, neutral, masked, leaks: ids ? reporterLeaks(out, ids) : [] };
 }
 
-if (typeof module !== 'undefined') module.exports = { missingClaims, addClaimTables, sourcePassages, findPassages, applyEdit, locateRaw, recheckTable, respondentProfile, reporterIdentifiers, maskReporterIdentity, reporterLeaks, toSpokenQuestion, neutralizeQuestion, mergeDupSections, mixedDateSections, orgSubjectLint, finishQA, quoteBlocks, partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };
+if (typeof module !== 'undefined') module.exports = { SURNAMES, NOT_NAMES, missingClaims, addClaimTables, sourcePassages, findPassages, applyEdit, locateRaw, recheckTable, respondentProfile, reporterIdentifiers, maskReporterIdentity, reporterLeaks, toSpokenQuestion, neutralizeQuestion, mergeDupSections, mixedDateSections, orgSubjectLint, finishQA, quoteBlocks, partyRoleNames, extractFacts, verifyFacts, formatQA, assembleQA, toSkillQA, fixReasonLabels, extractOrder, checkOrder, similarity, checkRow, admittedClauses, unsupportedAdmissions, unsupportedSpeech, oppositeClaims, spokenToDouble, saysOpposite, singleQuotes, reviewTable, cutLater, admissionsOf, mitigationsOf, parseShowLine, parseShowLines, dedupShowItems, memoItems, questionsOf, fixExactQuotes, showQuestion, issueBlock, lintQA, splitCompoundQuestion, dedupQuestions, citeCheck, splitIssues, sourceRole, sourceRolesList, inferSourceRole, dedupSources, buildSourceRegistry, sourceRegistryBlock, citeRoleCompatible, reporterIdentity, findQuote, citeMatch, repairQuotes, repairCites, filterProcedure, renumberItems, buildRecordList, stripLeadingHeading, stripSentenceIds, admitBlock, thirdPartyCards, thirdPartyBlock, splitRegArticles, extractRegArticles, extractiveCondense, buildExtractQuery, buildSentenceIndex, formatIndexedDoc, resolveSentenceIds, selectStepDocs, buildStepMaterial, buildFrozenPrefix, stepFocusBlock, selectQAMaterial, fillRecordList, postStep, isActRow, classifyIssue, formatConclusionIssue, conclusionFixedTexts, extractIssueId, assignIssueIds, extractIssuesMeta, applyIssuePlan, INVESTIGATOR_SAFEGUARD, verdictLabel, measureLabel, buildIssueGuidanceBlock, buildMeasureGuidanceBlock, buildPrecheckGuideBlock, issuePlanBlock, iracElementsFor, iracPromptBlock, conclusionJsonSchema, normalizeStructuredConclusion, computeIssueVerdict, parseStructuredConclusion, renderStructuredConclusion, stepProblems, stepRepairPrompt, repairErrorScore, pickBetterRepair, reasonProblems, reasonErrorScore, reasonRepairPrompt, pickBetterReasonRepair, buildSourceProcessReport, buildFollowupMessages, mergeSkillRegWarns };
