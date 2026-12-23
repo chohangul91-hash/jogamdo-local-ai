@@ -498,11 +498,13 @@ def _between(d, start_text, end_pred, lines, indent, heading_re=None, body_style
     xml = []
     for line in lines:
         l = line.strip()
-        if heading_re and re.match(heading_re, l):
+        # "1) 피신고인은 ~라고 진술하였다."는 번호 붙은 본문이다. 소제목 서식을 입히면 굵어지고 문장 끝 [자료명]도 각주가 되지 않는다
+        if heading_re and re.match(heading_re, l) and not re.search(r'다\.(?:\s*\[[^\]]*\])*$', l):
             depth = 0 if re.match(r'^[가-하]\.', l) else 1
             xml.append(P(hppr, hcpr, ' ' * (indent + 2 * depth) + l))
         else:
-            xml.append(PN(bppr, bcpr, (' ' * indent + l) if l else '', notes))
+            deep = 2 if re.match(r'^\d+\)\s', l) else 4 if re.match(r'^[가-하]\)\s', l) else 0  # 가. 아래의 1), 1) 아래의 가)
+            xml.append(PN(bppr, bcpr, (' ' * (indent + deep) + l) if l else '', notes))
     d.replace_span(st[1], en[0], ''.join(xml))
 
 

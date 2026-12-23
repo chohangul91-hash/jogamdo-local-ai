@@ -23,6 +23,69 @@ t('소제목은 그대로 두고 이어진 줄은 한 문단으로, 번호 붙�
   assert.equal(b[1].under, '가. 폭언 관련'); assert.equal(b[4].under, '가. 폭언 관련 (발언 관련)');
   assert.deepEqual(P.polishBlocks(' \n\n'), []);
 });
+t('줄만 바꿔 적어도 가. 나. 다.가 붙고, 소제목 아래는 1) 2) 3)이 된다. 하나뿐이면 번호를 붙이지 않는다', () => {
+  const f = (d, k, names) => P.polishBlocks(d, k, names).map(x => x.head ? `# ${x.head}` : `${x.mark}|${x.text}`);
+  assert.deepEqual(f('과장이 소리지름\n문도 참\n\n징계 원함', 'claim'), ['가.|과장이 소리지름', '나.|문도 참', '다.|징계 원함']);
+  assert.deepEqual(f('과장이 소리지름', 'claim'), ['|과장이 소리지름']);
+  assert.deepEqual(f('- 소리지름\n- 문 참', 'fact'), ['가.|소리지름', '나.|문 참']);
+  assert.deepEqual(f('폭언 관련\n소리지름\n본인도 인정\n물품 관련\n던짐', 'fact'), ['# 가. 폭언 관련', '1)|소리지름', '2)|본인도 인정', '# 나. 물품 관련', '|던짐']);
+  assert.equal(f(Array.from({ length: 15 }, (_, i) => `줄${i} 적음`).join('\n'), 'fact')[14], '거.|줄14 적음');
+});
+t('진술요지는 사람을 소제목으로 알아보고, 사람이 아닌 줄은 소제목으로 만들지 않는다', () => {
+  const f = (d, names) => P.polishBlocks(d, 'said', names).map(x => x.head ? `# ${x.head}` : `${x.mark}|${x.text}`);
+  assert.deepEqual(f('신고인 (나신고)\n소리 들음\n욕은 없었음\n피신고인: 회의한건 맞음\n욕은 안함\n참고인 이가람\n못들음\n동료 (바참고)\n모름'),
+    ['# 가. 신고인 (나신고)', '1)|소리 들음', '2)|욕은 없었음', '# 나. 피신고인', '1)|회의한건 맞음', '2)|욕은 안함', '# 다. 참고인 이가람', '|못들음', '# 라. 동료 (바참고)', '|모름']);
+  assert.deepEqual(f('피신고인\n창고 간건 맞음\n신고인 퇴사함'), ['# 가. 피신고인', '1)|창고 간건 맞음', '2)|신고인 퇴사함']);
+});
+t('사람이 적은 번호와 고르기·블록에서 온 초안은 그대로 두고, 예전에 묶어 고친 글도 나누지 않는다', () => {
+  const f = (d, k, keep) => P.polishBlocks(d, k, [], keep).map(x => x.head ? `# ${x.head}` : `${x.mark}|${x.text}`);
+  assert.deepEqual(f('가. 소리를 질렀음\n문도 찼음\n나. 사과 안함', 'claim'), ['가.|소리를 질렀음\n문도 찼음', '나.|사과 안함']);
+  assert.deepEqual(f('폭언 관련\n소리지름\n본인도 인정', ''), ['|폭언 관련\n소리지름\n본인도 인정']);
+  assert.deepEqual(f('소리지름\n본인도 인정\n문 참', 'fact', ['소리지름\n본인도 인정']), ['가.|소리지름\n본인도 인정', '나.|문 참']);
+});
+t('날짜와 시각을 보고서 표기로 바꾸고, 며칠인지 모른다는 말은 "3월경"이 된다. 따옴표 속 말과 날짜가 아닌 수는 그대로 둔다', () => {
+  for (const [a, b] of [['99년 3월 며칠인지 모르겠는데 밀침', '2099년 3월경 밀침'], ['날짜는 모르겠는데 3월쯤 밀침', '3월경 밀침'], ['3월 ?일 밀침', '3월경 밀침'], ['12월말쯤 회의', '12월 말경 회의'],
+    ['99/3/5 오후 2시반쯤 소리침', '2099. 3. 5. 14:30경 소리침'], ['99.11.3 회의', '2099. 11. 3. 회의'], ['신고인 23.3 입사', '신고인 2023년 3월 입사'], ['메일 12/4 12/9', '메일 12. 4., 12. 9.'], ['3월 18일쯤', '3. 18.경']]) assert.equal(P.polishWhen(a), b);
+  for (const x of ['"3/5 3시까지 해와"라고 함', '위원 2/3 이상 찬성', '평균 12.5 시간', '2시간 회의', '3월 5일부터 7일까지', '규정을 변경하였다', '환경 정리']) assert.equal(P.polishWhen(x), x);
+  assert.equal(P.polishWhen('정확한 날짜는 기억안나고 12월초쯤임', true), '정확한 날짜는 기억안나고 12월초쯤임');  // 진술요지에서는 그것도 진술이다
+});
+t('주어 → 일시 순서로 맞추고, 언제인지 없으면 일시 자리에 표시한다. 요청·하지 않은 일·본 사람에게는 묻지 않는다', () => {
+  const f = (d, x, k = 'claim') => P.polishOrder(k, d, x);
+  assert.equal(f('3. 5. 창고에서 정과장이 소리침', '신고인은 3. 5. 창고에서 피신고인 정 과장이 소리쳤다고 주장하였다.'), '신고인은 피신고인 정 과장이 3. 5. 창고에서 소리쳤다고 주장하였다.');
+  assert.equal(f('회의때 과장이 서류 던짐', '신고인은 회의 때 피신고인 과장이 서류를 던졌다고 주장하였다.'), '신고인은 피신고인 과장이 [일시 확인 필요] 회의 때 서류를 던졌다고 주장하였다.');
+  assert.equal(f('휴가 쓴다니까 실장이 눈치줌', '신고인은 피신고인 실장이 신고인이 휴가를 쓴다고 하자 눈치를 주었다고 주장하였다.'), '신고인은 피신고인 실장이 [일시 확인 필요] 신고인이 휴가를 쓴다고 하자 눈치를 주었다고 주장하였다.');
+  assert.equal(f('', '2099. 3. 5. 정 과장은 창고에서 소리쳤다.', 'fact'), '정 과장은 2099. 3. 5. 창고에서 소리쳤다.');
+  for (const [d, x] of [['과장이 사과 안함', '신고인은 피신고인 과장이 사과하지 않았다고 주장하였다.'], ['과장 징계 원함', '신고인은 피신고인 과장에 대한 징계를 요청하였다.'], ['동료 바참고가 봄', '신고인은 동료 바참고가 보았다고 주장하였다.']]) assert.equal(f(d, x), x);
+  assert.equal(f('', '2. 18. 회의에서 안건 3개가 상정되었다.', 'fact'), '2. 18. 회의에서 안건 3개가 상정되었다.');
+});
+t('"나"를 신고인으로, 이름을 역할로 맞춘다. 따옴표 속 말과 자료 이름, 비슷하게 생긴 다른 말은 건드리지 않는다', () => {
+  const me = x => P.polishSelf(x, '신고인'), who = [['도피신', '피신고인', '과장'], ['나신고', '신고인', '']];
+  for (const [a, b] of [['저를 과장이 밀침', '신고인을 과장이 밀침'], ['나한테만 시킴', '신고인에게만 시킴'], ['과장이 내 물건 버림', '과장이 신고인의 물건 버림'], ['문찬건 애매', '문찬 건 애매']]) assert.equal(me(a), b);
+  for (const x of ['기한 내 제출함', '"나는 몰라"라고 함', '안건 3건과 물건', '나중에 옴']) assert.equal(me(x), x);
+  assert.equal(P.polishRole('fact', '도피신 과장은 소리쳤다. 피신고인 도피신(과장)이 갔다. "도피신이 왔다" [도피신 문답조서]', who), '피신고인은 소리쳤다. 피신고인이 갔다. "도피신이 왔다" [도피신 문답조서]');
+  assert.equal(P.polishRole('claim', '신고인은 피신고인 도 과장이 왔다고 주장하였다.', who), '신고인은 피신고인 과장이 왔다고 주장하였다.');
+  const two = [...who, ['라피신', '피신고인', '팀장']];
+  assert.equal(P.polishRole('fact', '도피신 과장은 소리쳤다.', two), '도피신 과장은 소리쳤다.');  // 피신고인이 둘이면 누구인지 남긴다
+  assert.deepEqual(P.polishSides('신고인: 나신고\n피신고인: 도피신(과장), 라피신(팀장)\n피해자: '), [['나신고', '신고인', ''], ['도피신', '피신고인', '과장'], ['라피신', '피신고인', '팀장']]);
+});
+t('신고취지: 틀이 빠지면 AI에게 다시 묻지 않고 씌우고, "때림"을 "폭행"으로 올리지 않으며, 본 사람을 피신고인으로 쓰면 알린다', async () => {
+  const go = async (d, x) => { let n = 0; const r = await P.polishBlock(async () => (n++, x), null, 'claim', { text: d }, [], [['도피신', '피신고인', '과장']]); return [r.text, r.probs.map(p => p.why).join('/'), n]; };
+  assert.deepEqual(await go('사과 안함', '피신고인은 사과하지 않았다.'), ['신고인은 피신고인이 사과하지 않았다고 주장하였다.', '', 1]);
+  assert.deepEqual(await go('나를 과장이 99년 3월 며칠인지 모르겠는데 때림', '신고인은 2099년 3월경 피신고인 과장이 신고인을 폭행하였다고 주장하였다.'), ['신고인은 피신고인 과장이 2099년 3월경 신고인을 때렸다고 주장하였다.', '', 1]);
+  assert.equal((await go('과장이 3/5 밀침', '신고인은 피신고인 도피신이 3월 5일 신고인을 밀쳤다고 주장하였다.'))[0], '신고인은 피신고인 과장이 3. 5. 신고인을 밀쳤다고 주장하였다.');
+  assert.match((await go('신고인 우는거 동료 바참고가 봄', '신고인은 피신고인 바참고가 신고인이 우는 것을 보았다고 주장하였다.'))[1], /바참고은\(는\) 피신고인이 아닌데/);
+  assert.match((await go('작년 5월에 밀침', '신고인은 피신고인이 작년 5월에 신고인을 밀쳤다고 주장하였다.'))[1], /"작년"은\(는\) 언제인지/);
+  assert.match(why('fact', '본인도 인정', '신고인도 이를 인정하였다.'), /"본인"이 신고인으로/);
+  assert.match(why('claim', '회의 안불러줌', '신고인은 회의에 참석하지 않았다고 주장하였다.'), /스스로 빠진 일로/);
+});
+t('AI에게는 날짜를 풀어서 보여 주고, 앞 줄은 그것을 가리키는 줄에만 보여 준다. 뜻은 틀을 벗긴 알맹이로 견준다', async () => {
+  assert.match(P.polishMessages('fact', { text: '12. 11. 고깃집 회식 "3. 5."' })[1].content, /초안:\n12월 11일 고깃집 회식 "3\. 5\."/);
+  const b = P.polishBlocks('3/5 과장이 소리지름\n본인도 인정\n서류 접수됨', 'fact');
+  assert.deepEqual(b.map(x => P.polishAround(b, x)), ['', '3. 5. 과장이 소리지름', '']);
+  let ask = '';
+  await P.polishSame(async m => { ask = m[1].content; return odds(.1); }, 'claim', { text: '나를 과장이 3/5 밀침' }, '신고인은 피신고인 과장이 3. 5. 신고인을 밀쳤다고 주장하였다.', [['도피신', '피신고인', '과장']]);
+  assert.match(ask, /메모\):\n신고인을 피신고인이 3\. 5\. 밀침\n\n고친 글:\n피신고인이 3\. 5\. 신고인을 밀쳤다\.\n/);
+});
 t('초안에 적힌 사람 이름이 사라지거나 앞 글자가 떨어지면 알린다', () => {
   const S = [{ name: '1_신고서.txt', text: '신고인: 나신고 (주무관)\n피신고인: 도피신 (과장)' }, { name: '5_확인서.txt', text: '확 인 서\n작성자: 바참고 (사서과장)' }], who = knownPeople(S);
   assert.deepEqual(who, [['나신고', '신고인'], ['도피신', '피신고인'], ['바참고', '']]);
@@ -49,6 +112,7 @@ t('사건 개요와 조사 경과는 AI 없이 옮기고, 모르는 칸은 [확�
 t('빠진 숫자와 지어낸 숫자를 찾고, 표기만 바꾼 같은 숫자는 알리지 않는다', () => {
   assert.match(why('fact', '12/4 고깃집 65만원 결제', '12. 4. 고깃집에서 식대를 결제하였다.'), /숫자가 빠졌어요: 65만/);
   assert.match(why('fact', '고깃집 65만원 결제', '2099. 12. 4. 고깃집에서 65만 원을 결제하였다.'), /없는 숫자예요: 2099/);
+  assert.match(why('fact', '12. 11. 고깃집 회식', '11. 12. 고깃집에서 회식을 하였다.'), /없는 날짜예요: 11\. 12\./);  // 숫자는 같은데 달과 날이 뒤집힘
   clean('fact', '12/4 고깃집 65만원 결제', '12. 4. 고깃집에서 650,000원을 결제하였다.');
   clean('fact', '밤9시40분쯤 코치가 선수 두명 불러세움', '코치는 21:40경 선수 2명을 불러 세웠다.');
   clean('fact', '신고인 23.3 입사', '신고인은 2023. 3. 입사하였다.');
@@ -114,8 +178,8 @@ async function until(cond, why, ms = 5000) {
   }
 }
 // 가짜 모델: 초안을 그대로 돌려주되 정해 둔 초안은 정해 둔 글로 바꾼다
-const OUT = { '2/18 회의때 박가상이 소리지름': '박가상은 2. 18. 회의에서 소리를 질렀다.', '회의 안불름': '신고인은 회의에 불참하였다.', '숙박비 230만원 냄': '숙박비로 230만 원을 냈다.' };
-const MODEL = (ask, body) => (body.options.num_predict === 1 ? odds(.02) : { message: { content: OUT[(ask.match(/초안:\n([^]*)\n\n결과:$/) || [])[1]] || '문장이다.' } });
+const OUT = { '2월 18일 회의때 박가상이 소리지름': '박가상은 2. 18. 회의에서 소리를 질렀다.', '회의 안불름': '신고인은 회의에 불참하였다.', '숙박비 230만원 냄': '숙박비로 230만 원을 냈다.' };
+const MODEL = (ask, body) => (body.options.num_predict === 1 ? odds(.02) : { message: { content: OUT[(body.messages[1].content.match(/초안:\n([^]*)\n\n결과:$/) || [])[1]] || '문장이다.' } });
 async function open(model = MODEL) {
   const calls = [], puts = [], posts = [];
   const fetch = async (url, opts = {}) => {
@@ -156,7 +220,7 @@ t('초안을 적고 다듬으면 옆에 고친 글이 나오고, 초안에 없�
   type(s, f.draft, '가. 폭언 관련\n2/18 회의때 박가상이 소리지름\n\n회의 안불름');
   assert.equal(f.go.disabled, false); assert.equal(s.$('polishAll').disabled, false, '모두 다듬기가 켜지지 않음');
   s.$('polishAll').click(); await idle(s); assert.equal(s.$('polishAll').disabled, true);
-  assert.match(at(s, 'facts').res.textContent, /가\. 폭언 관련[^]*박가상은 2\. 18\. 회의에서 소리를 질렀다\.[^]*불참하였다/);
+  assert.match(at(s, 'facts').res.textContent, /가\. 폭언 관련[^]*1\) 박가상은 2\. 18\. 회의에서 소리를 질렀다\.[^]*2\) [^]*불참하였다/);
   assert.deepEqual(at(s, 'facts').res.querySelectorAll('mark').map(m => m.textContent), ['불참하였다']);
   assert.match(s.$('polishState').textContent, /나란히 볼 곳 1곳/);  // "안 부름"의 아니라는 말이 빠짐
   assert.equal(f.go.disabled, true); assert.equal(f.go.textContent, '다듬음');
@@ -202,7 +266,7 @@ t('닫으면 보고서로 대화에 남고 한글 저장에 장별로 들어간�
   const slots = s.posts[0].slots;
   assert.equal(s.posts[0].kind, 'report'); assert.equal(s.posts[0].meta.caseNo, '20990001');
   assert.deepEqual(Object.keys(slots), ['overview', 'progress', 'facts', 'records']);
-  assert.match(slots.facts, /소리를 질렀다\.\n숙박비로 230만 원을 냈다\./); assert.match(slots.records, /기관회신/);
+  assert.match(slots.facts, /^가\. [^\n]*소리를 질렀다\.\n나\. 숙박비로 230만 원을 냈다\.$/); assert.match(slots.records, /기관회신/);
   s.$('msgs').querySelectorAll('button').find(b => b.textContent === '초안 화면 열기').click();
   assert.equal(at(s, 'conclusion').draft.value, '아직 안 다듬은 초안'); assert.match(at(s, 'facts').res.textContent, /질렀다/);
   await until(() => s.puts.some(p => p.chats.some(x => x.polish?.items.facts?.out.length === 2)), '저장되지 않음');
@@ -247,7 +311,7 @@ t('다듬는 중에 닫으면 멈추고, 다시 열면 남은 문단만 이어�
   s.$('openPolish').click();  // 초안 대화를 보고 있을 때는 그 초안을 다시 연다
   assert.equal(at(s, 'facts').go.disabled, false);
   const n = s.calls.length; s.$('polishAll').click(); await idle(s);
-  assert.match(at(s, 'facts').res.textContent, /불참[^]*질렀다/); assert.equal(s.calls.length - n, 2);
+  assert.match(at(s, 'facts').res.textContent, /불참[^]*질렀다/); assert.equal(s.calls.length - n, 3);  // 쓰기 한 번, 닫느라 못 한 뜻 확인까지 두 번
 });
 
 let bad = 0;

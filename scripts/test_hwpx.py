@@ -305,6 +305,28 @@ def cell(r, c, text):
     return {'row': r, 'col': c, 'text': text}
 
 
+class NumberedBody(unittest.TestCase):
+    def test_numbered_sentence_is_body_with_note(self):
+        """진술요지의 "1) ~라고 진술하였다. [자료]"는 소제목이 아니라 본문이고, 자료 이름은 각주가 된다"""
+        out = os.path.join(tempfile.mkdtemp(), 'a.hwpx')
+        hwpx.fill_report('report', {'statements': '가. 신고인 (나신고)\n1) 신고인은 소리를 들었다고 진술하였다. [신고인 문답조서]\n신고인은 모른다고 진술하였다.'},
+                         {'caseNo': '20990001', 'caseName': '가상 사건'}, out, ['신고인 문답조서.txt'])
+        with zipfile.ZipFile(out) as z:
+            root = ET.fromstring(z.read('Contents/section0.xml'))
+        look = {}
+        for p in root.iter():
+            if p.tag.endswith('}p'):
+                text = ''.join(p.itertext())
+                for key in ('가. 신고인 (나신고)', '1) 신고인은 소리를', '신고인은 모른다고'):
+                    if text.strip().startswith(key):
+                        look[key] = (p.get('paraPrIDRef'), any(x.tag.endswith('}footNote') for x in p.iter()), len(text) - len(text.lstrip()))
+        head, item, plain = (look[k] for k in ('가. 신고인 (나신고)', '1) 신고인은 소리를', '신고인은 모른다고'))
+        self.assertNotEqual(head[0], item[0])
+        self.assertEqual(item[0], plain[0])
+        self.assertTrue(item[1])
+        self.assertEqual(item[2], plain[2] + 2)
+
+
 class HeuristicMap(unittest.TestCase):
     def fields(self, tables):
         info = {'tables': [{'index': i, 'cells': cs} for i, cs in enumerate(tables)], 'paras': []}
