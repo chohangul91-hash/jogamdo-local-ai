@@ -123,7 +123,7 @@ Step '5/7 윈도우 번들 구조 검사' {
 }
 
 Step '6/7 단위·회귀 시험(윈도우 호환분)' {
-    $pyTests = @('test_state.py', 'test_hwpx.py', 'test_regs.py', 'test_pipeline.py',
+    $pyTests = @('test_state.py', 'test_hwpx.py', 'test_docx.py', 'test_regs.py', 'test_pipeline.py',
                  'test_bundle.py', 'test_review_20261217.py', 'test_security.py', 'test_ocr_clean.py')
     foreach ($t in $pyTests) {
         Write-Host "  -- scripts\$t"

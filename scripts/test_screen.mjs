@@ -362,6 +362,43 @@ t('복사·저장: 확인할 곳이 있어도 본문만 그대로 나가고, 승
   assert.ok(!('review' in sent[0]) && !m.approval && !m.record, '승인 정보가 남음');
 });
 
+t('저장한 파일: 한글 파일에서 워드 파일을 만들고, 만든 파일을 대화에 적어 둔다', async () => {
+  const sent = [];
+  const s = await open({ api: (url, body) => (url === '/api/export/word' ? (sent.push(body), { file: '/o/사건/보고서.docx', warnings: ['수식'] }) : null) });
+  const m = show(s, { role: 'assistant', task: 'report', content: '가. 글', parts: [{ title: 'x', slot: 'facts', text: '가. 글' }], files: ['/o/사건/보고서.hwpx'] });
+  assert.ok(s.$('msgs').textContent.includes('한글 파일 1개를 저장했어요'));
+  button(s, /^워드로 저장$/).click();
+  await until(() => m.files.length === 2, '워드 파일이 대화에 남지 않음');
+  assert.equal(sent[0].path, '/o/사건/보고서.hwpx');
+  assert.equal(sent[0].owner.chat, s.run('currentId'), '어느 사건 것인지 적지 않으면 종결할 때 지울 수 없다');
+  assert.equal(m.files[1], '/o/사건/보고서.docx');
+  const text = s.$('msgs').textContent;
+  assert.ok(text.includes('보고서.docx') && text.includes('그대로 옮기지 못한 것: 수식'), text.slice(-300));
+  assert.equal(buttons(s, /^바로 열기$/).length, 2);
+  assert.equal(buttons(s, /^워드로 저장$/).length, 1, '워드 파일에는 변환 단추가 없어야 한다');
+  s.run('renderMsgs()');
+  assert.ok(s.$('msgs').textContent.includes('파일 2개를 저장했어요') && !s.$('msgs').textContent.includes('한글 파일 2개'));
+});
+t('저장한 파일: PDF로 저장은 스크립트가 돌지 않는 틀에 넣어 인쇄 창을 연다', async () => {
+  let fail = false;
+  const s = await open({ api: url => (url === '/api/export/print' ? (fail ? { error: '저장한 한글 파일을 찾을 수 없습니다' } : { html: '<p>쪽</p>', title: '보고서_1223', warnings: [] }) : null) });
+  show(s, { role: 'assistant', task: 'report', content: '가. 글', files: ['/o/보고서.hwpx'] });
+  const before = s.run('document.title'), printed = [];
+  button(s, /^PDF로 저장$/).click();
+  const frame = () => s.run("document.querySelector('.print-frame')");
+  await until(() => frame()?.srcdoc, '인쇄용 틀이 생기지 않음');
+  assert.equal(frame().getAttribute('sandbox'), 'allow-same-origin allow-modals');
+  frame().contentWindow = { focus() {}, print() { printed.push(s.run('document.title')); } };
+  await frame().onload();
+  assert.deepEqual(printed, ['보고서_1223'], 'PDF 파일 이름이 될 제목');
+  await until(() => s.run('document.title') === before, '창 제목이 돌아오지 않음');
+  assert.ok(s.$('msgs').textContent.includes('사건을 종결할 때 함께 지워지지 않아요'));
+  fail = true;
+  button(s, /^PDF로 저장$/).click();
+  await until(() => s.said.some(x => /찾을 수 없습니다/.test(x.text)), '실패를 알리지 않음');
+  assert.equal(button(s, /^PDF로 저장$/).disabled, false);
+});
+
 /* ---------- 화면에서 고치기 ---------- */
 const FALSE_ADMIT = '피신고인은 욕설을 한 사실을 인정하였다. [피신고인_문답조서.txt]';
 const saveEdits = async s => { await s.run(`$('editForm').onsubmit({ preventDefault() {} })`); };

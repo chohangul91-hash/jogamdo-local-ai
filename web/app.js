@@ -1702,11 +1702,12 @@ function actionsBar(m) {
     d.appendChild(n);
   }
   wrap.appendChild(d);
-  if (m.files?.length) wrap.appendChild(savedBox(m.files, m.filesOld));
+  if (m.files?.length) wrap.appendChild(savedBox(m.files, m.filesOld, f => { m.files.push(f); save(); }));
   return wrap;
 }
-// 저장한 한글 파일: 메시지 아래 별도 상자에 파일마다 [한글로 열기] [폴더 열기]
-function savedBox(files, old) {
+// 저장한 파일: 메시지 아래 별도 상자에 파일마다 [바로 열기] [폴더에서 보기], 한글 파일이면 [워드로 저장] [PDF로 저장]도.
+// onAdd: 여기서 만든 워드 파일을 대화에 적어 두는 함수(사건을 종결할 때 함께 지운다)
+function savedBox(files, old, onAdd) {
   files = (files || []).filter(f => typeof f === 'string' && f.trim());
   const box = document.createElement('div');
   if (!files.length) return box;
@@ -1714,8 +1715,12 @@ function savedBox(files, old) {
   // 윈도우(\)와 맥(/) 경로 구분자를 모두 처리한다
   const sep = Math.max(files[0].lastIndexOf('/'), files[0].lastIndexOf('\\'));
   const dir = sep >= 0 ? files[0].slice(0, sep) : '';
-  box.innerHTML = `<div class="saved-top"><span class="saved-badge">${ICO_DOC}</span><div><div class="head">${old ? '저장한 뒤에 내용이 바뀌었어요. 다시 저장해야 파일에 들어가요' : `한글 파일 ${files.length}개를 저장했어요`}</div><div class="where">저장 위치: ${esc(dir)}</div></div></div>`;
-  files.forEach(f => {
+  const isHwpx = f => /\.hwpx$/i.test(f);
+  box.innerHTML = `<div class="saved-top"><span class="saved-badge">${ICO_DOC}</span><div><div class="head">${old ? '저장한 뒤에 내용이 바뀌었어요. 다시 저장해야 파일에 들어가요' : `${files.every(isHwpx) ? '한글 ' : ''}파일 ${files.length}개를 저장했어요`}</div><div class="where">저장 위치: ${esc(dir)}</div></div></div>`;
+  const note = document.createElement('div');
+  note.className = 'where note'; note.hidden = true; note.setAttribute('role', 'status');
+  const say = t => { note.textContent = t; note.hidden = !t; };
+  const addRow = f => {
     const row = document.createElement('div');
     row.className = 'file';
     row.innerHTML = '<span></span><button type="button" class="open">바로 열기</button><button type="button">폴더에서 보기</button>';
@@ -1724,9 +1729,59 @@ function savedBox(files, old) {
     const reveal = open => api('/api/reveal', { method: 'POST', body: JSON.stringify({ path: f, open }) }).then(r => r.error && alert(r.error));
     row.children[1].onclick = () => reveal(true);
     row.children[2].onclick = () => reveal(false);
-    box.appendChild(row);
-  });
+    if (isHwpx(f)) {
+      const add = (label, title, run) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = label; b.title = title;
+        b.onclick = async () => {
+          b.disabled = true; b.textContent = '만드는 중…'; say('');
+          try { await run(); }
+          catch (e) { alert(`${label} 실패: ${e.message}`); }
+          finally { b.disabled = false; b.textContent = label; }
+        };
+        row.appendChild(b);
+      };
+      const warn = (list, what) => list?.length ? ` ${what}에 그대로 옮기지 못한 것: ${list.join(', ')}.` : '';
+      add('워드로 저장', '이 한글 파일을 워드(.docx) 파일로도 만들어 같은 폴더에 저장해요', async () => {
+        const r = await api('/api/export/word', { method: 'POST', body: JSON.stringify({ path: f, owner: ownerOf() }) });
+        if (r.error) throw new Error(r.error);
+        addRow(r.file); onAdd?.(r.file);
+        say('워드 파일을 같은 폴더에 저장했어요. 한글과 줄 나눔이 조금 다를 수 있으니 열어서 확인해 주세요.' + warn(r.warnings, '워드'));
+      });
+      add('PDF로 저장', '인쇄 창을 열어요. 거기서 PDF로 저장을 고르세요', async () => {
+        const r = await api('/api/export/print', { method: 'POST', body: JSON.stringify({ path: f }) });
+        if (r.error) throw new Error(r.error);
+        say(`인쇄 창에서 대상(프린터)을 ‘PDF로 저장’으로 고르고 저장하세요. 이렇게 만든 PDF는 위치를 알 수 없어, 사건을 종결할 때 함께 지워지지 않아요.` + warn(r.warnings, 'PDF'));
+        await printPage(r);
+      });
+    }
+    box.insertBefore(row, note);
+  };
+  box.appendChild(note);
+  files.forEach(addRow);
   return box;
+}
+// 서버가 그린 인쇄용 화면을 보이지 않는 틀에 넣고 브라우저의 인쇄 창을 연다. 틀 안에서는 스크립트가 돌지 않는다(sandbox)
+function printPage({ html, title }) {
+  document.querySelector('.print-frame')?.remove();
+  const f = document.createElement('iframe');
+  f.className = 'print-frame'; f.title = '인쇄용 화면'; f.tabIndex = -1;
+  f.setAttribute('sandbox', 'allow-same-origin allow-modals');
+  f.setAttribute('aria-hidden', 'true');
+  return new Promise((ok, no) => {
+    f.onload = async () => {
+      const old = document.title;
+      try {
+        await f.contentDocument?.fonts?.ready;
+        document.title = title;  // PDF 파일 이름으로 쓰인다
+        f.contentWindow.focus(); f.contentWindow.print();
+        ok();
+      } catch (e) { no(e); }
+      finally { setTimeout(() => { document.title = old; }, 1000); }
+    };
+    f.srcdoc = html;
+    document.body.appendChild(f);
+  });
 }
 // 분석 결과 → 다음 업무: 새 대화를 열고 원래 첨부 자료와 결과를 첨부 대기열에 올려 둔다
 function continueTask(m, next) {

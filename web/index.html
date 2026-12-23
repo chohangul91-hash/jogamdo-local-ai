@@ -1012,11 +1012,13 @@
   .saved .head { font-weight: 650; color: var(--saved-head); font-size: 13px; margin: 0; }
   .saved .where { color: var(--muted); font-size: 11.5px; margin-top: 1px; word-break: break-all; }
   .saved .file {
-    display: flex; align-items: center; gap: 8px; padding: 7px 0 1px; margin-top: 6px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 7px 0 1px; margin-top: 6px;
     border-top: 1px solid var(--saved-line);
   }
+  .saved .note { margin-top: 8px; font-size: 12px; line-height: 1.5; word-break: keep-all; }
+  .print-frame { position: fixed; left: -10000px; top: 0; width: 900px; height: 1200px; border: 0; }
   .saved .file span {
-    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1 1 180px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-weight: 600; color: var(--text);
   }
   .saved .file button { font-size: 12px; font-weight: 500; padding: 4.5px 10px; border-radius: 7px; }
@@ -2232,6 +2234,7 @@
           <li><b>바로 실행</b> — 서식을 고른 뒤 <code>Tab</code>으로 기본 요청을 채우거나 바로 <code>Enter</code>를 누르면 시작됩니다.</li>
           <li><b>쟁점 체크포인트</b> — 조사결과보고서는 대조표 뒤에서 한 번 멈춥니다. 쟁점을 다듬고 넘기면 결론 품질이 올라갑니다. 신고 내용이 대조표에서 빠지면 AI가 한 번 더 쓰고, 그래도 없으면 이 화면에 알려 드립니다.</li>
           <li><b>바로 고치기</b> — 밑줄 친 곳은 원문과 맞지 않을 수 있는 곳입니다. 누르면 원문을 보면서 고칠 수 있고, 고친 글이 한글 파일에 들어갑니다.</li>
+          <li><b>워드·PDF로 저장</b> — 한글로 저장한 뒤 나오는 상자에서 <b>워드로 저장</b>이나 <b>PDF로 저장</b>을 누르세요.</li>
           <li><b>이어서 작성</b> — 중간에 멈춰도 끝난 단계까지 자동 저장되며, <b>이어서 작성</b>으로 계속할 수 있습니다.</li>
         </ul>
       </div>

@@ -124,7 +124,7 @@ fi
 
 echo "3/6 코드·화면·양식·기관 설정"
 mkdir -p "$OUT/server" "$OUT/web" "$OUT/templates" "$OUT/config"
-for f in agency.py app.py offline_guard.py node_offline_guard.cjs mcp.py hwpx.py regs.py redact.py dismiss.py templates_mgr.py skills.py; do cp "$SRC/server/$f" "$OUT/server/"; done
+for f in agency.py app.py offline_guard.py node_offline_guard.cjs mcp.py hwpx.py docx_out.py regs.py redact.py dismiss.py templates_mgr.py skills.py; do cp "$SRC/server/$f" "$OUT/server/"; done
 rsync -a --delete "$SRC/web/" "$OUT/web/"
 rsync -a --delete "$SRC/templates/" "$OUT/templates/"
 rsync -a --delete "$SRC/config/" "$OUT/config/"

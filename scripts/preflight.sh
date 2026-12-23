@@ -255,6 +255,10 @@ allowed_prefixes = (
     'ht' + 'tp://localhost',
     'ht' + 'tp://www.w3.org/2000/svg',
 )
+# 워드 파일 형식이 요구하는 이름표(접속하는 주소가 아니다). 워드로 옮기는 파일에서만, 쓰는 것만 허용한다
+word_names = tuple('ht' + 'tp://schemas.' + x for x in (
+    'openxmlformats.org/wordprocessingml/2006/main', 'openxmlformats.org/officeDocument/2006/relationships', 'openxmlformats.org/drawingml/2006/',
+    'openxmlformats.org/package/2006/', 'microsoft.com/office/word'))
 bad_urls = []
 bad_binds = []
 for folder in ('server', 'web', 'vendor'):
@@ -266,7 +270,7 @@ for folder in ('server', 'web', 'vendor'):
             continue
         txt = p.read_text(encoding='utf-8', errors='ignore')
         for u in url_re.findall(txt):
-            if not any(u.startswith(ap) for ap in allowed_prefixes):
+            if not u.startswith(allowed_prefixes + (word_names if p.name == 'docx_out.py' else ())):
                 bad_urls.append(f'{p.relative_to(root)}: {u}')
         if folder == 'server' and '0.0.0.0' in txt:
             bad_binds.append(str(p.relative_to(root)))
@@ -338,6 +342,7 @@ echo "  OK: 보안 경계 회귀 테스트(폴더 허용·실행 파일 열기·
 # 원문 충실성·데이터 보존 회귀 테스트(2단계): 대화 기록 저장, HWPX 쓰기·양식 등록, 원문 대조 검증기
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_state.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 대화 기록 저장 회귀 테스트(scripts/test_state.py)" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_hwpx.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] HWPX·양식 회귀 테스트(scripts/test_hwpx.py)" >&2; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_docx.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 워드·PDF 저장 시험(scripts/test_docx.py)" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$ROOT/scripts/test_regs.py" 2>&1 | tail -1 | grep -q '^OK' || { echo "  [실패] 인용 조문 확인 시험(scripts/test_regs.py)" >&2; exit 1; }
 node "$ROOT/scripts/test_verifier.mjs" >/dev/null || { echo "  [실패] 원문 대조 검증기 회귀 테스트(scripts/test_verifier.mjs)" >&2; exit 1; }
 node "$ROOT/scripts/test_admission.mjs" >/dev/null || { echo "  [실패] 피신고인 인정 문구 시험(scripts/test_admission.mjs)" >&2; exit 1; }

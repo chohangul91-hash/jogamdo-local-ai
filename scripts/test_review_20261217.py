@@ -1181,8 +1181,12 @@ class TestReview15847a7(unittest.TestCase):
         app_py = read_text('server/app.py')
         m_rev = re.search(r"if url\.path == '/api/reveal':[\s\S]{0,400}", app_py)
         self.assertIsNotNone(m_rev)
-        self.assertIn('_inside(r, path)', m_rev.group(0))
-        self.assertIn('os.path.normcase', m_rev.group(0))
+        self.assertIn('path = saved_path(req)\n                if not path:\n', m_rev.group(0))
+        # 경계 판정은 워드·인쇄 저장과 함께 쓰는 saved_path 한 곳에 있다
+        m_path = re.search(r'\ndef saved_path\(req\):[\s\S]*?(?=\n\n\ndef )', app_py)
+        self.assertIsNotNone(m_path)
+        for need in ("os.path.realpath(req.get('path')", '_inside(r, path)', 'os.path.normcase'):
+            self.assertIn(need, m_path.group(0))
 
 
 if __name__ == '__main__':

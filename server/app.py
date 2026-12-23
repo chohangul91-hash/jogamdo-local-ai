@@ -1,7 +1,9 @@
 # 로컬 AI 대화창 서버: 웹 화면 제공, 대화 저장, 파일 텍스트 추출, 프로젝트 폴더 읽기
 # 127.0.0.1 에서만 동작하며 외부 패키지 없이 macOS 기본 Python 으로 실행된다.
 import base64
+import collections
 import datetime
+import html
 import json
 import os
 import urllib.request
@@ -27,6 +29,7 @@ offline_guard.install()  # 프로세스 전역 외부 네트워크·DNS 연결 �
 import agency
 import mcp
 import hwpx
+import docx_out
 import templates_mgr
 import regs
 import redact
@@ -682,6 +685,60 @@ def export_docs(req):
     files = _export_docs_build(req)
     validate_hwpx_files(files)
     return files
+
+
+def saved_path(req):
+    """화면이 보낸 경로가 조감도의 출력 폴더나 프로젝트 연결 폴더 안에 있을 때만 실제 경로를 돌려준다"""
+    path = os.path.realpath(req.get('path') or '')
+    roots = [os.path.realpath(hwpx.OUTPUTS)] + [allowed_folder(p.get('folder')) for p in load_state().get('projects', [])]
+    ok = any(r and (os.path.normcase(path) == os.path.normcase(os.path.realpath(r)) or _inside(r, path)) for r in roots)
+    return path if ok and (os.path.isfile(path) or os.path.isdir(path)) else None
+
+
+def _saved_hwpx(req):
+    path = saved_path(req)
+    if not path or not os.path.isfile(path) or not path.lower().endswith('.hwpx'):
+        raise hwpx.FillError('저장한 한글 파일을 찾을 수 없습니다. 옮기거나 지웠다면 다시 저장해 주세요')
+    return path
+
+
+def export_word(req):
+    """저장한 한글 파일 옆에 같은 이름의 워드 파일을 만든다. 이미 있으면 고쳐 쓴 것일 수 있어 덮어쓰지 않고 번호를 붙인다."""
+    src = _saved_hwpx(req)
+    base, n = os.path.splitext(src)[0], 2
+    out = base + '.docx'
+    while os.path.exists(out):
+        out, n = '%s(%d).docx' % (base, n), n + 1
+    lost = docx_out.convert(src, out)
+    note_outputs([out], req.get('owner'))
+    return {'file': out, 'warnings': lost}
+
+
+def print_page(req):
+    """저장한 한글 파일을 쪽 나누기·각주까지 그린 인쇄용 화면(HTML)으로 바꾼다. 화면이 이것을 인쇄 창에 넘겨 PDF 로 저장한다.
+    PDF 를 바로 만들려면 브라우저를 조종하는 부품(puppeteer)이 더 필요해, 이미 켜져 있는 브라우저의 인쇄 기능을 쓴다."""
+    src = _saved_hwpx(req)
+    want = docx_out.visible_chars(hwpx.open_package(src)[1])  # 압축 폭탄·DOCTYPE 도 여기서 걸러진다
+    if not (os.path.isfile(NODE) and os.path.isfile(KORDOC_CLI)):
+        raise hwpx.FillError('이 PC에 문서를 그리는 도구(Node.js·kordoc)가 없습니다. 한글에서 열어 "PDF로 저장하기"를 써 주세요')
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, 'print.html')
+        try:
+            r = subprocess.run([NODE, KORDOC_CLI, 'render', src, '--format', 'html', '-o', out], capture_output=True, timeout=120,
+                               env=dict(os.environ, KORDOC_OFFLINE='1'))
+            with open(out, encoding='utf-8') as f:
+                page = f.read()
+        except (OSError, subprocess.TimeoutExpired):
+            page = ''
+        if not page or r.returncode != 0:
+            raise hwpx.FillError('인쇄할 화면을 그리지 못했습니다. 한글에서 열어 "PDF로 저장하기"를 써 주세요')
+    # 글꼴 폭이 다르면 글자 사이를 벌려 맞추는데, 그러면 PDF 에서 낱말이 한 글자씩 끊겨 찾기가 안 된다 → 글자 폭까지 함께 맞춘다
+    page = page.replace('lengthAdjust="spacing"', 'lengthAdjust="spacingAndGlyphs"')
+    title = os.path.splitext(os.path.basename(src))[0]
+    page = re.sub(r'<title>.*?</title>', lambda m: '<title>%s</title>' % html.escape(title), page, count=1, flags=re.S)
+    body = html.unescape(re.sub(r'<[^>]+>', '', page[page.find('<body'):]))
+    gone = sum((want - collections.Counter(x for x in body if x.isalnum())).values())
+    return {'html': page, 'title': title, 'warnings': ['글자 %d자(원본과 견줘 보세요)' % gone] if gone else []}
 
 
 def _export_docs_build(req):
@@ -1642,6 +1699,13 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({'files': files, 'warnings': warnings})
                 except (hwpx.FillError, KeyError, ValueError) as e:
                     return self._json({'error': '한글 파일을 만들지 못했습니다: %s' % e})
+            if url.path in ('/api/export/word', '/api/export/print'):  # 저장한 한글 파일 → 워드 파일 / 인쇄용 화면
+                try:
+                    return self._json(export_word(req) if url.path.endswith('word') else print_page(req))
+                except hwpx.FillError as e:
+                    return self._json({'error': str(e)})
+                except OSError as e:
+                    return self._json({'error': '파일을 읽거나 저장하지 못했습니다(%s)' % (e.strerror or type(e).__name__)})
             if url.path == '/api/dismiss/export-covers':  # 표지 1~50건 개별 hwpx 일괄 저장
                 items = req.get('items') or []
                 if not items:
@@ -1724,10 +1788,8 @@ class Handler(SimpleHTTPRequestHandler):
                 except ValueError as e:
                     return self._json({'error': str(e)})
             if url.path == '/api/reveal':
-                path = os.path.realpath(req.get('path') or '')
-                roots = [os.path.realpath(hwpx.OUTPUTS)] + [allowed_folder(p.get('folder')) for p in load_state().get('projects', [])]
-                ok_root = any(r and (os.path.normcase(path) == os.path.normcase(os.path.realpath(r)) or _inside(r, path)) for r in roots)
-                if not (os.path.isfile(path) or os.path.isdir(path)) or not ok_root:
+                path = saved_path(req)
+                if not path:
                     return self._json({'error': '파일을 찾을 수 없습니다'})
                 if (os.path.isdir(path) or req.get('open')) and not safe_to_open(path):
                     # 실행 파일·스크립트·앱 묶음은 열지(실행하지) 않고 탐색기·Finder에서 위치만 보여 준다
