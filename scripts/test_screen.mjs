@@ -60,11 +60,11 @@ function show(s, msg) {
   return s.run('state.chats[0].messages[1]');
 }
 
-const SAVE = /^한글\(\.hwpx\)/, EDIT = /^✎ 고치기$/;
+const SAVE = /^한글\(\.hwpx\)/, EDIT = /^고치기$/;
 const tests = [];
 const t = (name, fn) => tests.push([name, fn]);
 
-t('화면이 오류 없이 열리고 스크립트 7개를 모두 부른다', async () => {
+t('화면이 오류 없이 열리고 스크립트를 모두 부른다', async () => {
   const s = await open();
   assert.deepEqual(s.scripts, ['tasks.js', 'checks.js', 'gates.js', 'app.js', 'room.js', 'polish.js', 'pick.js', 'block.js', 'typo.js']);
   assert.equal(s.$('stateDlg').open, false);
@@ -85,7 +85,7 @@ t('대조표 머리줄이 쟁점마다 되풀이돼도 반복으로 끊지 않�
 });
 t('스크립트끼리 같은 이름의 함수가 없다(뒤 파일이 앞 파일의 검사를 말없이 바꾸지 않게)', () => {
   const seen = {};
-  for (const f of ['tasks', 'checks', 'gates', 'app', 'room', 'polish', 'pick']) {
+  for (const f of ['tasks', 'checks', 'gates', 'app', 'room', 'polish', 'pick', 'block', 'typo']) {
     for (const m of fs.readFileSync(path.join(ROOT, 'web', f + '.js'), 'utf8').matchAll(/^(?:async )?(?:function\*?|const|let|class)\s+([\w$]+)/gm)) (seen[m[1]] ??= []).push(f + '.js');
   }
   assert.deepEqual(Object.entries(seen).filter(([, v]) => v.length > 1), []);
@@ -397,6 +397,106 @@ t('저장한 파일: PDF로 저장은 스크립트가 돌지 않는 틀에 넣�
   button(s, /^PDF로 저장$/).click();
   await until(() => s.said.some(x => /찾을 수 없습니다/.test(x.text)), '실패를 알리지 않음');
   assert.equal(button(s, /^PDF로 저장$/).disabled, false);
+});
+
+/* ---------- 사건별 화면: 왼쪽 목록, 첫 화면, 진행 줄, 기록 이어받기 ---------- */
+const file = (name, text, role = '기타') => ({ name, text, role });
+const chat = (id, projectId, task, title, attachments = [], answer = '가. 가상의 결과이다.') => ({ id, title, task, projectId,
+  messages: [{ role: 'user', content: '작성해줘', attachments }, ...(answer ? [{ role: 'assistant', task, content: answer, parts: [{ title: 'x', text: answer }] }] : [])] });
+// 가상 사건 둘과 사건에 묶지 않은 작업 하나
+const cases = (extra = []) => ({ settings: {}, rev: 1,
+  projects: [{ id: 'p1', name: '20990001 가상 창고 사건', files: [] }, { id: 'p2', name: '20990002 가상 차량 사건', files: [] }],
+  chats: [...extra,
+    chat('c1', 'p1', 'qa_reporter', '신고인 문답조서', [file('신고서.txt', '창고 문이 파손되었다', '신고인')]),
+    chat('c2', 'p1', 'analysis', '신고서 분석', [file('신고서.txt', '창고 문이 파손되었다', '신고인'), file('감정 결과.txt', '수리비 감정')]),
+    chat('c3', 'p2', 'analysis', '차량 신고서 분석', [file('차량일지.txt', '차량 운행 기록')]),
+    chat('c4', null, null, '징계 시효 질문')] });
+const openCases = (extra, opt = {}) => open({ ...opt, api: (url, body) => opt.api?.(url, body) || (url === '/api/state' && !body ? cases(extra) : null) });
+const names = s => JSON.parse(s.run('JSON.stringify(pending.map(a => a.name))'));
+const jobs = (s, re) => s.$('msgs').querySelectorAll('.job').find(b => re.test(b.textContent));
+const step = (s, re) => s.$('caseBar').querySelectorAll('.case-step').find(b => re.test(b.textContent));
+
+t('왼쪽 목록: 작업이 사건 이름 아래 모이고, 접히고, 사건 이름으로도 찾힌다', async () => {
+  const s = await openCases();
+  const rows = () => s.$('chats').querySelectorAll('.case-item, .chat-item').map(e => e.dataset.id);
+  assert.deepEqual(rows(), ['case:p1', 'c1', 'c2', 'case:p2', 'c3', 'case:', 'c4']);
+  s.$('chats').querySelectorAll('.case-fold')[0].click();
+  assert.deepEqual(rows(), ['case:p1', 'case:p2', 'c3', 'case:', 'c4']);
+  s.$('chatSearch').value = '창고 사건'; s.$('chatSearch').dispatchEvent({ type: 'input', target: s.$('chatSearch') });
+  assert.deepEqual(rows(), ['case:p1', 'c1', 'c2'], '접어 둔 사건도 찾을 때는 펼쳐 보인다');
+});
+
+t('첫 화면: 일 순서 네 묶음이 나오고, 사건을 열면 그 사건 이름과 진행 줄이 나온다', async () => {
+  const s = await openCases();
+  s.run('goHome(); useCase("")'); s.run('renderMsgs()');
+  assert.deepEqual(s.$('msgs').querySelectorAll('.job-card h2').map(e => e.textContent), ['1기록 준비', '2묻고 분석하기', '3문답 준비', '4보고서 쓰기']);
+  assert.ok(s.$('caseBar').hidden, '사건이 없으면 진행 줄도 없다');
+  s.run('openCase("p1")');
+  assert.match(s.$('msgs').querySelector('h1').textContent, /가상 창고 사건/);
+  assert.deepEqual(s.$('caseBar').querySelectorAll('.case-step').map(b => b.dataset.is), ['done', 'done', 'none', 'none', 'none']);
+  step(s, /신고서 분석/).click();
+  assert.equal(s.run('currentId'), 'c2', '끝낸 단계를 누르면 그 작업이 열린다');
+});
+
+t('다음 단계를 누르면 그 사건의 기록만 이어받고, 다른 사건으로 옮기면 딸려 가지 않는다', async () => {
+  const s = await openCases([chat('c0', 'p1', 'qa_reporter', '다시 만든 문답', [file('신고서.txt', '고쳐서 다시 낸 신고서', '신고인'), file('신고서 분석 결과.txt', '앱이 붙인 글')], '')]);
+  s.run('openCase("p1")'); step(s, /피신고인 문답/).click();
+  assert.equal(s.run('taskSel || current()?.task'), 'qa_respondent');
+  assert.deepEqual(names(s).sort(), ['감정 결과.txt', '신고서.txt'].sort(), '직접 올린 "감정 결과"는 남기고, 앱이 만든 결과 파일과 다른 사건 기록은 뺀다');
+  assert.equal(s.run('pending.find(a => a.name === "신고서.txt").text'), '고쳐서 다시 낸 신고서', '같은 이름은 나중에 올린 것을 쓴다');
+  s.run('pending.push({ name: "방금 올린 글.txt", text: "x", role: "기타" }); openCase("p2")');
+  assert.deepEqual(names(s), ['방금 올린 글.txt'], '이어받은 것만 내리고 직접 올린 것은 둔다');
+  step(s, /신고인 문답/).click();
+  assert.ok(names(s).includes('차량일지.txt') && !names(s).includes('신고서.txt'), names(s).join());
+});
+
+t('이유문에는 조사기록이 아니라 다 쓴 보고서만 이어 준다', async () => {
+  const s = await openCases([chat('c9', 'p1', 'report', '조사결과보고서', [file('신고서.txt', '창고 문이 파손되었다')], '가. 가상 보고서 본문')]);
+  s.run('openCase("p1")'); step(s, /이유문/).click();
+  assert.deepEqual(names(s), ['조사결과보고서.txt']);
+  assert.equal(s.run('pending[0].text'), '가. 가상 보고서 본문');
+});
+
+t('보고서는 쓰는 방법부터 고르고, 세 방법이 각각 제 화면을 연다', async () => {
+  const s = await openCases();
+  const ways = () => s.$('msgs').querySelectorAll('.way');
+  const go = i => { s.run('openCase("p1")'); jobs(s, /^조사결과보고서/).click(); assert.equal(ways().length, 3); ways()[i].querySelector('button').click(); };
+  s.run('openCase("p1")'); jobs(s, /^조사결과보고서/).click();
+  assert.ok(s.$('form').hidden, '방법을 고르는 동안에는 적는 칸이 없다');
+  assert.deepEqual(ways().map(w => w.querySelector('h2').textContent), ['AI가 초안 쓰기', '블록으로 조립하기', '내가 쓴 초안 다듬기']);
+  go(0);
+  assert.equal(s.run('taskSel || current()?.task'), 'report'); assert.ok(!s.$('form').hidden && names(s).includes('신고서.txt'));
+  go(1);
+  assert.match(s.$('msgs').querySelector('.brief-note').textContent, /대조표까지 쓴 뒤 멈추니/, '분석이 없으면 왜 바로 못 여는지 알린다');
+  go(2);
+  assert.ok(s.$('polishDlg').open); assert.ok(s.run('polish.c.messages[0].attachments.some(a => a.name === "신고서.txt")'));
+  assert.equal(s.run('polish.c.projectId'), 'p1', '초안이 그 사건에 들어간다');
+});
+
+t('위쪽에서 사건을 고르면 보고 있던 작업을 물어보고 옮기고, 취소하면 그대로 둔다', async () => {
+  let yes = false;
+  const s = await openCases([], { confirm: () => yes });
+  s.run('openChat("c4")'); assert.equal(s.$('project').value, '');
+  const pick = v => { s.$('project').value = v; s.$('project').onchange({ target: s.$('project') }); };
+  pick('p2');
+  assert.equal(s.run('current().projectId ?? null'), null); assert.equal(s.$('project').value, '');
+  yes = true; pick('p2');
+  assert.equal(s.run('state.chats.find(c => c.id === "c4").projectId'), 'p2'); assert.equal(s.run('currentId'), 'c4');
+});
+
+t('저장 메뉴에서 워드를 고르면 한글로 저장한 뒤 워드까지 이어서 만든다', async () => {
+  const sent = [];
+  const s = await open({ api: (url, body) => (url === '/api/export' ? (sent.push(url), { files: ['/o/보고서.hwpx'], warnings: [] }) : url === '/api/export/word' ? (sent.push(url), { file: '/o/보고서.docx', warnings: [] }) : null) });
+  const m = show(s, { role: 'assistant', task: 'report', parts: [{ title: 'x', slot: 'facts', text: '가. 글' }], content: '가. 글' });
+  button(s, /^워드\(\.docx\)/).click();
+  assert.match(s.$('exportDlg').textContent, /워드/);
+  s.$('exCaseNo').value = '20990001';
+  await s.run(`$('exportForm').onsubmit({ preventDefault() {} })`);
+  await until(() => m.files?.length === 2, '워드 파일까지 만들어지지 않음');
+  assert.deepEqual(sent, ['/api/export', '/api/export/word']); assert.equal(m.files[1], '/o/보고서.docx');
+  // 한글로만 저장하면 워드는 만들지 않는다
+  button(s, SAVE).click(); await s.run(`$('exportForm').onsubmit({ preventDefault() {} })`); await until(() => sent.length === 3, '다시 저장되지 않음');
+  await new Promise(r => setTimeout(r, 30)); assert.equal(sent.length, 3);
 });
 
 /* ---------- 화면에서 고치기 ---------- */

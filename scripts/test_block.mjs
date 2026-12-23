@@ -64,7 +64,7 @@ async function open({ model = MODEL, chats = [paused()], at = 'c1', asks } = {})
   return { ...s, calls, posts };
 }
 const button = (s, re, box = s.$('msgs')) => box.querySelectorAll('button').find(b => re.test(b.textContent));
-const start = async s => { button(s, /^블록으로 (?:보고서 )?만들기$/).click(); await until(() => s.run('Boolean(block)') && s.$('blockDlg').open, '블록 화면이 열리지 않음'); await new Promise(r => setTimeout(r, 5)); };
+const start = async s => { button(s, /^블록으로 (?:보고서 )?만들기/).click(); await until(() => s.run('Boolean(block)') && s.$('blockDlg').open, '블록 화면이 열리지 않음'); await new Promise(r => setTimeout(r, 5)); };
 const put = s => JSON.parse(s.run('JSON.stringify(block.bk.put)'));
 const cards = s => s.$('blockList').querySelectorAll('.bl-card');
 const card = (s, re) => cards(s).find(e => re.test(e.querySelector('.bl-text').textContent));

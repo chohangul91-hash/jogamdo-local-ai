@@ -1172,7 +1172,7 @@ def purge_case(chat_ids, files, project='', folder=''):
             raise StateError(STATE_ERROR) from e
         alive = gone & {x.get('id') for k in ('chats', 'projects') for x in current.get(k, []) if isinstance(x, dict)}
         if alive:
-            raise ValueError('아직 기록에 남은 대화나 프로젝트가 있어요. 화면에서 지운 뒤 저장이 끝나면 다시 시도해 주세요.')
+            raise ValueError('아직 기록에 남은 작업이나 사건이 있어요. 화면에서 지운 뒤 저장이 끝나면 다시 시도해 주세요.')
         for b in (_backup_paths() if gone else []):
             if not os.path.exists(b):
                 continue
@@ -1337,10 +1337,10 @@ def mcp_prepare(req):
     if paths:
         root = allowed_folder(req.get('folder'))
         if not root:
-            return {'error': '파일은 프로젝트에 연결한 폴더 안에 있어야 해요. 프로젝트 설정에서 폴더를 연결하면 해결돼요.'}
+            return {'error': '파일은 사건에 연결한 폴더 안에 있어야 해요. 사건 설정에서 폴더를 연결하면 해결돼요.'}
         for v in paths:
             if not _inside_folder(root, v):
-                return {'error': '프로젝트 폴더 밖의 파일은 읽을 수 없어요: %s' % v}
+                return {'error': '사건 폴더 밖의 파일은 읽을 수 없어요: %s' % v}
     now = time.time()
     token = secrets.token_urlsafe(24)
     with _mcp_lock:
@@ -1623,13 +1623,13 @@ class Handler(SimpleHTTPRequestHandler):
             if url.path == '/api/pick-folder':
                 if WIN:
                     ps = ('Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding=[Text.Encoding]::UTF8; '
-                          '$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description="프로젝트에 연결할 폴더를 선택하세요"; '
+                          '$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description="사건에 연결할 폴더를 선택하세요"; '
                           'if($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq "OK"){$d.SelectedPath}else{exit 1}')
                     r = subprocess.run(['powershell', '-NoProfile', '-STA', '-Command', ps], capture_output=True, timeout=600)
                     out = r.stdout.decode('utf-8', errors='replace')
                 else:
                     r = subprocess.run(['osascript', '-e', 'activate', '-e',
-                                        'POSIX path of (choose folder with prompt "프로젝트에 연결할 폴더를 선택하세요")'],
+                                        'POSIX path of (choose folder with prompt "사건에 연결할 폴더를 선택하세요")'],
                                        capture_output=True, text=True, timeout=600)
                     out = r.stdout
                 if r.returncode != 0 or not out.strip():

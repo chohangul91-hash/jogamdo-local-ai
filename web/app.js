@@ -63,6 +63,7 @@ const DEFAULT_CHAR = { enabled: true, name: '조감도', persona: DEFAULT_PERSON
 
 let state = { projects: [], chats: [], settings: {} };
 let currentId = null, projectSel = '', controller = null;
+let homeView = '';  // 첫 화면에서 보는 것: '' 일 목록, 'report' 보고서 쓰는 방법, 'block' 블록으로 쓰려고 분석부터 하는 중
 let live = null;  // 작성 중인 대화 { chatId, row }: 다른 대화를 보다 돌아와도 진행 화면을 다시 붙인다
 let pending = [];             // 보내기 전 첨부 파일 [{name, text?, error?, loading}]
 let projectCtx = { id: null, files: [], all: [], chars: 0 };  // 현재 프로젝트 참고 파일 캐시(변경 없는 파일은 재추출 생략). files: 모델에 넣는 것, all: 점검에 걸린 것까지
@@ -254,45 +255,39 @@ function renderBrand() {
   if (!document.title.startsWith('✅')) document.title = `${appName} · ${appSub}`;
 }
 
-/* ---------- 프로젝트 ---------- */
+/* ---------- 사건(기록에는 예전 이름인 project 로 남는다) ---------- */
 function renderProjects() {
-  $('project').innerHTML = '<option value="">일반 대화</option>' +
-    state.projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  $('project').innerHTML = '<option value="">사건 없음</option>' +
+    state.projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('') + '<option value="+">+ 새 사건 만들기…</option>';
   $('project').value = projectSel;
-  if ($('clearProject')) $('clearProject').hidden = !projectSel;
-  const list = $('projectList');
-  if (!list) return;
-  const refocus = listFocus(list);
-  list.innerHTML = '';
-  state.projects.forEach(p => {
-    const folderName = (p.folder || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
-    const on = p.id === projectSel;
-    const row = document.createElement('div');
-    row.className = 'proj-item' + (on ? ' active' : '');
-    row.dataset.id = p.id;
-    row.title = p.folder ? `${p.name} (${p.folder})` : p.name;
-    row.innerHTML =
-      `<button type="button" class="proj-open" aria-pressed="${on}">` +
-        `<span class="proj-item-text">` +
-          `<span class="proj-item-name">${esc(p.name)}</span>` +
-          (folderName ? `<span class="proj-item-folder">${esc(folderName)}</span>` : '') +
-        `</span>` +
-      `</button>` +
-      `<button type="button" class="icon proj-edit" title="프로젝트 설정" aria-label="${esc(p.name)} 프로젝트 설정">` +
-        `<svg class="ico ico-13" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>` +
-      `</button>`;
-    row.onclick = () => {
-      projectSel = (projectSel === p.id) ? '' : p.id;
-      pref('project', projectSel);
-      switchProject();
-    };
-    row.querySelector('.proj-edit').onclick = e => { e.stopPropagation(); openProjectDlg(p); };
-    list.appendChild(row);
-  });
-  refocus('.proj-open', projectSel);
+  $('editProject').hidden = !project(projectSel);
+}
+// 보는 작업이 바뀌면 그 작업이 든 사건을 따라간다
+function useCase(id) {
+  if (projectSel === (id || '')) return;
+  projectSel = id || ''; pref('project', projectSel);
+  renderProjects();
+  loadProjectCtx().catch(e => setStatus('참고 파일 읽기 실패: ' + e.message, true));
+}
+const followCase = () => { const c = current(); if (c) useCase(project(c.projectId) ? c.projectId : ''); };
+function openChat(id) {
+  if (currentId === id) return;
+  dropCarried();
+  currentId = id; homeView = '';
+  renderList(); renderMsgs();
+}
+function openCase(id) { useCase(id); goHome(); }
+// 작업을 사건에 넣는다. 작업에 적어 둔 사건번호·진술인 정보는 사건의 빈칸에만 채운다
+function putInCase(c, id) {
+  const p = project(id);
+  if (p && c.caseInfo) {
+    const to = p.caseInfo = { ...(p.caseInfo || {}) };
+    Object.entries(c.caseInfo).forEach(([k, v]) => { if (k === 'qa') to.qa = { ...v, ...(to.qa || {}) }; else if (!to[k]) to[k] = v; });
+  }
+  c.projectId = p ? p.id : null;
 }
 
-// 사이드바 목록(대화·프로젝트)은 누를 때마다 다시 그린다. 키보드로 쓰던 중이면 다시 그린 뒤에도
+// 사이드바 목록(사건·작업)은 누를 때마다 다시 그린다. 키보드로 쓰던 중이면 다시 그린 뒤에도
 // 같은 행(없으면 선택된 행, 그것도 없으면 첫 행)의 단추로 초점을 돌려준다.
 function listFocus(box) {
   const a = document.activeElement;
@@ -305,16 +300,15 @@ function listFocus(box) {
   };
 }
 // 위·아래 화살표로 목록의 행 사이를 옮겨 다닌다
-for (const [id, sel] of [['chats', '.chat-open'], ['projectList', '.proj-open']]) {
-  $(id)?.addEventListener('keydown', e => {
-    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.isComposing) return;
-    const items = [...$(id).querySelectorAll(sel)];
-    const i = items.findIndex(b => b.closest('[data-id]')?.contains(document.activeElement));
-    if (i < 0 || e.target.tagName === 'INPUT') return;
-    e.preventDefault();
-    items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
-  });
-}
+const LIST_ROW = '.chat-open, .case-open';
+$('chats').addEventListener('keydown', e => {
+  if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.isComposing) return;
+  const items = [...$('chats').querySelectorAll(LIST_ROW)];
+  const i = items.findIndex(b => b.closest('[data-id]')?.contains(document.activeElement));
+  if (i < 0 || e.target.tagName === 'INPUT') return;
+  e.preventDefault();
+  items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
+});
 
 // 폴더 자료도 첨부와 같은 점검을 거친다. 확인했다는 기록은 그 파일의 그 내용(sig)에만 붙어, 파일이 바뀌면 다시 묻는다.
 // 값: sig = 확인함, '-' + sig = 넣지 않기로 함
@@ -357,7 +351,7 @@ async function loadProjectCtx(force) {
   const r = await api('/api/read-files', { method: 'POST', body: JSON.stringify({ folder: p.folder, files: p.files, sigs }) });
   const raw = r.files || [];
   const bad = raw.filter(f => f.error);
-  if (r.error) setStatus('프로젝트 폴더: ' + r.error, true);
+  if (r.error) setStatus('사건 폴더: ' + r.error, true);
   else if (bad.length) setStatus(`참고 파일 ${bad.length}개를 읽지 못함: ${bad[0].path} — ${bad[0].error}`, true);
   const all = [];
   for (const f of raw) {
@@ -391,15 +385,17 @@ function systemPrompt(p, ctx, tools) {
 }
 
 const dlg = $('projectDlg');
-let editing = null;  // 편집 중인 프로젝트 사본
+let editing = null;  // 편집 중인 사건 사본
+let moving = null;  // 새 사건을 만들면 거기에 넣을 작업
 
-function openProjectDlg(p) {
+function openProjectDlg(p, chat = null) {
+  moving = chat;
   editing = p ? JSON.parse(JSON.stringify(p)) : { id: uid(), name: '', instructions: '', folder: '', files: [] };
-  $('dlgTitle').textContent = p ? '프로젝트 설정' : '새 프로젝트';
+  $('dlgTitle').textContent = p ? '사건 설정' : '새 사건';
   $('pName').value = editing.name;
   $('pInstr').value = editing.instructions || '';
   $('pAnon').checked = !!editing.anonymous;
-  $('deleteProject').hidden = !p;
+  $('deleteProject').hidden = $('purgeProject').hidden = !p;
   renderFolder();
   dlg.showModal();
 }
@@ -465,13 +461,14 @@ $('projectForm').onsubmit = e => {
   if (editing.folder) { editing.files = checkedFiles(); editing.fileRoles = selectedFileRoles(); }
   const i = state.projects.findIndex(p => p.id === editing.id);
   if (i >= 0) state.projects[i] = editing; else state.projects.push(editing);
+  if (moving) { putInCase(moving, editing.id); moving = null; }
   projectSel = editing.id; pref('project', projectSel);
   projectCtx.id = null;
   save(); dlg.close(); switchProject();
 };
 $('deleteProject').onclick = () => {
   const n = state.chats.filter(c => c.projectId === editing.id).length;
-  if (!confirm(`"${editing.name}" 프로젝트를 삭제할까요?` + (n ? `\n안의 대화 ${n}개는 "일반 대화"로 옮겨져요.` : '') + '\n(연결된 폴더의 파일은 지워지지 않아요)')) return;
+  if (!confirm(`"${editing.name}" 사건을 목록에서 지울까요?` + (n ? `\n안의 작업 ${n}개는 "사건 없음"으로 옮겨져요.` : '') + '\n(연결된 폴더의 파일은 지워지지 않아요)')) return;
   state.projects = state.projects.filter(p => p.id !== editing.id);
   state.chats.forEach(c => { if (c.projectId === editing.id) c.projectId = null; });
   projectSel = ''; pref('project', '');
@@ -520,14 +517,23 @@ $('purgeProject').onclick = async () => {
   dlg.close(); switchProject();
 };
 $('addProject').onclick = () => openProjectDlg(null);
-if ($('editProject')) $('editProject').onclick = () => project(projectSel) && openProjectDlg(project(projectSel));
-if ($('clearProject')) $('clearProject').onclick = () => { projectSel = ''; pref('project', ''); switchProject(); };
-$('project').onchange = () => { projectSel = $('project').value; pref('project', projectSel); switchProject(); };
+$('editProject').onclick = () => project(projectSel) && openProjectDlg(project(projectSel));
+// 첫 화면에서는 일할 사건을 고르고, 작업을 보고 있을 때는 그 작업을 다른 사건으로 옮긴다
+$('project').onchange = () => {
+  const to = $('project').value, c = current();
+  const chat = c?.messages.length ? c : null;
+  $('project').value = projectSel;
+  if (chat && live?.chatId === chat.id) return alert('이 작업은 지금 작성 중이에요. 끝난 뒤에 옮겨 주세요.');
+  if (to === '+') return openProjectDlg(null, chat);
+  if (!chat) { if (c) c.projectId = to || null; return openCase(to); }
+  if (!confirm(`"${chat.title}" 작업을 ${to ? `「${project(to).name}」 사건으로` : '"사건 없음"으로'} 옮길까요?`)) return;
+  putInCase(chat, to);
+  save(); renderList(); renderMsgs();
+};
 
-function switchProject(keepWelcome = false) {
+function switchProject() {
   renderProjects();
-  const inView = chatsInView();
-  if (!keepWelcome && !inView.some(c => c.id === currentId)) currentId = inView[0]?.id ?? null;
+  if (!chatsInView().some(c => c.id === currentId)) { currentId = null; taskSel = ''; homeView = ''; }
   renderList(); renderMsgs();
   loadProjectCtx().catch(e => setStatus('참고 파일 읽기 실패: ' + e.message, true));
 }
@@ -614,6 +620,7 @@ function updateToolBadge() {
   if (!catalog) return;
   const ok = catalog.filter(s => !s.error);
   const on = ok.filter(s => toolOn(s.name));
+  $('toolBadge').hidden = !ok.length;
   $('toolBadge').innerHTML = ICO_WRENCH + '<span>' + (ok.length ? `도구 ${on.length}/${ok.length}` : '도구 없음') + '</span>';
   updateBadges();
 }
@@ -621,60 +628,81 @@ function updateToolBadge() {
 /* ---------- 대화 목록 ---------- */
 let chatQuery = '';
 $('chatSearch').addEventListener('input', e => { chatQuery = e.target.value.trim().toLowerCase(); renderList(); });
+const taskName = id => (taskById(id)?.label || '').replace(/^\S+\s/, '');
+const listFold = () => { try { return new Set(JSON.parse(pref('caseFold') || '[]')); } catch { return new Set(); } };
+const ICO_CHEV = '<svg class="ico ico-12" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>';
+const ICO_GEAR = '<svg class="ico ico-13" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 function renderList() {
-  state.chats = state.chats.filter(c => c.messages.length || c.id === currentId);  // 눌러만 본 빈 대화는 다른 대화로 옮기면 사라진다
+  followCase();
+  state.chats = state.chats.filter(c => c.messages.length || c.id === currentId);  // 눌러만 본 빈 작업은 다른 화면으로 옮기면 사라진다
   const box = $('chats');
   const refocus = listFocus(box);
   box.innerHTML = '';
-  const list = chatsInView().filter(c => {
-    if (!chatQuery) return true;
-    if ((c.title || '').toLowerCase().includes(chatQuery)) return true;
-    return c.messages.some(m => (m.content || '').toLowerCase().includes(chatQuery));
-  });
-  if (!list.length) box.innerHTML = `<div class="none">${chatQuery ? '검색 결과가 없어요' : '아직 대화가 없어요'}</div>`;
-  const chatTagOf = t => {
-    if (t === 'record_qa') return ['기록', 'record'];
-    if (t === 'analysis') return ['분석', 'analysis'];
-    if (t === 'qa_reporter' || t === 'qa_respondent') return ['문답', 'qa'];
-    if (t === 'qa_written') return ['서면', 'qa'];
-    if (t === 'report') return ['보고서', 'report'];
-    if (t === 'precheck') return ['사전', 'precheck'];
-    if (t === 'reason') return ['이유문', 'reason'];
-    if (t === 'room') return ['조사실', 'qa'];
-    if (t === 'polish') return ['초안', 'report'];
-    return ['대화', 'chat'];
-  };
-  list.forEach(c => {
-    const el = document.createElement('div');
-    const on = c.id === currentId;
-    el.className = 'chat-item' + (on ? ' active' : '');
-    el.dataset.id = c.id;
-    const [tagLabel, tagKind] = chatTagOf(c.room ? 'room' : c.polish ? 'polish' : c.task);
-    const isLive = live?.chatId === c.id;
-    el.innerHTML = `<button type="button" class="chat-open"${on ? ' aria-current="true"' : ''}>` +
-        (isLive ? '<i class="chat-live-dot" title="작성 중"></i>' : '') +
-        `<em class="chat-tag" data-kind="${tagKind}">${tagLabel}</em>` +
-        '<span class="chat-title"></span>' +
-      '</button>' +
-      '<button type="button" class="icon" title="이름 바꾸기" aria-label="이름 바꾸기">✎</button>' +
-      '<button type="button" class="icon" title="삭제" aria-label="삭제">✕</button>';
-    const title = el.querySelector('.chat-title');
-    const [renameBtn, delBtn] = el.querySelectorAll('button.icon');
-    title.textContent = c.title;
-    title.title = c.title;
-    el.querySelector('.chat-open').ondblclick = e => { e.stopPropagation(); rename(el, c); };
-    el.onclick = () => { if (currentId !== c.id) { currentId = c.id; renderList(); renderMsgs(); } };
-    renameBtn.onclick = e => { e.stopPropagation(); rename(el, c); };
-    delBtn.onclick = e => {
-      e.stopPropagation();
-      if (!confirm(`"${c.title}" 대화를 삭제할까요?`)) return;
-      state.chats = state.chats.filter(x => x.id !== c.id);
-      if (currentId === c.id) currentId = chatsInView()[0]?.id ?? null;
-      save({ shrink: true }); renderList(); renderMsgs();
+  const has = v => (v || '').toLowerCase().includes(chatQuery);
+  const hit = c => !chatQuery || has(c.title) || c.messages.some(m => has(m.content));
+  const chats = state.chats.filter(c => c.messages.length);
+  const first = id => chats.findIndex(c => c.projectId === id);  // 최근에 일한 사건부터. 아직 빈 새 사건은 맨 위에
+  const groups = state.projects.map(p => ({ id: p.id, p, name: p.name, at: first(p.id), chats: chats.filter(c => c.projectId === p.id) })).sort((a, b) => a.at - b.at);
+  const loose = chats.filter(c => !project(c.projectId));
+  if (loose.length) groups.push({ id: '', name: state.projects.length ? '사건 없음' : '최근 작업', chats: loose });
+  const fold = listFold();
+  let shown = 0;
+  groups.forEach(g => {
+    const list = has(g.p?.name) ? g.chats : g.chats.filter(hit);
+    if (chatQuery && !list.length && !has(g.p?.name)) return;
+    shown++;
+    const folded = !chatQuery && fold.has(g.id);
+    const head = document.createElement('div');
+    head.className = 'case-item' + (g.id === projectSel && !currentId ? ' active' : '');
+    head.dataset.id = 'case:' + g.id;
+    head.innerHTML = `<button type="button" class="icon case-fold" aria-expanded="${!folded}" aria-label="${esc(g.name)} ${folded ? '펼치기' : '접기'}">${ICO_CHEV}</button>` +
+      `<button type="button" class="case-open"${g.id === projectSel && !currentId ? ' aria-current="true"' : ''} title="${esc(g.name)}">${esc(g.name)}</button>` +
+      (g.p ? `<button type="button" class="icon case-edit" title="사건 설정" aria-label="${esc(g.name)} 사건 설정">${ICO_GEAR}</button>` : '');
+    head.querySelector('.case-fold').onclick = () => {
+      if (fold.has(g.id)) fold.delete(g.id); else fold.add(g.id);
+      pref('caseFold', JSON.stringify([...fold].filter(id => !id || project(id))));
+      renderList();
     };
-    box.appendChild(el);
+    head.querySelector('.case-open').onclick = () => openCase(g.id);
+    if (g.p) head.querySelector('.case-edit').onclick = () => openProjectDlg(g.p);
+    box.appendChild(head);
+    if (!folded) list.forEach(c => box.appendChild(chatRow(c, g.p)));
   });
-  refocus('.chat-open', currentId);
+  if (!shown) box.innerHTML = `<div class="none">${chatQuery ? '찾는 사건이나 작업이 없어요' : '아직 작업이 없어요'}</div>`;
+  refocus(LIST_ROW, currentId || 'case:' + projectSel);
+  box.querySelector('.active')?.scrollIntoView?.({ block: 'nearest' });
+  renderCaseBar();
+}
+function chatRow(c, p) {
+  const el = document.createElement('div');
+  const on = c.id === currentId;
+  el.className = 'chat-item' + (on ? ' active' : '');
+  el.dataset.id = c.id;
+  // 이름을 직접 바꾼 작업만 무슨 업무인지 꼬리표로 알린다. 나머지는 제목이 곧 업무 이름이다
+  const kind = c.renamed && !c.room && !c.polish && c.task && !c.title.includes(taskName(c.task)) ? taskName(c.task) : '';
+  el.innerHTML = `<button type="button" class="chat-open"${on ? ' aria-current="true"' : ''}>` +
+      (live?.chatId === c.id ? '<i class="chat-live-dot" title="작성 중"></i>' : '') +
+      '<span class="chat-title"></span>' +
+      (kind ? `<em class="chat-tag">${esc(kind)}</em>` : '') +
+    '</button>' +
+    '<button type="button" class="icon" title="이름 바꾸기" aria-label="이름 바꾸기">✎</button>' +
+    '<button type="button" class="icon" title="삭제" aria-label="삭제">✕</button>';
+  const title = el.querySelector('.chat-title');
+  const [renameBtn, delBtn] = el.querySelectorAll('button.icon');
+  const no = p?.caseInfo?.caseNo;
+  title.textContent = no && c.title.startsWith(no + ' ') ? c.title.slice(no.length + 1) : c.title;  // 사건 아래에서는 사건번호를 되풀이하지 않는다
+  title.title = c.title;
+  el.querySelector('.chat-open').ondblclick = e => { e.stopPropagation(); rename(el, c); };
+  el.onclick = () => openChat(c.id);
+  renameBtn.onclick = e => { e.stopPropagation(); rename(el, c); };
+  delBtn.onclick = e => {
+    e.stopPropagation();
+    if (!confirm(`"${c.title}" 작업을 삭제할까요?`)) return;
+    state.chats = state.chats.filter(x => x.id !== c.id);
+    if (currentId === c.id) { currentId = null; taskSel = ''; homeView = ''; }
+    save({ shrink: true }); renderList(); renderMsgs();
+  };
+  return el;
 }
 
 function rename(el, c) {
@@ -698,47 +726,109 @@ function rename(el, c) {
   input.onclick = e => e.stopPropagation();
 }
 
-/* ---------- 메시지 ---------- */
-const MODE_GROUPS = [
-  {
-    title: '대화 · 질의',
-    items: [
-      { id: '', title: '일반 대화', desc: '자유 질문·초안 다듬기·도구 활용' },
-      { id: 'record_qa', title: '🔎 기록 분석 · 질의', desc: '사건 기록을 올려두고 출처 기반으로 자유 질문' }
-    ]
-  },
-  {
-    title: '조사 작성 (5단계)',
-    items: [
-      { id: 'analysis', title: '① 신고서 분석', desc: '쟁점·타임라인·입증 자료 정리' },
-      { id: 'qa_reporter', title: '② 신고인 문답조서', desc: '문답조서 서식 · 질문지 작성' },
-      { id: 'qa_respondent', title: '③ 피신고인 문답조서', desc: '문답조서 서식 · 반박·증거 확인' },
-      { id: 'report', title: '④ 조사결과보고서', desc: '결과보고서·기록목록 · 대조표·결론' },
-      { id: 'reason', title: '⑤ 이유문', desc: '결정 이유서 · 신고인·피신고인 통지문' }
-    ]
-  },
-  {
-    title: '보조 서식',
-    items: [
-      { id: 'qa_written', title: '③-2 서면 문답조서', desc: '서면 문답조서 서식' },
-      { id: 'precheck', title: '④-2 사전조사 결과보고서', desc: '사전조사 결과보고서 서식' }
-    ]
-  }
+/* ---------- 사건의 진행 상황과 새 일 시작 ---------- */
+const CASE_STEPS = [
+  ['신고서 분석', ['analysis']],
+  ['신고인 문답', ['qa_reporter']],
+  ['피신고인 문답', ['qa_respondent']],
+  ['보고서', ['report', 'precheck']],
+  ['이유문', ['reason']]
 ];
-function syncModeSwitcher() {
-  const cur = (current() ? current().task : taskSel) || '';
-  const isChat = cur === '';
-  const isRec = cur === 'record_qa';
-  const isForm = !isChat && !isRec;
-  $('segChat')?.classList.toggle('active', isChat);
-  $('segRecord')?.classList.toggle('active', isRec);
-  $('modeBtn')?.classList.toggle('active', isForm);
-  const lblEl = $('modeBtnLabel');
-  if (lblEl) lblEl.textContent = isForm ? (taskById(cur)?.label || cur) : '조사 서식 작성';
-  const menu = $('modeMenu');
-  if (menu) {
-    menu.querySelectorAll('.mode-opt').forEach(btn => btn.classList.toggle('active', (btn.dataset.mode || '') === cur));
+const madeBy = (c, tasks) => c.messages.find(m => m.role === 'assistant' && tasks.includes(m.task) && m.content && (!byHand(m) || m.parts?.length));
+// 한 단계가 어디까지 됐는지. 참고인 조사실은 신고인 문답으로 치지 않는다
+function stepState(p, tasks) {
+  const mine = state.chats.filter(c => c.projectId === p.id && c.messages.length && tasks.includes(c.task) && c.room?.role !== '참고인');
+  const busy = mine.find(c => live?.chatId === c.id), done = mine.find(c => madeBy(c, tasks));
+  return busy ? { chat: busy, is: 'busy', say: '작성 중' } : done ? { chat: done, is: 'done', say: '작성함' } : mine.length ? { chat: mine[0], is: 'stop', say: '쓰다 멈춤' } : { is: 'none', say: '' };
+}
+function renderCaseBar() {
+  const bar = $('caseBar'), p = project(projectSel), cur = current()?.task || taskSel;
+  bar.hidden = !p;
+  bar.innerHTML = '';
+  if (!p) return;
+  CASE_STEPS.forEach(([name, tasks]) => {
+    const st = stepState(p, tasks), b = document.createElement('button'), here = tasks.includes(cur) || (homeView === 'report' && !currentId && name === '보고서');
+    b.type = 'button'; b.className = 'case-step'; b.dataset.is = st.is;
+    if (here) b.setAttribute('aria-current', 'step');
+    b.innerHTML = `<i aria-hidden="true">${st.is === 'done' ? ICO_CHECK : ''}</i><span>${name}</span>${st.say ? `<small>${st.say}</small>` : ''}`;
+    b.title = st.chat ? `${name} 열기` : `${name} 시작하기. 이 사건에 넣은 기록을 이어서 써요`;
+    b.onclick = () => st.chat ? openChat(st.chat.id) : name === '보고서' ? openReportWays() : startTask(tasks[0]);
+    bar.appendChild(b);
+  });
+}
+// 이 사건의 다른 작업에 넣었던 기록과 조사실 문답. 폴더로 연결한 파일은 따로 읽으므로 뺀다
+function caseRecords(p, task) {
+  const mine = state.chats.filter(c => c.projectId === p.id && c.messages.length).reverse(), msgs = mine.flatMap(c => c.messages);
+  const out = new Map(), folder = new Set((p.files || []).map(f => f.split(/[\\/]/).pop().normalize('NFC')));
+  const put = (name, a) => out.set(name, { name, text: a.text, role: a.role, ...(a.cut ? { cut: a.cut } : {}), carried: true });
+  if (task === 'reason') {  // 이유문은 결정문으로 쓴다. 조사기록이 아니라 다 쓴 보고서만 이어 준다
+    const m = mine.map(c => madeBy(c, ['report'])).filter(Boolean).at(-1);
+    if (m) put('조사결과보고서.txt', { text: m.content, role: '기타' });
+    return [...out.values()];
   }
+  msgs.filter(m => m.asSource?.text).forEach(({ asSource: a }) => {  // 조사실 문답은 적을 때마다 바뀌므로, 다른 작업에 넣은 사본이 아니라 지금 것을 쓴다
+    let name = a.name;
+    for (let n = 2; out.has(name); n++) name = a.name.replace(/(\.\w+)?$/, ` (${n})$1`);
+    put(name, a);
+  });
+  const said = new Set(out.keys()), ours = new Set(TASKS.map(x => `${taskName(x.id)} 결과.txt`));  // ours: 앞 업무를 이어갈 때 앱이 만들어 붙인 파일. 기록이 아니다
+  msgs.flatMap(m => m.attachments || []).forEach(a => {  // 같은 이름을 다시 올렸으면 나중 것으로 바뀐다
+    if (a.text && !said.has(a.name) && !folder.has(a.name.normalize('NFC')) && !ours.has(a.name)) put(a.name, a);
+  });
+  if (/^qa_(?:reporter|written)$/.test(task || '')) {
+    const m = mine.map(c => madeBy(c, ['analysis'])).filter(Boolean).at(-1);
+    if (m) put('신고서 분석 결과.txt', { text: m.content, role: '기타' });
+  }
+  return [...out.values()];
+}
+// 이어받아 올려 둔 기록은 그 일을 그만두면 내린다(다른 사건 작업에 딸려 가지 않게). 직접 올린 파일은 둔다
+function dropCarried() {
+  if (!pending.some(a => a.carried)) return;
+  pending = pending.filter(a => !a.carried); renderPending();
+}
+function carryRecords(task) {
+  const p = project(projectSel);
+  dropCarried();
+  if (!p) return;
+  const have = new Set(pending.map(a => a.name.normalize('NFC')));
+  pending.push(...caseRecords(p, task).filter(a => !have.has(a.name.normalize('NFC'))));
+  renderPending();
+}
+function startTask(id, view = '') {
+  const c = current();
+  homeView = view; taskSel = id;
+  if (c && !c.messages.length) c.task = id || null; else newChat();
+  $('task').value = id;
+  carryRecords(id);
+  renderList(); renderMsgs();
+  $('input').focus();
+}
+function openReportWays() {
+  goHome(); homeView = 'report';
+  renderMsgs(); renderCaseBar();
+  $('msgs').querySelector('.way button')?.focus();
+}
+// 도구 화면은 지금 보는 작업의 기록을 가져간다. 사건 첫 화면에서 열면 그 사건의 기록을 대신 넣어 준다
+function openTool(id) {
+  const p = project(projectSel), home = !current()?.messages.length;
+  $(id).click();
+  if (!p || !home) return;
+  if (id === 'openRoom' && $('roomDlg').open) { roomPending = caseRecords(p, 'room').map(({ carried, ...a }) => ({ ...a, role: a.role || inferSourceRole(a, []) })); roomRenderFiles(); }
+  if (id === 'openPolish' && $('polishDlg').open && polish) polish.c.messages[0].attachments = caseRecords(p, 'polish').map(({ carried, ...a }) => a);
+}
+// 블록은 대조표가 있어야 만들어진다. 이 사건에 없으면 분석부터 시작하고, 대조표에서 멈췄을 때 이어진다고 알려 준다
+function openBlockWay() {
+  if (controller) { alert('지금 작성 중인 답변이 끝난 뒤에 열어 주세요.'); return; }
+  const p = project(projectSel), mine = state.chats.filter(c => (!p || c.projectId === p.id) && (blockFrom(c) || c.blocks));
+  if (!mine.length) { startTask('report', 'block'); return; }
+  if (p && mine.length === 1) openChat(mine[0].id);
+  $('openBlock').click();
+}
+
+function syncTask() {
+  const tid = (current() ? current().task : taskSel) || '';
+  $('form').hidden = homeView === 'report' && !current();  // 방법을 고르는 화면에서는 적을 것이 없다
+  $('taskName').textContent = tid ? taskName(tid) : current()?.messages.length ? '질문' : '';
   syncPrecheckGuideVisibility();
 }
 function updatePrecheckGuideUI() {
@@ -814,74 +904,95 @@ if ($('shutdownBtn')) $('shutdownBtn').onclick = async () => {
   document.title = '종료됨 · 로컬 AI';
   setTimeout(() => { try { window.close(); } catch {} }, 400);
 };
-if ($('segChat')) $('segChat').onclick = () => { $('task').value = ''; $('task').onchange(); };
-if ($('segRecord')) $('segRecord').onclick = () => { $('task').value = 'record_qa'; $('task').onchange(); };
 function renderTaskSelect() {
-  $('task').innerHTML = '<option value="">일반 대화</option>' + TASKS.map(t => `<option value="${t.id}">${esc(t.label)}</option>`).join('');
+  $('task').innerHTML = '<option value="">질문</option>' + TASKS.map(t => `<option value="${t.id}">${esc(t.label)}</option>`).join('');
   $('task').value = (current() ? current().task : taskSel) || '';
-  const menu = $('modeMenu');
-  if (menu) {
-    menu.innerHTML = MODE_GROUPS.map(g =>
-      `<div class="mode-sec-title">${esc(g.title)}</div>` +
-      g.items.map(it =>
-        `<button type="button" class="mode-opt" role="menuitem" data-mode="${esc(it.id)}">` +
-          `<span class="mode-opt-body">` +
-            `<span class="mode-opt-title">${esc(it.title)}${it.badge ? `<span class="mode-pill-new">${esc(it.badge)}</span>` : ''}</span>` +
-            `<span class="mode-opt-desc">${esc(it.desc)}</span>` +
-          `</span>` +
-          `<span class="mode-opt-chk">${ICO_CHECK}</span>` +
-        `</button>`
-      ).join('')
-    ).join('');
-    menu.querySelectorAll('.mode-opt').forEach(btn => {
-      btn.onclick = () => {
-        $('modeSwitcher')?.classList.remove('open');
-        $('modeBtn')?.setAttribute('aria-expanded', 'false');
-        const nextMode = btn.dataset.mode || '';
-        if ($('task').value === nextMode && (!current() || !current().messages.length)) return;
-        $('task').value = nextMode;
-        $('task').onchange();
-      };
-    });
+  syncTask();
+}
+$('task').onchange = () => startTask($('task').value);
+
+const HOME_JOBS = [
+  ['기록 준비', [
+    ['PDF 개인정보 가리기', '이름·연락처를 찾아 검게 가려요', () => openTool('openRedact')],
+    ['스캔 기록을 글자로 바꾸기', '스캔·한글 파일을 깨끗한 글로 정리해요', () => openTool('openRefine')]]],
+  ['묻고 분석하기', [
+    ['기록에 질문하기', '출처를 달아 답해요', () => startTask('record_qa')],
+    ['신고서 분석', '쟁점과 날짜, 입증할 것을 정리해요', () => startTask('analysis')]]],
+  ['문답 준비', [
+    ['신고인 문답조서', '사실을 특정하는 질문', () => startTask('qa_reporter')],
+    ['피신고인 문답조서', '소명과 증거를 확인하는 질문', () => startTask('qa_respondent')],
+    ['서면 문답조서', '우편·전자우편으로 받을 질문', () => startTask('qa_written')],
+    ['조사실', '문답을 적으며 기록과 맞춰 봐요', () => openTool('openRoom')]]],
+  ['보고서 쓰기', [
+    ['조사결과보고서', '쓰는 방법을 골라요', () => openReportWays()],
+    ['사전조사 보고서', '각하·취하로 끝내는 사건', () => startTask('precheck')],
+    ['이유문', '신고인·피신고인 통지용', () => startTask('reason')],
+    ['오탈자 검수', '다 쓴 글에서 틀린 글자만 찾아요', () => openTool('openTypo')]]]
+];
+const REPORT_WAYS = [
+  ['AI가 초안 쓰기', '기록이 다 모였고, 처음부터 끝까지 맡기고 싶을 때', '기록을 읽고 대조표를 만든 뒤 한 번 멈춰요. 쟁점과 넣을 내용을 확인하면 끝까지 씁니다.', () => startTask('report')],
+  ['블록으로 조립하기', '무엇을 넣을지 하나하나 직접 정하고 싶을 때', '기록에서 뽑은 사실을 보고서 칸에 끌어다 놓으면 칸에 맞는 문장으로 씁니다.', () => openBlockWay()],
+  ['내가 쓴 초안 다듬기', '이미 적어 둔 글이 있을 때', '대충 적은 글을 보고서 문장으로 고쳐요. 내용은 보태지 않아서 가벼운 모델로도 됩니다.', () => openTool('openPolish')]
+];
+function homePage() {
+  const box = document.createElement('div'), p = project(projectSel);
+  box.className = 'empty home';
+  if (p) {
+    const works = state.chats.filter(c => c.projectId === p.id && c.messages.length).length, recs = caseRecords(p).length + (p.files?.length || 0);
+    box.innerHTML = `<div class="home-top"><div><h1>${esc(p.name)}</h1><p>${works || recs ? `기록 ${recs}개 · 작업 ${works}개. 새 일을 시작하면 넣어 둔 기록이 그대로 이어져요.` : '새 사건이에요. 할 일을 고르고 기록을 넣어 주세요.'}</p></div>${charOn() ? HOME_BIRD : ''}</div>`;
+  } else {
+    box.innerHTML = `<div class="home-top"><div><h1>무엇을 할까요?</h1><p>일하는 순서대로 놓았어요. 그냥 물어보려면 아래 칸에 바로 적으세요.</p></div>${charOn() ? HOME_BIRD : ''}</div>`;
   }
-  syncModeSwitcher();
-}
-if ($('modeBtn')) {
-  $('modeBtn').onclick = e => {
-    e.stopPropagation();
-    const sw = $('modeSwitcher');
-    const open = !sw.classList.contains('open');
-    sw.classList.toggle('open', open);
-    $('modeBtn').setAttribute('aria-expanded', String(open));
-  };
-  document.addEventListener('click', e => {
-    const sw = $('modeSwitcher');
-    if (sw?.classList.contains('open') && !sw.contains(e.target)) {
-      sw.classList.remove('open');
-      $('modeBtn')?.setAttribute('aria-expanded', 'false');
-    }
+  const grid = document.createElement('div');
+  grid.className = 'jobs';
+  HOME_JOBS.forEach(([title, items], i) => {
+    const card = document.createElement('section');
+    card.className = 'job-card';
+    card.innerHTML = `<h2><i>${i + 1}</i>${title}</h2>`;
+    items.forEach(([name, desc, go]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'job';
+      b.innerHTML = `<b>${name}</b><span>${desc}</span>`;
+      b.onclick = go;
+      card.appendChild(b);
+    });
+    grid.appendChild(card);
   });
+  box.appendChild(grid);
+  return box;
 }
-$('task').onchange = () => {
-  taskSel = $('task').value;
-  const c = current();
-  if (c && !c.messages.length) { c.task = taskSel || null; save(); renderMsgs(); }
-  else newChat();
-  syncModeSwitcher();
-  $('input').focus();
-};
+const HOME_BIRD = '<div class="home-bird"><img src="assets/mascot.png" data-fallback="assets/logo.svg" alt=""></div>';
+function reportWaysPage() {
+  const box = document.createElement('div');
+  box.className = 'empty home';
+  box.innerHTML = '<button type="button" class="brief-back">← 첫 화면</button><div class="home-top"><div><h1>조사결과보고서를 어떻게 쓸까요?</h1><p>어느 방법이든 결과는 같은 보고서 양식으로 저장돼요.</p></div></div>';
+  box.querySelector('.brief-back').onclick = goHome;
+  const list = document.createElement('div');
+  list.className = 'ways';
+  REPORT_WAYS.forEach(([name, when, how, go]) => {
+    const w = document.createElement('section');
+    w.className = 'way';
+    w.innerHTML = `<div><h2>${name}</h2><p class="way-when">${when}</p><p>${how}</p></div><button type="button">시작</button>`;
+    w.querySelector('button').setAttribute('aria-label', `${name} 시작`);
+    w.querySelector('button').onclick = go;
+    list.appendChild(w);
+  });
+  box.appendChild(list);
+  return box;
+}
 
 function renderMsgs() {
+  followCase();
   const box = $('msgs');
   const c = current();
   $('task').value = (c ? c.task : taskSel) || '';
-  syncModeSwitcher();
+  syncTask(); renderCaseBar();
   applyModel();
   if (!c || !c.messages.length) {
     const p = project(projectSel);
     const tk = c ? taskOf(c) : taskById(taskSel);
     box.innerHTML = '';
-    const empty = document.createElement('div');
+    let empty = document.createElement('div');
     empty.className = 'empty';
     const FORM_BADGE = {
       record_qa: '사건 기록 자유 질의 · 출처 기반',
@@ -902,10 +1013,11 @@ function renderMsgs() {
       head.innerHTML =
         `<div>` +
           `<div class="brief-kicker"><span>${esc(FORM_BADGE[tk.id] || '기관 서식 · HWPX')}</span>${p ? `<span>· ${esc(p.name)}</span>` : ''}</div>` +
-          `<h2>${esc(tk.label)}</h2>` +
+          `<h2>${esc(taskName(tk.id))}</h2>` +
           `<p class="brief-sub">${esc(tk.hint)}</p>` +
         `</div>`;
       card.appendChild(head);
+      if (tk.id === 'report' && homeView === 'block') card.insertAdjacentHTML('beforeend', '<div class="brief-note">블록은 기록을 분석해야 만들어져요. 기록을 넣고 시작하면 대조표까지 쓴 뒤 멈추니, 거기서 <b>블록으로 보고서 만들기</b>를 누르세요.</div>');
 
       const docsSec = document.createElement('div');
       docsSec.className = 'brief-sec';
@@ -955,86 +1067,13 @@ function renderMsgs() {
 
       const foot = document.createElement('div');
       foot.className = 'brief-footer';
-      foot.innerHTML = `<button type="button" class="brief-back">← 전체 업무 보기</button><div class="brief-foot-right"><button type="button" class="brief-back brief-guide-btn">사용 가이드</button><button type="button" class="primary brief-attach-btn">${ICO_CLIP} 파일 첨부하기</button></div>`;
-      foot.querySelector('.brief-back').onclick = () => { $('task').value = ''; $('task').onchange(); };
+      foot.innerHTML = `<button type="button" class="brief-back">${tk.id === 'report' ? '← 쓰는 방법' : '← 첫 화면'}</button><div class="brief-foot-right"><button type="button" class="brief-back brief-guide-btn">사용 가이드</button><button type="button" class="primary brief-attach-btn">${ICO_CLIP} 파일 첨부하기</button></div>`;
+      foot.querySelector('.brief-back').onclick = () => (tk.id === 'report' ? openReportWays() : goHome());
       foot.querySelector('.brief-guide-btn').onclick = () => openGuide();
       foot.querySelector('.brief-attach-btn').onclick = () => $('fileInput').click();
       card.appendChild(foot);
       empty.appendChild(card);
-    } else {
-      // 첫 화면: 큰 제목과 까치, '사건기록 질의' 카드, 선으로 이어진 5단계 업무, 보조 업무
-      const heroBot = AGENCY.app_name || botName();
-      const hero = document.createElement('div');
-      hero.className = 'hero-banner';
-      hero.innerHTML =
-        `<div class="hero-banner-copy">` +
-          `<div class="hero-kicker">${p ? esc(p.name) : '오프라인 로컬 전용'}</div>` +
-          `<h1 class="hero-title">${charOn() ? '어떤 사건을 정리할까요?' : '조사·감사 작업 시작'}</h1>` +
-          `<p class="hero-sub">기록을 올려 바로 질문하거나, 단계별 서식 초안을 HWPX로 작성합니다.</p>` +
-        `</div>` +
-        (charOn() ? `<div class="hero-mio-box"><img src="assets/mascot.png" data-fallback="assets/logo.svg" alt="조감도"></div>` : '');
-      empty.appendChild(hero);
-
-      const fqa = document.createElement('div');
-      fqa.className = 'featured-qa-card';  // 카드 어디를 눌러도 시작되고, 키보드로는 안의 단추들로 간다
-      fqa.innerHTML =
-        `<div class="fqa-top">` +
-          `<div>` +
-            `<div class="fqa-title">사건기록 질의</div>` +
-            `<div class="fqa-desc">PDF·HWP·문답조서를 올려 두고 출처와 원문 기준으로 바로 확인합니다.</div>` +
-          `</div>` +
-          `<button type="button" class="fqa-badge">질의 시작 →</button>` +
-        `</div>` +
-        `<div class="fqa-chips">` +
-          `<button type="button" class="fqa-chip" data-q="첨부한 기록 전체의 핵심 사실과 날짜별 타임라인을 정리해줘">타임라인 정리</button>` +
-          `<button type="button" class="fqa-chip" data-q="신고인 진술과 피신고인·기관 회신 내용이 서로 다른 부분만 뽑아줘">진술 모순 찾기</button>` +
-          `<button type="button" class="fqa-chip" data-q="기관 회신에서 기록으로 확인된 사항과 보관·확인되지 않은 사항을 나눠 정리해줘">기관 회신 대조</button>` +
-        `</div>`;
-      fqa.onclick = e => {
-        const chip = e.target.closest('.fqa-chip');
-        $('task').value = 'record_qa'; $('task').onchange();
-        if (chip) { $('input').value = chip.dataset.q; $('input').focus(); $('input').dispatchEvent(new Event('input')); }
-      };
-      empty.appendChild(fqa);
-
-      const pGrid = document.createElement('div');
-      pGrid.className = 'pipe-grid';
-      const PIPELINE = [
-        ['analysis', '신고서 분석', '쟁점·타임라인·입증사항 정리'],
-        ['qa_reporter', '신고인 문답조서', '사실 특정·추가 확인 질문'],
-        ['qa_respondent', '피신고인 문답조서', '소명 확인·증거 제시 질문'],
-        ['report', '조사결과보고서', '대조표·사실인정·결론·목록'],
-        ['reason', '결정 이유서', '신고인·피신고인 통지용']
-      ];
-      PIPELINE.forEach(([tid, title, desc], idx) => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.className = 'pipe-card';
-        b.innerHTML =
-          `<span class="pipe-step">${idx + 1}단계</span>` +
-          `<span class="pipe-title">${title}</span>` +
-          `<span class="pipe-desc">${desc}</span>`;
-        b.onclick = () => { $('task').value = tid; $('task').onchange(); };
-        pGrid.appendChild(b);
-      });
-      empty.appendChild(pGrid);
-
-      const aStrip = document.createElement('div');
-      aStrip.className = 'aux-strip';
-      const AUX = [
-        { title: '사전조사 보고서', meta: '', fn: () => { $('task').value = 'precheck'; $('task').onchange(); } },
-        { title: '서면 문답조서', meta: '', fn: () => { $('task').value = 'qa_written'; $('task').onchange(); } },
-        { title: 'PDF 개인정보 가리기', meta: '', fn: () => $('openRedact').click() },
-        { title: '사건기록 정제', meta: '', fn: () => $('openRefine').click() }
-      ];
-      AUX.forEach(item => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.className = 'aux-card';
-        b.innerHTML = `<span>${item.title}</span>${item.meta ? `<em>${item.meta}</em>` : ''}`;
-        b.onclick = item.fn;
-        aStrip.appendChild(b);
-      });
-      empty.appendChild(aStrip);
-    }
+    } else empty = homeView === 'report' ? reportWaysPage() : homePage();
     box.appendChild(empty);
   } else {
     box.innerHTML = '';
@@ -1528,182 +1567,160 @@ function downloadMd(m) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+// 단추를 누르면 펼쳐지는 목록. items: [이름, 설명, 할 일]
+function menuButton(label, items, cls = '') {
+  const w = document.createElement('div');
+  w.className = 'menu';
+  w.innerHTML = `<button type="button" class="menu-open ${cls}" aria-haspopup="true" aria-expanded="false">${esc(label)}${ICO_CHEV}</button><div class="menu-list" role="menu" hidden></div>`;
+  const [open, list] = w.children;
+  const show = on => {
+    if (on) menuClose?.();
+    list.hidden = !on; open.setAttribute('aria-expanded', String(on));
+    menuClose = on ? () => show(false) : null;
+    if (!on) return;
+    // 아래에 자리가 없으면 위로 펼친다
+    const r = open.getBoundingClientRect(), log = $('log').getBoundingClientRect(), h = list.getBoundingClientRect().height + 12;
+    list.classList.toggle('up', log.bottom - r.bottom < h && r.top - log.top > h);
+    list.querySelector('button')?.focus();
+  };
+  open.onclick = e => { e.stopPropagation(); show(list.hidden); };
+  items.forEach(([name, desc, go]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'menuitem');
+    b.innerHTML = `<b>${esc(name)}</b>${desc ? `<span>${esc(desc)}</span>` : ''}`;
+    b.onclick = () => { show(false); open.focus(); go(); };
+    list.appendChild(b);
+  });
+  w.onkeydown = e => {
+    if (list.hidden) return;
+    const all = [...list.querySelectorAll('button')], at = all.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); show(false); open.focus(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(at + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length]?.focus(); }
+    else if (e.key === 'Tab') show(false);
+  };
+  return w;
+}
+let menuClose = null;
+document.addEventListener('click', e => { if (menuClose && !e.target.closest?.('.menu-list')) menuClose(); });
+
+// 결과 아래 단추: 저장, 고치기, 오탈자 검수, 복사. 나머지는 [더 보기]에 넣는다
 function actionsBar(m) {
-  const wrap = document.createElement('div');
-  const d = document.createElement('div');
+  const wrap = document.createElement('div'), d = document.createElement('div'), c = current(), more = [];
   d.className = 'actions';
-  const b = document.createElement('button');
-  b.type = 'button'; b.textContent = '전체 복사';
-  b.onclick = () => copyText(m.content.replace(/```[^\n]*\n?/g, '').trim(), b);
-  d.appendChild(b);
-  const dl = document.createElement('button');
-  dl.type = 'button'; dl.textContent = 'MD 저장';
-  dl.title = '마크다운(.md) 파일로 내려받아요';
-  dl.onclick = () => downloadMd(m);
-  d.appendChild(dl);
-  const c = current();
-  const isLast = c && c.messages[c.messages.length - 1] === m;
-  // 조사실에서 직접 적은 문답은 AI 가 다시 쓰면 안 된다. 고치는 것도 조사실 화면에서 한다
-  if (m.room && c?.room) {
-    const r = document.createElement('button');
-    r.type = 'button'; r.className = 'strong'; r.textContent = '조사실 화면 열기';
-    r.onclick = () => roomEnter(c);
-    d.appendChild(r);
-  }
-  if (m.polish && c?.polish) {
-    const r = document.createElement('button');
-    r.type = 'button'; r.className = 'strong'; r.textContent = '초안 화면 열기';
-    r.onclick = () => polishEnter(c);
-    d.appendChild(r);
-    if (c.pick) {
-      const p = document.createElement('button');
-      p.type = 'button'; p.textContent = '다시 고르기';
-      p.onclick = () => pickOpen(c);
-      d.appendChild(p);
-    }
-    if (c.blocks) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.textContent = '블록 다시 놓기';
-      b.onclick = () => blockOpen(c);
-      d.appendChild(b);
-    }
-  }
-  if (isLast && !controller && !byHand(m)) {
-    const rg = document.createElement('button');
-    rg.type = 'button'; rg.textContent = '↻ 다시 생성';
-    rg.title = '이 답변을 지우고 같은 질문으로 다시 작성해요';
-    rg.onclick = () => {
-      if (controller) return;
-      if (m.task && !confirm('이 결과물을 지우고 처음부터 다시 작성할까요?' + (m.edited ? '\n\n직접 고친 내용도 함께 사라져요.' : ''))) return;
-      c.messages.pop();
-      delete c.progress;
-      renderMsgs();
-      send('', true);
-    };
-    d.appendChild(rg);
-  }
-  if (m.task && m.parts && !controller && !byHand(m)) {
-    const rerun = document.createElement('button');
-    rerun.type = 'button'; rerun.textContent = '↻ 같은 자료로 다시 작성';
-    rerun.title = '후속 대화가 있어도 기존 첨부 자료 그대로 추가 요청을 넣어 업무를 처음부터 다시 작성해요';
-    rerun.onclick = () => {
-      if (controller) return;
-      const add = prompt('추가로 반영할 요청이 있으면 입력하세요 (비워 두면 기존 자료로 그대로 다시 작성합니다)', '');
-      if (add === null) return;
-      const label = taskById(m.task)?.label?.replace(/^\S+\s/, '') || '업무';
-      const ask = add.trim() ? `${label} 다시 작성해줘. ${add.trim()}` : `${label} 다시 작성해줘`;
-      delete c.progress;
-      const userMsg = { role: 'user', content: ask, rerunTask: true };
-      c.messages.push(userMsg);
-      addMessage(userMsg);
-      send(ask, true);
-    };
-    d.appendChild(rerun);
-    if (m.task === 'report') {
-      const reDir = document.createElement('button');
-      reDir.type = 'button'; reDir.textContent = '✎ 결론 방향 바꿔 재작성';
-      reDir.title = '앞 단계(개요·대조표·확인된 사실)는 유지하고 쟁점별 결론과 조치 방향만 바꿔 다시 작성해요';
-      reDir.onclick = () => {
-        if (controller) return;
-        const tDef = taskById('report');
-        const stepsDef = tDef?.steps || [];
-        const tableIdx = stepsDef.findIndex(x => x.review);
-        const factsIdx = stepsDef.findIndex(x => x.slot === 'facts');
-        if (tableIdx < 0 || !m.parts[tableIdx]) return alert('대조표 단계를 찾지 못해 부분 재작성을 열 수 없어요.');
-        const keepUntil = factsIdx > tableIdx && m.parts[factsIdx] ? factsIdx : tableIdx;
-        const restored = m.parts.slice(0, keepUntil + 1).map(sp => ({
-          part: tDef.labelSteps ? `■ ${sp.title}\n\n${sp.text}` : sp.text,
-          sp: { ...sp },
-          meta: '',
-          notes: [],
-          issues: (m.check?.b || []).filter(x => x.step === sp.title)  // 그대로 쓰는 앞 단계의 확인 대기 항목도 따라간다
-        }));
-        const metaItems = extractIssuesMeta(m.parts[tableIdx].text);
-        if (!metaItems.length) return alert('대조표에서 쟁점을 찾지 못해 방향 변경 카드를 열 수 없어요.');
-        c.progress = {
-          task: 'report',
-          steps: restored,
-          pieces: [],
-          table: m.check?.table || null,
-          issueGuidance: m.issueGuidance || null,
-          issuePause: { stepIndex: tableIdx, items: metaItems, canKeepFacts: keepUntil === factsIdx, prevGuidance: m.issueGuidance || null, lost: (m.check?.b || []).filter(x => x.kind === LOST_CLAIM).map(x => x.raw) }
-        };
-        if (c.messages[c.messages.length - 1] === m && !m.edited) c.messages.pop();  // 직접 고친 결과물은 지우지 않고 남긴다
-        else c.messages.push({ role: 'user', content: '조사결과보고서 결론 방향 바꿔 재작성', rerunTask: true });
-        save(); renderMsgs(); scrollDown(true);
-      };
-      d.appendChild(reDir);
-      const byBlock = document.createElement('button');
-      byBlock.type = 'button'; byBlock.textContent = '블록으로 만들기';
-      byBlock.title = '이 분석에서 나온 사실을 칸에 끌어다 놓아 보고서를 새로 만들어요. 다시 분석하지 않아요';
-      byBlock.onclick = () => blockOpen(c);
-      d.appendChild(byBlock);
-    } else if (m.task === 'precheck' && m.parts.length >= 2) {
-      const rePc = document.createElement('button');
-      rePc.type = 'button'; rePc.textContent = '✎ 판단 방향 바꿔 재작성';
-      rePc.title = 'Ⅰ~Ⅳ는 유지하고 Ⅴ. 판단과 Ⅵ. 검토 의견만 방향을 바꿔 다시 작성해요';
-      rePc.onclick = () => {
-        if (controller) return;
-        const tDef = taskById('precheck');
-        const restored = m.parts.slice(0, 2).map(sp => ({
-          part: tDef.labelSteps ? `■ ${sp.title}\n\n${sp.text}` : sp.text,
-          sp: { ...sp },
-          meta: '',
-          notes: [],
-          issues: (m.check?.b || []).filter(x => x.step === sp.title)  // 그대로 쓰는 앞 단계의 확인 대기 항목도 따라간다
-        }));
-        c.progress = {
-          task: 'precheck',
-          steps: restored,
-          pieces: [],
-          precheckGuide: m.precheckGuide || null,
-          precheckPause: { stepIndex: 2, prevGuide: m.precheckGuide || null }
-        };
-        if (c.messages[c.messages.length - 1] === m && !m.edited) c.messages.pop();  // 직접 고친 결과물은 지우지 않고 남긴다
-        else c.messages.push({ role: 'user', content: '사전조사 결과보고서 판단 방향 바꿔 재작성', rerunTask: true });
-        save(); renderMsgs(); scrollDown(true);
-      };
-      d.appendChild(rePc);
-    }
-  }
-  if (canEdit(m)) {
-    const e = document.createElement('button');
-    e.type = 'button'; e.textContent = '✎ 고치기'; e.title = '결과물을 화면에서 바로 고쳐요. 고친 글은 원문과 다시 맞춰 보고, 복사와 한글 저장에 그대로 들어가요';
-    e.onclick = () => openEdit(m, wrap.closest('.row'));
-    d.appendChild(e);
-  }
-  if (m.role === 'assistant' && !m.room && taskById(m.task) && (m.parts?.length || m.content)) {
-    const t = document.createElement('button');
-    t.type = 'button'; t.textContent = '오탈자 검수'; t.title = '틀리게 적힌 글자만 찾아요. 고른 것만 고쳐요';
-    t.onclick = () => typoOpen(m);
-    d.appendChild(t);
-  }
+  const add = (label, title, go, cls = '') => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = label; b.title = title; b.className = cls;
+    b.onclick = () => go(b);
+    d.appendChild(b);
+  };
+  const md = ['마크다운(.md)', '글만 담은 파일로 내려받아요', () => downloadMd(m)];
+  const free = !controller && !byHand(m);  // 조사실 문답과 직접 적은 초안은 AI가 다시 쓰면 안 된다. 고치는 것도 그 화면에서 한다
   if (canExport(m)) {
-    const x = document.createElement('button');
-    x.type = 'button'; x.className = 'strong';
-    x.textContent = m.files?.length ? '한글(.hwpx) 다시 저장' : '한글(.hwpx) 저장';
-    x.onclick = () => openExport(m);
-    d.appendChild(x);
+    d.appendChild(menuButton('저장', [
+      ['한글(.hwpx)', m.files?.length ? '다시 저장해요' : '기관 양식에 맞춰 저장해요', () => saveAs(m, 'hwpx')],
+      ['워드(.docx)', '한글 파일을 만들고 워드로도 옮겨요', () => saveAs(m, 'word')],
+      ['PDF', '인쇄 창에서 PDF로 저장해요', () => saveAs(m, 'pdf')],
+      md
+    ], 'primary'));
+  } else more.push(['마크다운(.md)으로 저장', ...md.slice(1)]);
+  if (m.room && c?.room) add('조사실 화면 열기', '문답을 이어서 적거나 고쳐요', () => roomEnter(c));
+  if (m.polish && c?.polish) {
+    add('초안 화면 열기', '초안을 고치고 다시 다듬어요', () => polishEnter(c));
+    if (c.pick) more.push(['다시 고르기', '대조표에서 넣을 내용을 다시 골라요', () => pickOpen(c)]);
+    if (c.blocks) more.push(['블록 다시 놓기', '칸에 넣은 블록을 바꿔요', () => blockOpen(c)]);
   }
-  if (m.room && m.parts?.length) {
-    const other = document.createElement('button');
-    other.type = 'button'; other.textContent = '다른 사람 조사하기';
-    other.title = '같은 기록에 이 문답까지 넣고 새 조사실을 열어요';
-    other.onclick = () => roomOpenSetup();
-    d.appendChild(other);
+  if (canEdit(m)) add('고치기', '화면에서 바로 고쳐요. 고친 글은 원문과 다시 맞춰 보고, 복사와 저장에 그대로 들어가요', () => openEdit(m, wrap.closest('.row')));
+  if (m.role === 'assistant' && !m.room && taskById(m.task) && (m.parts?.length || m.content)) add('오탈자 검수', '틀리게 적힌 글자만 찾아요. 고른 것만 고쳐요', () => typoOpen(m));
+  add('복사', '글 전체를 복사해요', b => copyText(m.content.replace(/```[^\n]*\n?/g, '').trim(), b));
+  if (free && m.task === 'report' && m.parts) {
+    more.push(['블록으로 만들기', '이 분석에서 나온 사실을 칸에 끌어다 놓아 새로 만들어요', () => blockOpen(c)]);
+    more.push(['결론 방향 바꿔 재작성', '대조표와 확인된 사실은 두고 결론과 조치만 다시 써요', () => {
+      if (controller) return;
+      const tDef = taskById('report');
+      const stepsDef = tDef?.steps || [];
+      const tableIdx = stepsDef.findIndex(x => x.review);
+      const factsIdx = stepsDef.findIndex(x => x.slot === 'facts');
+      if (tableIdx < 0 || !m.parts[tableIdx]) return alert('대조표 단계를 찾지 못해 부분 재작성을 열 수 없어요.');
+      const keepUntil = factsIdx > tableIdx && m.parts[factsIdx] ? factsIdx : tableIdx;
+      const restored = m.parts.slice(0, keepUntil + 1).map(sp => ({
+        part: tDef.labelSteps ? `■ ${sp.title}\n\n${sp.text}` : sp.text,
+        sp: { ...sp },
+        meta: '',
+        notes: [],
+        issues: (m.check?.b || []).filter(x => x.step === sp.title)  // 그대로 쓰는 앞 단계의 확인 대기 항목도 따라간다
+      }));
+      const metaItems = extractIssuesMeta(m.parts[tableIdx].text);
+      if (!metaItems.length) return alert('대조표에서 쟁점을 찾지 못해 방향 변경 카드를 열 수 없어요.');
+      c.progress = {
+        task: 'report',
+        steps: restored,
+        pieces: [],
+        table: m.check?.table || null,
+        issueGuidance: m.issueGuidance || null,
+        issuePause: { stepIndex: tableIdx, items: metaItems, canKeepFacts: keepUntil === factsIdx, prevGuidance: m.issueGuidance || null, lost: (m.check?.b || []).filter(x => x.kind === LOST_CLAIM).map(x => x.raw) }
+      };
+      if (c.messages[c.messages.length - 1] === m && !m.edited) c.messages.pop();  // 직접 고친 결과물은 지우지 않고 남긴다
+      else c.messages.push({ role: 'user', content: '조사결과보고서 결론 방향 바꿔 재작성', rerunTask: true });
+      save(); renderMsgs(); scrollDown(true);
+    }]);
   }
+  if (free && m.task === 'precheck' && m.parts?.length >= 2) more.push(['판단 방향 바꿔 재작성', 'Ⅰ~Ⅳ는 두고 판단과 검토 의견만 다시 써요', () => {
+    if (controller) return;
+    const tDef = taskById('precheck');
+    const restored = m.parts.slice(0, 2).map(sp => ({
+      part: tDef.labelSteps ? `■ ${sp.title}\n\n${sp.text}` : sp.text,
+      sp: { ...sp },
+      meta: '',
+      notes: [],
+      issues: (m.check?.b || []).filter(x => x.step === sp.title)  // 그대로 쓰는 앞 단계의 확인 대기 항목도 따라간다
+    }));
+    c.progress = {
+      task: 'precheck',
+      steps: restored,
+      pieces: [],
+      precheckGuide: m.precheckGuide || null,
+      precheckPause: { stepIndex: 2, prevGuide: m.precheckGuide || null }
+    };
+    if (c.messages[c.messages.length - 1] === m && !m.edited) c.messages.pop();  // 직접 고친 결과물은 지우지 않고 남긴다
+    else c.messages.push({ role: 'user', content: '사전조사 결과보고서 판단 방향 바꿔 재작성', rerunTask: true });
+    save(); renderMsgs(); scrollDown(true);
+  }]);
+  if (free && m.task && m.parts) more.push(['같은 자료로 다시 작성', '추가 요청을 넣어 처음부터 다시 써요', () => {
+    if (controller) return;
+    const add = prompt('추가로 반영할 요청이 있으면 입력하세요 (비워 두면 기존 자료로 그대로 다시 작성합니다)', '');
+    if (add === null) return;
+    const label = taskById(m.task)?.label?.replace(/^\S+\s/, '') || '업무';
+    const ask = add.trim() ? `${label} 다시 작성해줘. ${add.trim()}` : `${label} 다시 작성해줘`;
+    delete c.progress;
+    const userMsg = { role: 'user', content: ask, rerunTask: true };
+    c.messages.push(userMsg);
+    addMessage(userMsg);
+    send(ask, true);
+  }]);
+  if (free && c && c.messages[c.messages.length - 1] === m) more.push(['다시 생성', '이 답을 지우고 같은 질문으로 다시 써요', () => {
+    if (controller) return;
+    if (m.task && !confirm('이 결과물을 지우고 처음부터 다시 작성할까요?' + (m.edited ? '\n\n직접 고친 내용도 함께 사라져요.' : ''))) return;
+    c.messages.pop();
+    delete c.progress;
+    renderMsgs();
+    send('', true);
+  }]);
+  if (m.room && m.parts?.length) more.push(['다른 사람 조사하기', '같은 기록에 이 문답까지 넣고 새 조사실을 열어요', () => roomOpenSetup()]);
+  if (more.length) d.appendChild(menuButton('더 보기', more));
   const next = m.room ? (m.parts?.length ? 'report' : '') : taskById(m.task)?.next;
-  if (next) {
-    const n = document.createElement('button');
-    n.type = 'button'; n.className = 'strong';
-    n.textContent = `${taskById(next).label.replace(/^\S+\s/, '')} 이어가기 →`;
-    n.title = '이 결과와 원래 첨부 자료를 붙여서 새 업무 대화를 열어요';
-    n.onclick = () => continueTask(m, next);
-    d.appendChild(n);
-  }
+  if (next) add(`${taskName(next)} 이어가기 →`, '이 결과와 원래 첨부 자료를 붙여서 다음 일을 시작해요', () => continueTask(m, next), 'next');
   wrap.appendChild(d);
-  if (m.files?.length) wrap.appendChild(savedBox(m.files, m.filesOld, f => { m.files.push(f); save(); }));
+  if (m.files?.length) {
+    const box = savedBox(m.files, m.filesOld, f => { m.files.push(f); save(); });
+    savedBoxes.set(m, box); wrap.appendChild(box);
+  }
   return wrap;
+}
+const savedBoxes = new WeakMap();
+// 워드와 PDF는 저장한 한글 파일에서 만든다. 아직 없거나 그 뒤에 글을 고쳤으면 한글 저장 창부터 연다
+function saveAs(m, kind) {
+  if (kind !== 'hwpx' && !m.filesOld && m.files?.some(f => /\.hwpx$/i.test(f))) return savedBoxes.get(m)?.make(kind);
+  openExport(m, kind);
 }
 // 저장한 파일: 메시지 아래 별도 상자에 파일마다 [바로 열기] [폴더에서 보기], 한글 파일이면 [워드로 저장] [PDF로 저장]도.
 // onAdd: 여기서 만든 워드 파일을 대화에 적어 두는 함수(사건을 종결할 때 함께 지운다)
@@ -1720,17 +1737,18 @@ function savedBox(files, old, onAdd) {
   const note = document.createElement('div');
   note.className = 'where note'; note.hidden = true; note.setAttribute('role', 'status');
   const say = t => { note.textContent = t; note.hidden = !t; };
+  const makers = { word: [], pdf: [] };  // [저장] 목록에서 고르면 여기 단추를 대신 누른다
   const addRow = f => {
     const row = document.createElement('div');
     row.className = 'file';
-    row.innerHTML = '<span></span><button type="button" class="open">바로 열기</button><button type="button">폴더에서 보기</button>';
+    row.innerHTML = '<span></span><button type="button">바로 열기</button><button type="button">폴더에서 보기</button>';
     row.children[0].textContent = f.split(/[\\/]/).pop();
     row.children[0].title = f;
     const reveal = open => api('/api/reveal', { method: 'POST', body: JSON.stringify({ path: f, open }) }).then(r => r.error && alert(r.error));
     row.children[1].onclick = () => reveal(true);
     row.children[2].onclick = () => reveal(false);
     if (isHwpx(f)) {
-      const add = (label, title, run) => {
+      const add = (kind, label, title, run) => {
         const b = document.createElement('button');
         b.type = 'button'; b.textContent = label; b.title = title;
         b.onclick = async () => {
@@ -1740,15 +1758,16 @@ function savedBox(files, old, onAdd) {
           finally { b.disabled = false; b.textContent = label; }
         };
         row.appendChild(b);
+        makers[kind].push(b.onclick);
       };
       const warn = (list, what) => list?.length ? ` ${what}에 그대로 옮기지 못한 것: ${list.join(', ')}.` : '';
-      add('워드로 저장', '이 한글 파일을 워드(.docx) 파일로도 만들어 같은 폴더에 저장해요', async () => {
+      add('word', '워드로 저장', '이 한글 파일을 워드(.docx) 파일로도 만들어 같은 폴더에 저장해요', async () => {
         const r = await api('/api/export/word', { method: 'POST', body: JSON.stringify({ path: f, owner: ownerOf() }) });
         if (r.error) throw new Error(r.error);
         addRow(r.file); onAdd?.(r.file);
         say('워드 파일을 같은 폴더에 저장했어요. 한글과 줄 나눔이 조금 다를 수 있으니 열어서 확인해 주세요.' + warn(r.warnings, '워드'));
       });
-      add('PDF로 저장', '인쇄 창을 열어요. 거기서 PDF로 저장을 고르세요', async () => {
+      add('pdf', 'PDF로 저장', '인쇄 창을 열어요. 거기서 PDF로 저장을 고르세요', async () => {
         const r = await api('/api/export/print', { method: 'POST', body: JSON.stringify({ path: f }) });
         if (r.error) throw new Error(r.error);
         say(`인쇄 창에서 대상(프린터)을 ‘PDF로 저장’으로 고르고 저장하세요. 이렇게 만든 PDF는 위치를 알 수 없어, 사건을 종결할 때 함께 지워지지 않아요.` + warn(r.warnings, 'PDF'));
@@ -1759,6 +1778,8 @@ function savedBox(files, old, onAdd) {
   };
   box.appendChild(note);
   files.forEach(addRow);
+  // 인쇄 창은 하나씩만 열 수 있어 PDF는 첫 파일(보고서)만 만들고, 나머지는 그 줄의 단추로 만든다
+  box.make = async kind => { for (const run of kind === 'pdf' ? makers.pdf.slice(0, 1) : makers.word) await run(); };
   return box;
 }
 // 서버가 그린 인쇄용 화면을 보이지 않는 틀에 넣고 브라우저의 인쇄 창을 연다. 틀 안에서는 스크립트가 돌지 않는다(sandbox)
@@ -1790,7 +1811,7 @@ function continueTask(m, next) {
   const label = taskById(m.task).label.replace(/^\S+\s/, '');
   taskSel = next; $('task').value = next;
   newChat();
-  pending = [...srcs, m.asSource ? { ...m.asSource } : { name: `${label} 결과.txt`, text: m.content, role: '기타' }];  // 조사실 문답은 AI 결과가 아니라 진술 자료로 넘긴다
+  pending = [...srcs, m.asSource ? { ...m.asSource } : { name: `${label} 결과.txt`, text: m.content, role: '기타' }].map(a => ({ ...a, carried: true }));  // 조사실 문답은 AI 결과가 아니라 진술 자료로 넘긴다
   renderPending(); renderMsgs();
   $('input').value = `${taskById(next).label.replace(/^\S+\s/, '')} 작성해줘`;
   $('input').focus();
@@ -1856,8 +1877,8 @@ function toModel(m) {
 function updateBadges() {
   const p = project(projectSel);
   const b = $('projectBadge');
-  b.hidden = !p;
-  if (p) b.textContent = `${p.name}` + (projectCtx.files.length ? ` · 파일 ${projectCtx.files.length}` : '');
+  b.hidden = !p || !projectCtx.files.length;
+  b.textContent = `참고 파일 ${projectCtx.files.length}개`;
   const c = current();
   let chars = (p ? projectCtx.chars + 200 : 0) + workRules().length + (charOn() ? character().persona.length : 0);
   const tk = taskOf(c);
@@ -1993,7 +2014,7 @@ function renderPending() {
     guideMsgs.push(`첨부가 약 ${roundChars(chars)}로, 이 업무에서 원문 그대로 읽는 분량(약 ${roundChars(cap)})을 넘어요. 넘는 만큼은 사건과 가까운 문장만 골라 넣으니, 중복·배경 문서를 빼면 더 정확해요.`);
   } else if (chars > cap) {
     guideLevel = 'over';
-    guideMsgs.push(`첨부가 약 ${roundChars(chars)}로, 일반 대화에서 읽을 수 있는 분량(약 ${roundChars(cap)})을 넘어요. 위에서 "기록 분석 · 질의"를 고르면 가까운 대목을 찾아 읽어요.`);
+    guideMsgs.push(`첨부가 약 ${roundChars(chars)}로, 일반 대화에서 읽을 수 있는 분량(약 ${roundChars(cap)})을 넘어요. 첫 화면에서 "기록에 질문하기"를 고르면 가까운 대목을 찾아 읽어요.`);
   }
   if (curTaskId === 'qa_respondent' && regFiles.length) {
     guideMsgs.push(`피신고인 문답조서에서는 규정 파일(${regFiles.length}개)이 자동 제외됩니다. 빼셔도 됩니다. 단체가 제출한 결과보고서·업무일지·조직도처럼 질문에 제시할 객관 자료라면 역할을 [기관 회신]으로 바꿔 주세요.`);
@@ -4518,7 +4539,7 @@ $('rdApply').onclick = async () => {
 
 /* ---------- 한글 파일로 저장 ---------- */
 const xdlg = $('exportDlg');
-let exporting = null;
+let exporting = null, exportKind = 'hwpx';
 const caseHolder = c => project(c?.projectId) || c;  // 사건 정보는 프로젝트(없으면 대화)에 기억
 const canExport = m => { const tk = taskById(m.task); return tk?.export && !(byHand(m) && !m.parts?.length) && (m.parts || tk.export.startsWith('qa_') || tk.export === 'analysis'); };
 
@@ -4541,12 +4562,12 @@ function guessCase(c, m) {
   };
 }
 
-function openExport(m) {
-  exporting = m;
+function openExport(m, kind = 'hwpx') {
+  exporting = m; exportKind = kind;
   const c = current(), tk = taskById(m.task), ci = caseHolder(c)?.caseInfo || {};
   const inv = state.settings.investigator || {}, last = ci.qa?.[tk.export] || {};
   const qa = tk.export.startsWith('qa_');
-  $('exTitle').textContent = `${tk.label.replace(/^\S+\s/, '')} → 한글 파일로 저장`;
+  $('exTitle').textContent = `${taskName(tk.id)} → ${{ hwpx: '한글', word: '워드', pdf: 'PDF' }[kind]} 파일로 저장`;
   const guess = guessCase(c, m);
   // 사건명을 자료에서 못 찾으면 결과물의 첫 쟁점 이름으로 중립 가칭을 만든다(표지에 "○○○ 사건"이 남지 않게. 2026-12-21 실사용 결함)
   if (!ci.caseName && !guess.caseName) {
@@ -4572,7 +4593,7 @@ function openExport(m) {
   const folder = project(c?.projectId)?.folder;
   $('exFolderWrap').hidden = !folder;
   $('exToFolder').checked = !!(folder && ci.toFolder);
-  $('exNote').textContent = (auto ? '사건번호·사건명은 자료에서 자동으로 채웠어요. 맞는지 확인해 주세요. ' : '') + (tk.export === 'report' ? '조사결과보고서와 조사기록목록 두 파일이 만들어져요.' : tk.export === 'reason' ? '신고인용·피신고인용 이유문이 각각 파일로 만들어져요.' : tk.export === 'analysis' ? '분석 결과를 한글 파일로 저장해요. 표는 항목별 문단으로 바뀌어요.' : '');
+  $('exNote').textContent = ({ word: '한글 파일을 먼저 만들고 워드로도 옮겨요. 두 파일이 모두 남아요. ', pdf: '한글 파일을 먼저 만든 뒤 인쇄 창을 열어요. ' }[kind] || '') + (auto ? '사건번호·사건명은 자료에서 자동으로 채웠어요. 맞는지 확인해 주세요. ' : '') + (tk.export === 'report' ? '조사결과보고서와 조사기록목록 두 파일이 만들어져요.' : tk.export === 'reason' ? '신고인용·피신고인용 이유문이 각각 파일로 만들어져요.' : tk.export === 'analysis' ? '분석 결과를 한글 파일로 저장해요. 표는 항목별 문단으로 바뀌어요.' : '');
   xdlg.showModal();
 }
 
@@ -4624,6 +4645,7 @@ $('exportForm').onsubmit = async e => {
     m.files = r.files; delete m.filesOld; delete m.record; delete m.approval;  // 예전 판이 남긴 승인 기록은 버린다
     if (!c.renamed) c.title = autoTitle(c);  // 사건번호를 넣었으면 제목에 반영
     save(); xdlg.close(); renderList(); renderMsgs();
+    if (exportKind !== 'hwpx') savedBoxes.get(m)?.make(exportKind);
   } catch (err) { alert('저장 실패: ' + err.message); }
   finally { btn.disabled = false; btn.textContent = '저장'; }
 };
@@ -4702,12 +4724,7 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('themeBtn').innerHTML = dark ? ICO_SUN : ICO_MOON;
   $('themeBtn').title = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
-  const topBtn = $('themeToggleTop');
-  if (topBtn) {
-    topBtn.innerHTML = dark ? ICO_SUN : ICO_MOON;
-    topBtn.title = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
-    topBtn.setAttribute('aria-label', topBtn.title);
-  }
+  $('themeBtn').setAttribute('aria-label', $('themeBtn').title);
 }
 function toggleTheme() {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -4716,7 +4733,6 @@ function toggleTheme() {
 }
 applyTheme(pref('theme') || 'light');
 $('themeBtn').onclick = toggleTheme;
-if ($('themeToggleTop')) $('themeToggleTop').onclick = toggleTheme;
 function openGuide() {
   const pill = $('guideCtxPill');
   if (pill) {
@@ -4726,7 +4742,6 @@ function openGuide() {
   $('guideDlg').showModal();
 }
 if ($('openGuide')) $('openGuide').onclick = openGuide;
-if ($('guideBtnTop')) $('guideBtnTop').onclick = openGuide;
 if ($('guideClose')) $('guideClose').onclick = () => $('guideDlg').close();
 
 async function checkServer() {
@@ -4739,7 +4754,8 @@ async function checkServer() {
     setStatus(models.length ? '● 서버 연결됨' : '설치된 모델이 없어요', !models.length);
     refreshEngineBadge();
   } catch {
-    setStatus('● AI 엔진(Ollama) 꺼짐 — ollama serve 또는 launch.sh를 실행하세요', true);
+    setStatus('AI 엔진이 꺼져 있어요', true);
+    $('status').title = 'AI 엔진(Ollama)이 꺼져 있어요. 조감도를 다시 켜거나 launch.sh(윈도우는 실행 파일)를 실행하세요';
     refreshEngineBadge();
   }
 }
@@ -4763,18 +4779,18 @@ $('sideCollapseBtn').onclick = () => applySideCollapsed(true);
 $('menuBtn').onclick = () => toggleSidebar(window.innerWidth > 820 ? true : undefined);
 $('sideOverlay').onclick = () => toggleSidebar(false);
 $('sidebar').addEventListener('click', e => {
-  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, #openRoom, #openBlock, #openPolish, #openTypo, #openDismiss, #openRedact, #openRefine, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
+  if (window.innerWidth <= 820 && e.target.closest('.chat-item, #brandHome, #newChat, .case-open, #openRegs, #openTemplates, #openGuide, #openSettings')) toggleSidebar(false);
 });
 
 function goHome() {
-  currentId = null;
-  taskSel = '';
-  if ($('task')) $('task').value = '';
+  dropCarried();
+  currentId = null; taskSel = ''; homeView = '';
+  $('task').value = '';
   renderList();
   renderMsgs();
 }
 $('brandHome').onclick = () => goHome();
-$('newChat').onclick = () => { newChat(); $('input').focus(); };
+$('newChat').onclick = () => { goHome(); $('input').focus(); };
 window.addEventListener('beforeunload', e => { if (controller) e.preventDefault(); });  // 작성 중에 닫으려 하면 확인
 $('model').onchange = () => pref(modelKey(), $('model').value);
 $('form').onsubmit = e => {
@@ -4833,7 +4849,7 @@ document.addEventListener('keydown', e => {
     $('chatSearch').focus(); $('chatSearch').select();
   } else if (e.altKey && e.key.toLowerCase() === 'n') {
     e.preventDefault();
-    newChat(); $('input').focus();
+    goHome(); $('input').focus();
   } else if (rddlg.open && rd?.pages && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) {
     if (e.key === 'ArrowLeft' && rd.page > 1) { e.preventDefault(); rd.page--; rdPreview(); }
     else if (e.key === 'ArrowRight' && rd.page < rd.pages) { e.preventDefault(); rd.page++; rdPreview(); }
@@ -4891,7 +4907,7 @@ async function init() {
   currentId = null;
   renderBrand();
   renderTaskSelect();
-  switchProject(true);
+  switchProject();
   checkServer();
   loadTools();
   $('stateDlg').close();
