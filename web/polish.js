@@ -19,6 +19,29 @@ const POLISH_PARTS = [
 const POLISH_FORM = ['사건번호', '신고일', '사건명', '신고인', '피신고인', '피해자', '참고인'];
 const POLISH_TERMS = '단톡방=단체 대화방\n단톡=단체 대화방\n카톡=카카오톡\n싸인=서명\n캡쳐=캡처\ncctv=CCTV';
 
+// 보고서 낱말. 뜻과 세기가 같은 짝만 둔다. "속임 → 기망", "빼돌림 → 횡령", "일부러 → 고의로"처럼 판단이 들어가는 말은 넣지 않는다.
+// 앞뒤 말에 따라 뜻이 갈리는 것(돈을 냄, 서류를 냄)은 그 말까지 함께 보고 고른다. 사람이 적은 목록(POLISH_TERMS)이 먼저다
+const POLISH_MONEY = '(?:돈|비용|수당|월급|급여|대금|상금|\\d\\s*원|[만천백억]\\s?원)[^\\n]{0,8}?', POLISH_PAPER = '(?:서류|보고서|사직서|신청서|신고서|영수증|증빙|자료|진단서|의견서|확인서|경위서|견적서|명단|장부|기록|공지|일지|규정)[^\\n]{0,14}?';
+const POLISH_WORDS = [  // [앞말, 바꿀 말(초안에 적힌 꼴), 보고서에 쓸 말]
+  ['', '빌려\\s?(?:[줌준줬]|주[는었려며])', '대여'], [POLISH_MONEY, '빌[림린렸](?!\\s?[주줌준줬])', '차용'],
+  ['(?:통장|계좌)[^\\n]{0,24}?', '나[가갔간감]', '출금되다'], ['(?:통장|계좌)[^\\n]{0,24}?', '들어[오와왔온옴가갔간감]', '입금되다'], ['장부[^\\n]{0,24}?', '나[가갔간감]', '지출되다'],
+  ['', '돌려\\s?달라', '반환을 요구'], ['', '(?<!돌려\\s?)달라고\\s?(?:함|했|하[니는자여])', '요구'], ['', '돌려\\s?[줌준줬주]', '반환'], ['', '돌려\\s?받', '반환받다'],
+  [POLISH_MONEY, '(?<!안내\\s)(?<=\\s|안|못)[줌줬]', '지급'], [POLISH_MONEY, '깎', '감액'],
+  [POLISH_PAPER, '(?<!(?:소리|화|짜증|신경질|욕심|시간|돈)[를을]?\\s)(?<=\\s|안|못)(?:[냄냈낸](?![비새])|내(?=지|고|라고|야))', '제출'], [POLISH_PAPER, '고[침쳤친쳐]', '수정'], [POLISH_PAPER, '빠(?:[짐졌진져]|뜨|뜨림)', '누락'],
+  ['(?:서류|자료|물품|용품|유니폼)[^\\n]{0,6}?', '나눠\\s?[줌준줬주]', '배부'],
+  ['(?:날짜|일정|시간|장소|결과|회의|변경)[^\\n]{0,8}?', '알려\\s?[줌준줬주]', '통지'], ['회의(?!실)[^\\n]{0,6}?', '(?<=\\s|안)(?:열[림렸린었]|[엶연](?=\\s|$))', '개최'],
+  ['(?:회의|일정|제출|지급|날짜)[^\\n]{0,6}?', '미[룸뤘룬뤄]', '연기'], ['계약[^\\n]{0,4}?', '맺', '체결'],
+  ['', '(?<![가-힣])일\\s?(?:함|했|하[는던고])', '근무'],
+  ['(?<![가-힣])(?:일|업무|심부름|야근|청소|운전|출근|작성|못하겠)[^\\n]{0,14}?', '(?<=\\s|안)시[킴켰킨켜]', '지시'], ['', '혼[냄냈]', '질책'],
+  ['(?:직원|사람|강사|코치)[^\\n]{0,5}?', '뽑', '채용'], ['', '(?<!냐고\\s?)물어[봄봤본보봐]', '문의'], ['', '(?<![가-힣])대답', '답변'],
+  ['', '아는\\s?(?:사람|분)', '지인'], ['', '윗사람|윗분', '상급자'], ['', '아랫사람', '하급자'], ['', '왕따', '따돌림'], ['', '문자(?=\\s?(?:보[냄냈낸]|[옴왔온]|받))', '문자메시지']
+].map(([near, word, to]) => [new RegExp(`${near}((?:${word})[가-힣]*)`), to]);
+// 초안에 나온 말만 골라 "빌려줌 → 대여"로 알려 준다. 따옴표 속 말과 자료 이름은 보지 않는다
+function polishWords(text, terms = []) {
+  const bare = String(text || '').replace(/"[^"]*"|\[[^\]]*\]/g, ' ');
+  return POLISH_WORDS.flatMap(([re, to]) => { const m = bare.match(re); return m && !terms.some(([a]) => m[1].toLowerCase().includes(a.toLowerCase())) ? [[m[1], to]] : []; });
+}
+
 const POLISH_RULES = `너는 조사보고서 문장 담당이다. 조사관이 급하게 적은 초안 한 줄을 보고서 문장으로 다시 쓴다. 내용은 초안 그대로 두고, 말의 순서와 문투를 보고서에 맞춘다.
 
 지킬 것
@@ -68,6 +91,9 @@ const POLISH_KIND = {
 초안: 신고인 우는거 동료 하가명이 봄
 결과: 신고인은 동료 하가명이 신고인이 우는 것을 보았다고 주장하였다.
 
+초안: 열쇠 달라고 하니까 안줌
+결과: 신고인은 피신고인에게 열쇠를 요구하였으나 피신고인이 이를 주지 않았다고 주장하였다.
+
 초안: 징계해달라고 함
 결과: 신고인은 피신고인에 대한 징계를 요청하였다.`,
   said: `9. 이 대목은 모두 소제목에 적힌 한 사람의 말이다. 문장마다 그 사람으로 시작해 "피신고인은 ~라고 진술하였다"처럼 쓴다. 인정한 것은 "~한 사실은 인정하였다"로 쓴다. 뜻과 세기를 바꾸지 않고, 하지 않은 사과·인정·해명을 보태지 않는다. 누가 하였는지 적혀 있지 않은 일은 말한 그 사람이 한 일이다.
@@ -88,11 +114,24 @@ const POLISH_KIND = {
 소제목: 가. 신고인 (한가명)
 초안: 못하겠다고 했는데 과장이 계속 시킴
 결과: 신고인은 신고인이 못하겠다고 하였으나 과장이 계속 시켰다고 진술하였다.`,
-  view: `9. 이 대목은 조사관의 판단이다. "~한 사실은 인정된다", "~한 것으로 판단된다"로 쓴다. "애매함", "어려울듯"은 "~라고 단정하기 어렵다"로 쓰고 세게 바꾸지 않는다. 누가 한 말이면 "~라고 진술하였다"로 쓴다. 어떻게 해야 한다는 의견은 "~하는 것이 타당하다고 판단된다"로 쓴다.
+  view: `9. 이 대목은 조사관의 판단이다. "~한 사실은 인정된다", "~한 것으로 판단된다"로 쓴다. "애매함", "어려울듯", "모르겠음"은 조사관의 생각이므로 "~라고 단정하기 어렵다"로 쓰고 세게 바꾸지 않는다. 누가 한 말이면 "~라고 진술하였다"로 쓴다. 어떻게 해야 한다는 의견은 "~하는 것이 타당하다고 판단된다"로 쓴다.
+10. 판단의 근거가 함께 적혀 있으면 근거를 먼저 쓰고 판단으로 맺는다. 근거가 둘 이상이면 "~한 점, ~한 점을 종합하면, ~한 사실은 인정된다", 하나면 "~한 점에 비추어 ~"로 한 문장에 담는다. 근거는 하나씩 따로 "~한 점"으로 적고, 합치거나 빠뜨리지 않는다. 판단과 어긋나는 근거도 "~하나, ~한 점에 비추어"로 남긴다. 초안에 없는 근거를 보태지 않는다. 근거가 적혀 있지 않으면 판단만 쓴다. 같은 판단을 두 번 쓰지 않는다. "피신고인이"는 근거 뒤의 판단에 붙인다. 신고된 사람은 "피신고인"이라고 쓴다.
 
 예
+초안: 창고문 잠근건 인정됨 열쇠대장에 이름있고 본인도 맞다하고 경비원도 봤다함
+결과: 열쇠 대장에 피신고인의 이름이 기재되어 있는 점, 피신고인도 이를 인정하고 있는 점, 경비원이 이를 보았다고 진술한 점을 종합하면, 피신고인이 창고 문을 잠근 사실은 인정된다.
+
+초안: 열쇠 숨겼다는건 애매. 신고인 말만 있고 장부엔 안나옴
+결과: 신고인의 진술 외에 다른 자료가 없고 장부에서도 확인되지 않는 점을 종합하면, 열쇠를 숨겼다고 단정하기 어렵다.
+
 초안: 정과장 소리친건 인정됨 본인도 맞다함. 문찬건 애매 증거없음. 징계요구 해야할듯
-결과: 정 과장이 소리친 사실은 인정된다. 정 과장 본인도 이를 인정하였다. 문을 찬 사실은 증거가 없어 단정하기 어렵다. 징계를 요구하는 것이 타당하다고 판단된다.
+결과: 정 과장이 이를 인정하고 있는 점에 비추어, 정 과장이 소리친 사실은 인정된다. 문을 찬 사실은 증거가 없어 단정하기 어렵다. 징계를 요구하는 것이 타당하다고 판단된다.
+
+초안: 열쇠 안준건 인정됨 수령명단에 신고인만 없음
+결과: 열쇠 수령 명단에 신고인만 없는 점에 비추어, 피신고인이 열쇠를 주지 않은 사실은 인정된다.
+
+초안: 열쇠 잃어버린건 인정하기 어려움 반납기록만 없고 경비원은 받았다함
+결과: 반납 기록은 없으나, 경비원이 열쇠를 받았다고 진술한 점에 비추어, 열쇠를 잃어버린 사실은 인정하기 어렵다.
 
 초안: 창고문 일부러 잠근건지는 애매
 결과: 창고 문을 일부러 잠갔다고 단정하기 어렵다.`,
@@ -194,6 +233,9 @@ const polishDates = t => t.replace(/(?<![\d/])(?:(\d{4}|\d{2})\s*[/.-]\s*)?(1[0-
 const POLISH_QUOTED = /("[^"\n]*"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’|\[[^\]\n]*\])/;
 const POLISH_DUNNO = '(?:정확한\\s*)?(?:며칠|몇\\s?일|날짜|일자|언제)\\s*(?:쯤)?(?:인지|인진|인가)?(?:는|은|가|이|도)?\\s*(?:정확히|정확하게|정확힌|잘)?\\s*(?:는|은)?\\s*(?:모르|모름|몰라|몰랐|기억\\s?(?:이|은|도)?\\s?(?:안|못)\\s?[나남난]|기억\\s?(?:이|은|도)?\\s?나지\\s?않|불명|미상|확실(?:하지|히|치|친|하진)?\\s?(?:않|안))[가-힣]*[,.]?';
 // "12. 11."은 모델이 목록 번호로 읽어 자리를 바꾸기도 하므로(시험에서 확인) "12월 11일"로 풀어 넘기고, 결과는 polishWhen이 되돌린다
+// 입말 토씨를 글말로: "거래처랑 → 거래처와", "직원한테 → 직원에게". 받침이 있는 말 뒤의 "이랑"만 본다(자랑, 사이랑은 그대로)
+const polishTalk = t => String(t || '').split(POLISH_QUOTED).map((s, i) => (i % 2 ? s : s.replace(/([가-힣])이랑(?=\s)/g, (all, c) => ((c.charCodeAt(0) - 0xAC00) % 28 ? c + '과' : all)).replace(/(?<=[가-힣])한테(?=서?\s)/g, '에게').replace(/큰\s?소리(?=[냈낸내])/g, '큰소리를 '))).join('');
+const polishWon = t => String(t || '').split(POLISH_QUOTED).map((s, i) => (i % 2 ? s : s.replace(/(\d\s?[천백십]?[만억])원(?=[^가-힣]|[이을은의과씩짜]|$)/g, '$1 원'))).join('');
 const polishSpell = t => String(t || '').split(POLISH_QUOTED).map((s, i) => (i % 2 ? s : s.replace(/(?<![\d.])(?:(\d{4})\. )?(1[0-2]|[1-9])\. (3[01]|[12]\d|[1-9])\.(?!\d)/g, (_, y, m, d) => `${y ? y + '년 ' : ''}${m}월 ${d}일`))).join('');
 const polishDays = t => new Set([...polishWhen(t).matchAll(/(?<![\d.])(?:\d{4}\. )?(\d{1,2})\. (\d{1,2})\.(?!\d)/g)].map(m => `${m[1]}. ${m[2]}.`));
 const POLISH_NOON = { 오전: 0, 아침: 0, 새벽: 0, 오후: 12, 저녁: 12, 낮: 12, 밤: 12 };
@@ -261,9 +303,9 @@ function polishLines(draft) {
 
 // people: [이름, 역할, 직함]. block.near: 같은 소제목의 앞 줄(무엇에 관한 말인지 알려 주는 참고)
 function polishMessages(kind, block, terms = [], people = []) {
-  const use = polishTermsIn(block.text, terms), sides = people.filter(([n, role, title]) => /^피?신고인$/.test(role) && (kind === 'claim' || block.text.includes(n) || (title && block.text.includes(title)))).map(([n, role, title]) => `${role} ${n}${title ? `(${title})` : ''}`);
+  const mine = polishTermsIn(block.text, terms), use = [...mine, ...polishWords(block.text, mine)], sides = people.filter(([n, role, title]) => /^피?신고인$/.test(role) && (kind === 'claim' || block.text.includes(n) || (title && block.text.includes(title)))).map(([n, role, title]) => `${role} ${n}${title ? `(${title})` : ''}`);
   return [{ role: 'system', content: POLISH_RULES + POLISH_KIND[kind] },
-    { role: 'user', content: (sides.length ? `사람: ${sides.join(', ')}\n` : '') + (use.length ? `낱말은 이렇게 바꾼다: ${use.map(([a, b]) => `${a} → ${b}`).join(', ')}\n` : '')
+    { role: 'user', content: (sides.length ? `사람: ${sides.join(', ')}\n` : '') + (use.length ? `낱말은 이렇게 바꾼다: ${use.map(([a, b]) => `${a} → ${b}`).join(', ')}. 앞뒤 말에 맞게 활용해 쓰고, 뜻이 맞지 않으면 바꾸지 않는다.\n` : '')
       + (block.near ? `앞 줄: ${polishSpell(block.near)}\n` : '') + (sides.length || use.length || block.near ? '\n' : '')
       + (block.under ? `소제목: ${block.under}\n` : '') + `초안:\n${polishSpell(block.text)}\n\n결과:` }];
 }
@@ -275,6 +317,8 @@ function polishSides(form) {
   });
 }
 // "본인도 인정", "그건 아님"처럼 앞 줄을 알아야 하는 줄에만 앞 두 줄을 보여 준다. 늘 보여 주면 앞뒤 줄 내용이 결과에 섞인다(시험에서 확인)
+// 초안에 없는데 AI가 신고된 사람을 "피고인", "대상자"로 부른 것을 되돌린다. 피신고인이 여럿이면 누구인지 모르므로 두고 polishProblems 가 알린다
+const POLISH_MISCALL = /(?<![가-힣])(?:피고인|피고|대상자|가해자|피의자|행위자)(?=(?:은|는|이|가|을|를|의|에게|에|과|와|도|으로|로)(?:\s|$))/;
 const POLISH_BACK = /본인|^(?:그|이|저)(?:건|것|거|때|날|뒤|후|런|렇|래|\s)|^(?:또|거기|이후|한\s?명|두\s?명|둘|나머지|서로|같이)|(?:그건|그거|그때|그날)/;
 function polishAround(out, b) {
   const i = out.indexOf(b), list = [];
@@ -286,6 +330,7 @@ function polishAround(out, b) {
 function polishPlain(kind, draft, text, people) {
   const out = String(text || '').split(POLISH_QUOTED).map((s, i) => {
     if (i % 2) return s;
+    if (people.filter(p => p[1] === '피신고인').length === 1) s = s.replace(new RegExp(`${POLISH_MISCALL.source.replace(/\(\?=.*$/, '')}(은|는|이|가|을|를|과|와|으로|로|의|에게|에|도)(?=\\s|$)`, 'g'), (all, j) => (draft.includes(all.slice(0, -j.length)) ? all : '피신고인' + ({ 는: '은', 가: '이', 를: '을', 와: '과', 로: '으로' }[j] || j)));
     s = s.replace(/(장|사|원|치|독|무|수|관|표|임|리)님(?=[은이을과의도에께\s,.])/g, '$1');
     if (/때리|때림|때린|때렸|때려/.test(draft) && !/폭행/.test(draft)) s = s.replace(/폭행(?:을\s?)?하였/g, '때렸').replace(/폭행(?:을\s?)?한\s/g, '때린 ');
     const titled = people.filter(p => p[1] === '피신고인' && p[2]);
@@ -297,6 +342,7 @@ function polishPlain(kind, draft, text, people) {
 }
 const polishJong = w => (w.charCodeAt(w.length - 1) - 0xAC00) % 28 > 0;
 // 신고취지인데 "신고인은 ~라고 주장하였다" 틀이 빠졌으면 씌운다: "피신고인은 사과하지 않았다." → "신고인은 피신고인이 사과하지 않았다고 주장하였다."
+const POLISH_GROUP = /피신고인 (?=(?:선수|회원|직원|학생|동료|참가자|수강생)들(?:에게|을|의|과)\s)/g;  // "피신고인 선수들에게 줄"은 선수들이 신고된 사람이라는 말이 된다
 function polishClaim(text) {
   text = text.replace(/^([^.]*다고)\s신고인은\s(주장하였다\.)$/, '신고인은 $1 $2');
   const bare = text.replace(/"[^"]*"/g, m => '"' + '_'.repeat(m.length - 2) + '"');
@@ -321,8 +367,8 @@ function polishRole(kind, text, people) {
   }).join('');
 }
 // 근거 표시는 마침표 뒤에 둔다("~하였다. [자료]"): 한글 저장이 이 모양을 각주로 바꾼다
-const polishClean = t => polishWhen(String(t || '').normalize('NFC').replace(/^\s*```[^\n]*$/gm, '').replace(/^\s*(?:결과|고친 글)\s*[:：]\s*/, '').replace(/\*\*/g, '').trim().replace(/\s*\n\s*/g, ' ').replace(/\(\s*(\[[^\]\n]{2,60}\])\s*\)/g, '$1'), true)
-  .replace(/\s*((?:\[(?![^\]]*확인 필요)[^\]\n]{2,60}\]\s*)+)\.(?!\d)/g, (_, c) => '. ' + c.trim());
+const polishClean = t => polishTalk(polishWon(polishWhen(String(t || '').normalize('NFC').replace(/^\s*```[^\n]*$/gm, '').replace(/^\s*(?:결과|고친 글)\s*[:：]\s*/, '').replace(/\*\*/g, '').trim().replace(/\s*\n\s*/g, ' ').replace(/\(\s*(\[[^\]\n]{2,60}\])\s*\)/g, '$1'), true)
+  .replace(/\s*((?:\[(?![^\]]*확인 필요)[^\]\n]{2,60}\]\s*)+)\.(?!\d)/g, (_, c) => '. ' + c.trim())));
 
 /* ---------- 초안과 결과 견주기(코드) ---------- */
 const POLISH_COUNT = { 한: 1, 하나: 1, 두: 2, 둘: 2, 세: 3, 셋: 3, 네: 4, 넷: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
@@ -346,12 +392,15 @@ function polishNumDiff(draft, text) {
   return { lost: [...a].filter(([n]) => !has(b, n)).map(x => x[1]), added: [...b].filter(([n]) => !has(a, n) && !said.has(n)).map(x => x[1]) };
 }
 // 초안에 있으면 결과에도 비슷한 말이 있어야 하는 것
+// 초안에 적힌 자료 이름. 근거로 든 자료가 결론에서 말없이 빠지는 것을 잡는다
+const POLISH_PROOF = /통장|계좌|장부|영수증|기록|공지|명단|사진|녹음|녹취|영상|CCTV|문자|메일|카톡|카카오톡|단톡|서류|보고서|근무표|확인서|진단서|계약서|신청서|대장|일지|규정/gi;
 const POLISH_KEEP = [
   [/확실|애매|긴가민가|확인은?\s*안|확인\s*못/, /확실|애매|불분명|명확|확인(?:이|은|을|할|되|하)|단정|어렵/, '확실하지 않다는 말'],
   [/기억/, /기억/, '기억나지 않는다는 말'],
   [/모르|모름|몰랐/, /모르|모른|모름|몰랐|알지 못|알 수 없/, '모른다는 말'],
   [/부족/, /부족|불충분|충분하지/, '부족하다는 말'],
   [/아니|않|못|없|(?<![가-힣])안\s*(?!내|건|전|에|의|을|으로|쪽|정|녕|양|동|팎)[가-힣]/, /(?<![가-힣])안\s*(?!내|건|전|에|의|을|으로|쪽|정|녕|양|동|팎)[가-힣]|아니|않|없|못|미흡|불(?:가|분명|일치|충분|이행|응)|부인|아닌|거부/, '아니라는 말'],
+  [/(?:신고인|참고인|본인|직원|회원|선수|[가-힣]{2,3}(?:장|독|치))만(?=\s|은|이|을)/, /[가-힣]만(?=[\s,은이을])|유일|오직/, '"~만"이라는 말'],
   [/전해\s*들|건너\s*들|한테\s*들|에게\s*들/, /들었|들은|전해/, '전해 들었다는 말']
 ];
 const POLISH_RISKY = ['죄송', '반성', '사과', '위반', '횡령', '위조', '허위', '고의', '폭행', '폭언', '욕설', '징계', '보복', '강요', '협박', '묵인', '은폐', '제\\s*\\d+\\s*조'];
@@ -383,9 +432,25 @@ function polishProblems(kind, block, text, people = []) {
   polishLostNames(draft, text, people).forEach(x => add(`초안의 이름이 빠졌거나 달라졌어요: ${x}`));
   // "안 옴"은 불참이지만 "안 부름"은 불참이 아니다: 부르지 않은 일이 스스로 빠진 일로 뒤집히는 것을 여기서 잡는다
   const away = /불참/.test(text) && /안\s*(?:옴|왔|온|나옴|나왔|나온|감|갔|간)|못\s*(?:옴|왔|온|감|갔|간)|불참|참석|출석/.test(draft);
-  POLISH_KEEP.forEach(([a, b, what]) => { if (a.test(draft) && !b.test(text) && !(away && what === '아니라는 말')) add(`${what}이 빠졌어요`); });
+  POLISH_KEEP.forEach(([a, b, what]) => { if (a.test(draft) && !b.test(text) && !(away && what === '아니라는 말') && !(kind === 'view' && what === '모른다는 말' && /단정하기 어렵/.test(text))) add(`${what}이 빠졌어요`); });
   const skip = /안\s*(?:불[러렀름]|부[르름])/.test(draft) && !/안\s*(?:옴|왔|감|갔)|불참|참석|참여/.test(draft) && bare.match(/불참|(?:참석|참여)하지/);
   if (skip) add('부르지 않은 일이 스스로 빠진 일로 바뀌었어요', skip[0]);
+  // "안 알려준 적 없음"은 알려 주었다는 말이다. 아니라는 말이 둘인데 하나만 남으면 뜻이 거꾸로 된다
+  if (/(?:(?<![가-힣])(?:안|못)\s*[가-힣]+|지\s*않[은았])\s*(?:적|일|사실)[은이도]?\s*(?:없|아니)/.test(draft) && !/(?:않|못|아니)[^.]{0,12}(?:없|아니)/.test(bare)) add('아니라는 말이 둘("안 ~한 적 없음")인데 하나만 남아 뜻이 거꾸로 됐어요. "~하지 않은 적이 없다"로 써야 해요');
+  const flat = text.replace(/\s/g, '').toLowerCase(), gone = [...new Set(draft.replace(/"[^"]*"|\[[^\]]*\]/g, ' ').match(POLISH_PROOF) || [])].filter(w => !flat.includes({ 카톡: '카카오톡', 단톡: '단체대화방' }[w] || w.toLowerCase()) && !flat.includes(w.toLowerCase()));
+  if (gone.length) add(`초안에 적은 자료가 빠졌어요: ${gone.join(', ')}`);
+  if (kind === 'view' && /모르겠|확실치|확실하지|애매/.test(draft) && /(?:모르겠|확실하지\s?않|알 수 없)다고\s?(?:진술|주장)/.test(bare)) add('조사관의 판단이 누가 한 말로 바뀌었어요. "~라고 단정하기 어렵다"로 써야 해요');
+  if (new RegExp(`(?:${POLISH_PROOF.source})[^\\s]{0,2}\\s?없`, 'i').test(draft) && !/제출|[안못]\s*[냄냈내낸]|내지\s?않/.test(draft) && /제출하지\s?(?:않|못)/.test(bare)) add('자료가 없다는 말이 누가 제출하지 않았다는 말로 바뀌었어요. "~가 없는 점"으로 써야 해요');
+  // "출입기록만 없고"가 "출입 기록만 존재하고"로 뒤집히는 것. 가벼운 모델에서 나온다
+  for (const m of draft.matchAll(new RegExp(`(${POLISH_PROOF.source})(?:만|도|은|는|이|가|조차)?\\s?없`, 'gi'))) {
+    const near = [...bare.matchAll(new RegExp(`${m[1]}[^.,]{0,40}`, 'gi'))].map(x => x[0].split(/(?<=[가-힣](?:고|며|나|는데))\s/)[0]);  // 그 자료를 말한 마디까지만 본다
+    if (near.length && !near.some(x => /없|않|못|아니/.test(x))) add(`${m[1]}이(가) 없다는 말이 뒤집혔을 수 있어요`);
+  }
+  if (kind === 'view' && /본인도|본인\s?(?:인정|이\s?인정)/.test(draft) && new RegExp(`(?:${POLISH_PROOF.source})[^,.]{0,40}사실을 인정하고 있는 점`, 'i').test(bare)) add('자료에 나온 것과 본인이 인정한 것이 근거 하나로 합쳐졌어요. "~한 점, 본인도 이를 인정하고 있는 점"으로 나눠 써야 해요');
+  const talk = bare.match(/[가-힣]+(?:니까|길래|거든|이랑|한테|한테서)(?=[\s,.])/);
+  if (talk) add(`말하듯 쓴 말이 남았어요: ${talk[0]}`, talk[0]);
+  const call = bare.match(POLISH_MISCALL);
+  if (call && !draft.includes(call[0])) add(`초안에 없는 부르는 말이에요: ${call[0]}`, call[0]);
   POLISH_RISKY.forEach(w => { const m = text.match(new RegExp(w)); if (m && !(POLISH_SAME[w] || new RegExp(w)).test(draft + (block.under || '')) && !polishNear(draft, m[0])) add(`초안에 없는 말이에요: ${m[0]}`, m[0]); });
   for (const c of draft.match(/\[[^\]\n]{2,60}\]/g) || []) if (!text.replace(/\s/g, '').includes(c.replace(/\s/g, ''))) add(`근거 표시가 빠졌어요: ${c}`);
   if (kind === 'fact') {
@@ -405,7 +470,7 @@ function polishProblems(kind, block, text, people = []) {
   if (kind === 'plan') ['경고', '견책', '감봉', '정직', '강등', '해임', '파면', '주의', '기각', '각하', '보류', '권고', '교육', '징계'].forEach(w => { if (draft.includes(w) && !text.includes(w)) add(`"${w}"이(가) 빠졌어요`); });
   if (kind === 'plan') { const m = text.replace(/"[^"]*"/g, ' ').match(/[가-힣]*(?:하였|되었|했|됐)다(?=\.|$)/); if (m) add('앞으로 할 조치인데 이미 한 일처럼 쓰였어요', m[0]); }
   if (kind === 'fact' || kind === 'view') {
-    const at = text.search(/진술(?!자|서|들|\s?내용|이\s|은\s)|주장하|인정하였/), front = at < 0 ? '' : text.slice(0, at);
+    const at = text.search(/진술(?!자|서|들|\s?내용|이\s|은\s|\s?외)|주장하|인정하였/), front = at < 0 ? '' : text.slice(0, at);
     if (at >= 0 && !POLISH_PERSON.test(front) && !POLISH_NAME.test(front)) add('누가 한 말인지 적혀 있지 않아요', (text.slice(at).match(/^[가-힣]+/) || [])[0]);
   }
   return out;
@@ -423,7 +488,7 @@ function polishNear(draft, word) {
 }
 // 초안에 없던 낱말. 틀렸다는 뜻이 아니라, 뜻이 바뀐 곳이 대개 여기라서 눈에 띄게만 한다(예: "안 부름" → "불참").
 // 조사와 어미를 떼고 한 글자만 남는 말(들었다, 받지, 건이)은 초안의 말을 활용한 것이 대부분이라 뺀다
-const POLISH_PLAIN = new Set('진술 사실 확인 대하 관하 관련 해당 이에 이를 이는 그는 다만 또한 그러 한편 따라 있으 있다 있었 있는 없으 없다 없었 없는 하였 하지 하고 하며 하는 하여 않았 않은 않으 않는 않다 아니 것으 것은 것이 것을 것인 보인 보이 판단 단정 어렵 인정 주장 기재 기록 되었 되어 된다 되지 으로 에서 에게 라고 이라 부분 내용 위해 통해 당시 이후 그리 그런 그와 같은 같이 말하 말을 말은 발언 경우 때문 못하 못한 본인 이나 으나 였다 이다 이며 이고 모두 각각 총액 합계 합하 사람 자료 신고 피신 참고 날인 구매 요청'.split(' '));
+const POLISH_PLAIN = new Set('종합 비추 진술 사실 확인 대하 관하 관련 해당 이에 이를 이는 그는 다만 또한 그러 한편 따라 있으 있다 있었 있는 없으 없다 없었 없는 하였 하지 하고 하며 하는 하여 않았 않은 않으 않는 않다 아니 것으 것은 것이 것을 것인 보인 보이 판단 단정 어렵 인정 주장 기재 기록 되었 되어 된다 되지 으로 에서 에게 라고 이라 부분 내용 위해 통해 당시 이후 그리 그런 그와 같은 같이 말하 말을 말은 발언 경우 때문 못하 못한 본인 이나 으나 였다 이다 이며 이고 모두 각각 총액 합계 합하 사람 자료 신고 피신 참고 날인 구매 요청'.split(' '));
 const POLISH_TAIL = /(?:(?:하|되|시키)?(?:였|었|았|했|됐|졌|렸|렀|랐|겼|났|냈|갔|왔|썼|봤|줬)?(?:다고만|다고|으며|으나|습니다|다|던|음을|음이|고만|고|며|지|는데|는지는|는지|는|은|을|기|여|어|아)|에서는|에서도|에서|에게|으로|부터|까지|이나|이며|에는|은|는|이|가|을|를|의|에|도|로|와|과|만)$/;
 function polishNew(draft, text, terms = []) {
   const flat = String(draft).replace(/\s+/g, ''), known = terms.map(t => t[1]).join(' '), seen = new Set();
@@ -474,13 +539,27 @@ function polishReady(kind, block, people) {
   return { block: { ...block, text }, people: who[2] && !people.some(p => p[0] === who[2]) ? [...people, [who[2], who[1]]] : people };
 }
 // write(messages) → 글, judge(messages) → 엔진 답(한 글자 확률). 문제가 보이면 한 번만 다시 쓰게 하고, 나아졌을 때만 바꾼다
+// 판단의 세기를 초안대로 되돌린다: "인정 안됨"은 "인정하기 어렵다"보다 세고, "모르겠음"은 "단정하기 어렵다"로 쓴다
+function polishWeigh(draft, text) {
+  if (/인정\s*안\s?[됨되된돼]|인정되지\s?않|인정\s?못\s?[함해]/.test(draft) && !/인정하기\s?(?:어렵|어려|힘)/.test(draft)) text = text.replace(/인정하기 어렵다(?=\.)/g, '인정되지 않는다').replace(/다고 단정하기 어렵다(?=\.)/g, m => (/애매|확실|모르/.test(draft) ? m : '다는 사실은 인정되지 않는다'));
+  text = text.replace(new RegExp(`(^|[.,] )피신고인이 (?=(?:[가-힣]+ )?[가-힣]*(?:${POLISH_PROOF.source})[이가] )`, 'gi'), '$1');  // "피신고인이 출장 보고서가 없는 점"
+  return text.replace(/모르겠다고 단정하기 어렵다(?=\.)/g, '단정하기 어렵다').replace(/((?:인|는|은|을|를|할|볼)지)(는)? 모르겠다(?=\.)/g, '$1$2 단정하기 어렵다');
+}
+// "~은 인정된다. …을 종합하면, ~은 인정된다."처럼 뒤에서 되풀이되는 판단은 앞엣것을 뺀다
+function polishOnce(text) {
+  const list = text.split(/(?<=다\.)\s+/), left = list.filter((s, i) => !list.slice(i + 1).some(x => x !== s && x.endsWith(s)));
+  return left.length < list.length ? left.join(' ') : text;
+}
 async function polishBlock(write, judge, kind, block, terms = [], people = []) {
   if (kind === 'said' && !polishWho(block.under)) kind = 'fact';  // 누구의 진술인지 소제목이 없으면 말끝을 보고 가린다
   ({ block, people } = polishReady(kind, block, people));
   const messages = polishMessages(kind, block, terms, people);
   const tidy = t => {
-    const x = polishPlain(kind, block.text, polishRole(kind, tidyWords(polishClean(t), people.map(p => p[0])), people), people);
-    return kind === 'said' ? polishSpeaker(block.under, polishOrder(kind, block.text, x)) : polishOrder(kind, block.text, kind === 'claim' ? polishClaim(x) : x);
+    t = polishClean(t);
+    if (block.under && t.startsWith(block.under + ' ')) t = t.slice(block.under.length).trim();  // 소제목까지 옮겨 적은 것
+    const x = polishPlain(kind, block.text, polishRole(kind, tidyWords(t, people.map(p => p[0])), people), people);
+    if (kind === 'view') return polishOnce(polishWeigh(block.text, polishOrder(kind, block.text, x)));
+    return kind === 'said' ? polishSpeaker(block.under, polishOrder(kind, block.text, x)) : polishOrder(kind, block.text, kind === 'claim' ? polishClaim(x).replace(POLISH_GROUP, '피신고인이 ') : x);
   };
   let text = tidy(await write(messages)), probs = polishProblems(kind, block, text, people);
   if (probs.length) {
@@ -492,7 +571,7 @@ async function polishBlock(write, judge, kind, block, terms = [], people = []) {
   if (old) probs.push({ why: `"${old[0]}"은(는) 언제인지 날짜로 적어 주세요`, raw: old[0] });
   const p = judge ? await polishSame(judge, kind, block, text, people) : null;
   if (p !== null && p >= .5) probs.push(POLISH_TURNED);
-  return { text, probs, odds: p };
+  return { text: polishJoin(text), probs, odds: p };  // 점검은 잇기 전 글로 한다. 이은 글은 끝말만 다르다
 }
 const POLISH_TURNED = { why: '뜻이 초안과 달라졌을 수 있어요. 나란히 읽어 봐 주세요' };
 async function polishSame(judge, kind, block, text, people = []) {
@@ -501,8 +580,83 @@ async function polishSame(judge, kind, block, text, people = []) {
   catch (e) { if (e.name === 'AbortError') throw e; return null; }  // 뜻 확인은 덤이라 실패해도 다듬은 글은 남긴다
 }
 
+/* ---------- 문장 잇기: AI에게 시키지 않고 코드가 끝말만 바꾼다. 그래야 내용이 섞이거나 빠지지 않는다 ---------- */
+const POLISH_LONG = 160;  // 이은 문장의 최대 글자 수. 최근 판결 문장은 가운데 값이 110~125자이고 160자가 넘는 것은 넷에 하나다
+const POLISH_FLIP = /아니|않|없|못|부인|기억나지/;
+// "~하였다" → "~하였고"/"~하였으나". 바꾸는 법이 확실하지 않은 끝말(만든다 → 만들고)이면 null
+function polishTurn(clause, but = false) {
+  const w = clause.replace(/다$/, ''), end = w.slice(-1), jong = (end.charCodeAt(0) - 0xAC00) % 28;
+  if (w === clause || !w) return null;
+  if (jong === 20 || /[있없]$/.test(w)) return w + (but ? '으나' : '고');       // 하였다, 있다, 없다
+  if (/[^\s]는$/.test(w) && (w.charCodeAt(w.length - 2) - 0xAC00) % 28 > 0) return w.slice(0, -1) + (but ? '으나' : '고');  // 않는다, 받는다
+  if (/[한된인른준온간난진킨린긴]$/.test(w)) return w.slice(0, -1) + String.fromCharCode(end.charCodeAt(0) - 4) + (but ? '나' : '고');  // 인정된다 → 인정되고
+  if (/(?:이|하|렵|않|크|많|적|같|다르|맞|옳|높|낮|늦|좋|싫|길|짧)$/.test(w)) return but ? null : w + '고';
+  return null;
+}
+// 문장이 누구의 말이나 일로 시작하는가. 관형어("돈을 받은")를 사람으로 읽지 않게 역할과 직함만 본다
+const POLISH_LEAD = new RegExp(`^((?:(?:피?신고인|참고인|피해자|목격자|관계인)(?:\\s?\\d{1,2})?(?:\\s?[가-힣]{1,6}(?:장|사|원|독|치|무|수|관|표|임|리))?(?:\\s?\\([^()]{1,20}\\))?|(?:[${typeof SURNAMES === 'string' ? SURNAMES : ''}]\\s)?(?:팀장|과장|부장|차장|국장|사무국장|실장|소장|원장|관장|회장|이사장|대표|사장|감독|코치)|(?:[가-힣]+\\s)?(?:직원|동료|선수|학생)\\s\\d+명)(?:은|는))\\s`);
+const POLISH_ABOUT = /^(?:\S+\s){0,2}\S*(?:에는|에서는|에도)\s|^[^,.]{2,40}(?:사실|부분|주장|점|내용|경위)(?:은|는)\s/;
+const POLISH_SAID = /^([^]*[^라])다고 (진술|주장)하였다\.$|^([^]*(?:이|아니))라고 (진술|주장)하였다\.$/;
+// 문장 a와 b를 한 문장으로. 이으면 누구의 일인지 흐려지는 것은 잇지 않고 null을 돌려준다. wide: 말한 사람이 달라도 잇는다
+function polishPair(a, b, wide) {
+  const la = (a.match(POLISH_LEAD) || [])[1], lb = (b.match(POLISH_LEAD) || [])[1], same = la && la === lb;
+  if (!same && !(wide && (lb || POLISH_ABOUT.test(b)) && (la || POLISH_ABOUT.test(a)))) {
+    // "~은 인정된다. ~은 단정하기 어렵다."는 말한 사람이 없어도 맞세워 잇는다
+    if (!(/인정된다\.$/.test(a) && /어렵다\.$/.test(b) && POLISH_ABOUT.test(b))) return null;
+  }
+  const rest = same ? b.slice(lb.length).trimStart() : b;
+  const x = same && a.match(POLISH_SAID), y = x && b.match(POLISH_SAID);
+  if (y && (x[2] || x[4]) === (y[2] || y[4])) {
+    // "신고인은 과장이 소리쳤고, 연락을 받지 못하였다고"로 이으면 연락을 못 받은 사람이 과장처럼 읽힌다. 앞 문장 속에 다른 주어가 있으면 바깥에서 잇는다
+    const inner = (x[1] || x[3]).slice(la.length), other = /[가-힣](?:이|가|께서)\s/.test(inner) || /\s\S+(?:은|는|도)\s/.test(inner);
+    const t = other ? null : polishTurn((x[1] || x[3]) + '다');
+    if (t) return `${t}, ${rest}`;
+  }
+  // "진술하였고, … 진술하였고"처럼 같은 끝말이 되풀이되거나 "~고, ~고, ~고"로 늘어지면 거기서 끊는다
+  const turns = `${a} ${b}`.match(/[가-힣](?:고|며|으나|나), /g)?.length || 0;
+  if (turns > 1 || (!same && turns)) return null;
+  const flip = same ? /인정하였다\.$/.test(a) && POLISH_FLIP.test(rest) : /인정된다\.$/.test(a) && /어렵다\.$/.test(b);
+  const t = polishTurn(a.replace(/\.$/, ''), flip);
+  return t && !a.includes(` ${t.split(' ').at(-1)}, `) ? `${t}, ${rest}` : null;
+}
+// 글 안의 문장을 앞에서부터 이어 간다. 한 문장에 셋까지, POLISH_LONG 자까지. 근거 표시([자료])가 붙은 문장은 각주가 엉뚱한 말에 달리므로 잇지 않는다
+function polishJoin(text, wide = false) {
+  const kept = [], hide = String(text || '').replace(new RegExp(POLISH_QUOTED.source, 'g'), m => (kept.push(m), String.fromCharCode(0xE000 + kept.length - 1)));
+  if (/\n/.test(hide) || kept.length > 200) return text;
+  const loose = hide.split(/(?<=다\.)\s+/).map(s => { const who = (s.match(POLISH_LEAD) || [])[1]; return who ? s.replace(/([다라]고) (진술|주장)하였(?:으며|고), (?=[^]*[다라]고 \2하였다\.$)/g, `$1 $2하였다. ${who} `) : s; }).join(' ');
+  const list = loose.split(/(?<=다\.)\s+/), cite = s => /^[\uE000-\uE0FF]/.test(s) && kept[s.charCodeAt(0) - 0xE000][0] === '[';
+  const show = s => s.replace(/[\uE000-\uE0FF]/g, c => kept[c.charCodeAt(0) - 0xE000]), out = [];
+  let n = 1;
+  list.forEach((s, i) => {
+    const last = out.length - 1, next = i && n < 3 && !cite(s) && !cite(list[i + 1] || '') && polishPair(out[last], s, wide);
+    if (next && show(next).length <= POLISH_LONG) { out[last] = next; n++; } else { out.push(s); n = 1; }
+  });
+  return show(out.join(' '));
+}
+// 같은 소제목 아래 이어진 항목들. 고르기·블록에서 온 줄과 신고취지·조치사항은 항목마다 따로 읽혀야 하므로 묶지 않는다
+function polishGroups(kind, out) {
+  const all = [];
+  let g = [];
+  const flush = () => { if (g.length > 1 && g.every(b => b.res && !b.fail && !b.row && !b.fixed && !b.base)) all.push(g); g = []; };
+  if (!['fact', 'said', 'view'].includes(kind)) return all;
+  for (const b of out) if (b.head) flush(); else g.push(b);
+  flush();
+  return all;
+}
+const polishSrc = g => g.map(b => b.res).join('\n');
+const polishJoined = (kind, out) => polishGroups(kind, out).filter(g => g[0].join?.src === polishSrc(g));
+// 한 문단으로 이은 묶음은 첫 항목의 join 에 담는다. 항목이 바뀌면 src 가 달라져 저절로 풀린다
+function polishShown(kind, out) {
+  const first = new Map(polishJoined(kind, out).map(g => [g[0], g])), skip = new Set([...first.values()].flatMap(g => g.slice(1)));
+  return out.filter(b => !skip.has(b)).map(b => (first.has(b) ? b.join : b));
+}
+function polishMerge(g) {
+  const all = k => g.flatMap(b => b[k] || []);
+  return { joined: true, src: polishSrc(g), text: g.map(b => b.text).join('\n'), res: polishJoin(g.map(b => b.res).join(' '), true), probs: all('probs'), news: [...new Set(all('news'))], nums: all('nums') };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { POLISH_PARTS, POLISH_TERMS, polishTerms, polishTermsIn, polishBlocks, polishDates, polishForm, polishLines, polishWhen, polishSelf, polishRole, polishOrder, polishSides, polishAround, polishMessages, polishClean, polishNumDiff, polishProblems, polishNear, polishNew, polishWho, polishAskSame, polishSame, polishBlock };
+  module.exports = { POLISH_PARTS, POLISH_TERMS, polishTerms, polishTermsIn, polishBlocks, polishDates, polishForm, polishLines, polishWhen, polishSelf, polishRole, polishOrder, polishSides, polishAround, polishMessages, polishClean, polishNumDiff, polishProblems, polishNear, polishNew, polishWho, polishAskSame, polishSame, polishBlock, polishWords, polishTalk, polishWon, polishOnce, polishWeigh, polishTurn, polishJoin, polishGroups, polishJoined, polishShown, polishMerge };
 }
 
 /* ---------- 화면 ---------- */
@@ -520,9 +674,9 @@ function polishText(part, it) {
   if (!it) return '';
   if (part.kind === 'form') return polishForm(it.draft);
   if (part.kind === 'lines') return polishLines(it.draft);
-  return it.out.filter(b => b.head || b.res).map((b, i) => (b.head ? (i ? '\n' : '') + b.head : (b.mark ? b.mark + ' ' : '') + b.res)).join('\n');
+  return polishShown(part.kind, it.out).filter(b => b.head || b.res).map((b, i) => (b.head ? (i ? '\n' : '') + b.head : (b.mark ? b.mark + ' ' : '') + b.res)).join('\n');
 }
-const polishDoubts = c => POLISH_PARTS.reduce((n, p) => n + (c.polish.items[p.slot]?.out || []).filter(b => b.probs?.length || b.nums?.length).length, 0);
+const polishDoubts = c => POLISH_PARTS.reduce((n, p) => n + polishShown(p.kind, c.polish.items[p.slot]?.out || []).filter(b => b.probs?.length || b.nums?.length).length, 0);
 // 대화에 남는 보고서 글을 지금 다듬은 것으로 맞춘다. 장 이름표(slot)가 있어 한글 저장이 그대로 받는다
 function polishWrite(me) {
   const c = me.c, m = c.messages.find(x => x.polish), items = c.polish.items;
@@ -617,7 +771,17 @@ function polishPaint(me, part) {
     return;
   }
   if (!it.out.length) polishAdd(r.res, 'po-quiet', '다듬은 글이 여기에 나와요');
-  it.out.forEach(b => r.res.appendChild(polishBlockEl(me, part, b)));
+  const groups = me.c.pick || me.c.blocks || it.draft !== it.done || me.now === part.slot ? [] : polishGroups(part.kind, it.out);
+  for (const b of polishShown(part.kind, it.out)) {
+    r.res.appendChild(polishBlockEl(me, part, b));
+    const g = groups.find(g => g.at(-1) === b);
+    if (!g) continue;
+    const join = document.createElement('button');
+    join.type = 'button'; join.className = 'room-mini po-join'; join.textContent = '한 문단으로 잇기';
+    join.title = '번호를 떼고 "~하였고, ~하였으나"로 이어요. AI 없이 끝말만 바꾸고, 언제든 다시 나눌 수 있어요';
+    join.onclick = () => { g[0].join = polishMerge(g); polishPaint(me, part); polishWrite(me); polishSummary(me); save(); };
+    r.res.appendChild(join);
+  }
   polishFresh(me, part);
 }
 function polishAdd(box, cls, text) { const el = document.createElement('div'); el.className = cls; el.textContent = text; box.appendChild(el); return el; }
@@ -665,6 +829,17 @@ function polishBlockEl(me, part, b) {
   const from = (me.c.pick || me.c.blocks) && !b.row && !b.fixed && !b.base ? '직접 적음' : b.plain ? '원문 인용으로 씀' : '';
   const foot = polishAdd(el, 'po-foot', [from, b.edited ? '직접 고침' : ''].filter(Boolean).join(' · '));
   if (b.fixed) return el;
+  if (b.joined) {
+    const split = document.createElement('button');
+    split.type = 'button'; split.className = 'room-mini'; split.textContent = '다시 나누기';
+    split.onclick = () => {
+      if (b.edited && !confirm('이은 문단에서 직접 고친 글을 지우고 항목으로 되돌릴까요?')) return;
+      delete polishItem(me, part.slot).out.find(x => x.join === b)?.join;
+      polishPaint(me, part); polishWrite(me); polishSummary(me); save();
+    };
+    foot.appendChild(split);
+    return el;
+  }
   const again = document.createElement('button');
   again.type = 'button'; again.className = 'room-mini'; again.textContent = '이 문단 다시';
   again.title = '이 문단만 AI가 다시 다듬어요';
@@ -692,6 +867,8 @@ function polishRecordNums(me, text) {
 function polishTake(me, slot) {
   const it = polishItem(me, slot);
   if (!polishLeft(it) || me.queue.includes(slot)) return;
+  // 이은 문단은 항목이 바뀌면 풀린다. 사람이 고친 글이 말없이 사라지지 않게 먼저 묻는다
+  if (it.draft !== it.done && polishJoined(POLISH_PARTS.find(p => p.slot === slot).kind, it.out).some(g => g[0].join.edited) && !confirm('이은 문단에서 직접 고친 글이 있어요. 초안을 바꿔 다시 다듬으면 그 글이 지워지고 항목으로 나뉠 수 있어요. 계속할까요?')) return;
   delete me.fail;
   me.queue.push(slot);
   polishFresh(me, POLISH_PARTS.find(p => p.slot === slot));
@@ -732,7 +909,7 @@ async function polishRunPart(me, part) {
       const write = messages => polishCall(me, messages, b);
       const r = b.row ? await (part.slot === 'purpose' ? pickClaim : pickBlock)(write, judge, b.text, me.sources) : await polishBlock(write, null, part.kind, near ? { ...b, near } : b, terms, people);
       if (!r.text) throw new Error('빈 답이 왔어요');
-      Object.assign(b, { res: r.text, probs: r.probs || [], wait: !b.row || undefined, plain: r.plain, news: r.plain ? [] : polishNew(b.text + (b.under || '') + near + people.flat().join(' ') + (b.row ? '자료에 따르면 뒷받침 일치 주장' : ''), r.text, terms), nums: polishRecordNums(me, r.text) });
+      Object.assign(b, { res: r.text, probs: r.probs || [], wait: !b.row || undefined, plain: r.plain, news: r.plain ? [] : polishNew(b.text + (b.under || '') + near + people.flat().join(' ') + (b.row ? '자료에 따르면 뒷받침 일치 주장' : ''), r.text, [...terms, ...polishWords(b.text, terms)]), nums: polishRecordNums(me, r.text) });
     } catch (e) {
       if (e.name !== 'AbortError') { b.fail = e.message; if (polish === me) polishPaint(me, part); }
       throw e;

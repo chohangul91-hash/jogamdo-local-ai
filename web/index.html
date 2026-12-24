@@ -1248,6 +1248,7 @@
   .po-foot { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin-top: 4px; }
   .po-foot .room-mini { margin-top: 0; padding: 2px 0; border: 0; background: none; color: var(--muted); font-weight: 500; }
   .po-foot .room-mini:hover { color: var(--accent); }
+  .po-join { margin: 0 0 12px; font-size: 12px; }
   .dm-tabs {
     display: flex; gap: 4px; background: var(--bg-elevated); padding: 3px; border-radius: 8px;
     border: 1px solid var(--line);
@@ -1998,7 +1999,7 @@
     <details>
       <summary>모델과 우리 기관에서 쓰는 말</summary>
       <label class="field">다듬는 모델 (업무용 모델과 따로 기억해요. 문장만 고치는 일이라 가벼운 모델로도 돼요)<select id="polishModel"></select></label>
-      <label class="field">한 줄에 하나씩 <code>대충 쓴 말=보고서에 쓸 말</code><textarea id="polishTerms" rows="5" spellcheck="false"></textarea></label>
+      <label class="field">한 줄에 하나씩 <code>대충 쓴 말=보고서에 쓸 말</code> (빌려줌 → 대여, 혼냄 → 질책처럼 흔한 말은 적지 않아도 바꿔요)<textarea id="polishTerms" rows="5" spellcheck="false"></textarea></label>
     </details>
     <div id="polishRows"></div>
     <div class="dlg-actions">

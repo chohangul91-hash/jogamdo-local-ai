@@ -169,6 +169,77 @@ t('문제가 보이면 한 번만 다시 쓰게 하고, 나아지지 않으면 �
   await assert.rejects(run(['12. 4. 65만 원을 결제하였다.'], async () => { throw Object.assign(new Error('중단'), { name: 'AbortError' }); }), /중단/);
 });
 
+t('흔한 일상말은 보고서 낱말로 알려 준다. 앞말로 뜻을 가리고, 판단이 들어가는 말과 따옴표 속 말은 건드리지 않는다', () => {
+  const f = (x, terms) => P.polishWords(x, terms).map(w => w.join('→')).join(', ');
+  assert.equal(f('300만원 빌려준건 맞음'), '빌려준건→대여'); assert.equal(f('돈 빌렸음'), '빌렸음→차용'); assert.equal(f('물품계약 맺음'), '맺음→체결');
+  assert.equal(f('영수증 늦게 냄'), '냄→제출'); assert.equal(f('회의 날짜를 안 알려줌'), '알려줌→통지'); assert.equal(f('기획팀에서 일함'), '일함→근무');
+  for (const x of ['화를 냄', '서류 보고 소리 냄', '보고서 냄새', '생일함 받음', '짜장면 시킴', '회의실 문 열림', '영수증 안내줌', '300만원 준비', '비밀을 알려줌', '돈 속여서 빼돌림', '일부러 가짜로 만듦', '"돈 빌려줘"라고 함']) assert.equal(f(x), '', x);
+  assert.equal(f('돈 빌려줌', [['빌려줌', '융통']]), '', '사람이 적은 말이 먼저여야 함');
+  assert.match(P.polishMessages('fact', { text: '돈 빌려줌' }, [])[1].content, /빌려줌 → 대여/);
+});
+t('같은 사람의 문장은 끝말만 바꿔 잇는다. 누구의 일인지 흐려지거나 끝말이 확실하지 않으면 그대로 둔다', () => {
+  assert.equal(P.polishJoin('신고인은 회의에 참석하였다고 진술하였다. 신고인은 욕은 듣지 않았다고 진술하였다.'), '신고인은 회의에 참석하였고, 욕은 듣지 않았다고 진술하였다.');
+  assert.equal(P.polishJoin('피신고인은 목소리가 커진 사실은 인정하였다. 피신고인은 서류를 던진 것이 아니라고 진술하였다.'), '피신고인은 목소리가 커진 사실은 인정하였으나, 서류를 던진 것이 아니라고 진술하였다.');
+  // 앞 문장 속에 다른 사람이 있으면 바깥에서 잇는다. 안에서 이으면 연락을 못 받은 사람이 피신고인처럼 읽힌다
+  assert.equal(P.polishJoin('신고인은 피신고인이 소리를 질렀다고 진술하였다. 신고인은 연락을 받지 못하였다고 진술하였다.'), '신고인은 피신고인이 소리를 질렀다고 진술하였고, 연락을 받지 못하였다고 진술하였다.');
+  assert.equal(P.polishJoin('큰소리를 낸 사실은 인정된다. 서류를 던진 사실은 단정하기 어렵다.'), '큰소리를 낸 사실은 인정되나, 서류를 던진 사실은 단정하기 어렵다.');
+  for (const x of ['신고인은 물건을 만든다. 신고인은 퇴사하였다.', '돈을 받은 사람은 과장이다. 돈을 받은 날은 모른다.', '신고인은 회의에 갔다. 피신고인은 가지 않았다.', '신고인은 갔다. 신고인은 왔다. [진술서]', '신고인은 "갔다. 왔다."라고 하였다.']) assert.equal(P.polishJoin(x), x);
+  const long = `신고인은 ${'가나다라마 '.repeat(15)}하였다. 신고인은 ${'가나다라마 '.repeat(15)}하였다.`;
+  assert.equal(P.polishJoin(long), long, '너무 긴 문장이 만들어짐');
+  assert.equal(P.polishJoin('신고인은 갔다. 신고인은 왔다. 신고인은 먹었다. 신고인은 잤다.'), '신고인은 갔고, 왔고, 먹었다. 신고인은 잤다.', '한 문장에 셋까지만 이어야 함');
+  assert.equal(P.polishJoin('신고인은 과장이 왔다고 진술하였다. 신고인은 과장이 갔다고 진술하였다. 신고인은 과장이 잤다고 진술하였다.'), '신고인은 과장이 왔다고 진술하였고, 과장이 갔다고 진술하였다. 신고인은 과장이 잤다고 진술하였다.', '같은 끝말이 되풀이됨');
+});
+t('입말 토씨와 금액 띄어쓰기는 코드가 고치고, 되풀이된 판단은 하나만 남긴다. 따온 말은 그대로 둔다', () => {
+  assert.equal(P.polishClean('거래업체이랑 회의를 하였다. 물품이랑 300만원을 직원한테 주었다.'), '거래업체이랑 회의를 하였다. 물품과 300만 원을 직원에게 주었다.');
+  assert.equal(P.polishClean('"300만원 직원한테 줘"라고 하였다. 1,200,000원이다. 3만원짜리와 2억원을 냈다.'), '"300만원 직원한테 줘"라고 하였다. 1,200,000원이다. 3만 원짜리와 2억 원을 냈다.');
+  assert.equal(P.polishOnce('돈을 대여한 사실은 인정된다. 본인이 인정하는 점, 장부에 있는 점을 종합하면, 돈을 대여한 사실은 인정된다.'), '본인이 인정하는 점, 장부에 있는 점을 종합하면, 돈을 대여한 사실은 인정된다.');
+  assert.equal(P.polishOnce('가한 사실은 인정된다. 나한 사실은 인정된다.'), '가한 사실은 인정된다. 나한 사실은 인정된다.');
+  assert.match(why('view', '회의 안알려준건 인정됨 공지에 신고인만 빠져있음', '공지에 신고인이 누락된 점에 비추어, 피신고인이 회의를 통지하지 않은 사실은 인정된다.'), /"~만"이라는 말이 빠졌어요/);
+  clean('view', '회의 안알려준건 인정됨 공지에 신고인만 빠져있음', '공지에 신고인만 누락된 점에 비추어, 피신고인이 회의를 통지하지 않은 사실은 인정된다.');
+  assert.match(why('view', '근무 안한건 인정하기 어려움 출입기록만 없고 동료는 같이 일했다함', '동료가 함께 근무하였다고 진술한 점에 비추어, 근무하지 않은 사실은 인정하기 어렵다.'), /자료가 빠졌어요: 기록/);
+  clean('view', '근무 안한건 인정하기 어려움 출입기록만 없고 동료는 같이 일했다함', '출입 기록은 없으나, 동료가 함께 근무하였다고 진술한 점에 비추어, 근무하지 않은 사실은 인정하기 어렵다.');
+  clean('fact', '카톡이랑 단톡방에 올림. cctv 없음', '카카오톡과 단체 대화방에 올렸다. CCTV는 확인되지 않는다.');
+  assert.match(why('view', '일부러 그런건지는 모르겠음 담당자 말만 있음', '담당자는 일부러 그런 것인지는 모르겠다고 진술하였다.'), /누가 한 말로 바뀌었어요/);
+  assert.match(why('claim', '영수증 달라고 하니까 안냄', '신고인은 피신고인이 영수증을 달라고 하니까 제출하지 않았다고 주장하였다.'), /말하듯 쓴 말/);
+});
+t('판단의 세기는 초안대로 되돌리고, 자료에 나온 것과 본인이 인정한 것이 근거 하나로 합쳐지면 알린다', () => {
+  assert.equal(P.polishWeigh('빼돌렸다는건 인정안됨. 수량 맞음', '수량이 맞는 점에 비추어, 빼돌린 사실은 인정하기 어렵다.'), '수량이 맞는 점에 비추어, 빼돌린 사실은 인정되지 않는다.');
+  assert.equal(P.polishWeigh('근무 안한건 인정하기 어려움', '근무하지 않은 사실은 인정하기 어렵다.'), '근무하지 않은 사실은 인정하기 어렵다.');
+  assert.equal(P.polishWeigh('일부러 그런건지는 모르겠음', '일부러 그런 것인지 모르겠다고 단정하기 어렵다.'), '일부러 그런 것인지 단정하기 어렵다.');
+  assert.equal(P.polishWeigh('일부러 그런건지는 모르겠음', '일부러 그런 것인지는 모르겠다.'), '일부러 그런 것인지는 단정하기 어렵다.');
+  assert.equal(P.polishWeigh('출장보고서도 없음', '피신고인이 출장 보고서가 없는 점, 피신고인이 이를 인정하는 점을 종합하면'), '출장 보고서가 없는 점, 피신고인이 이를 인정하는 점을 종합하면');
+  assert.equal(P.polishWeigh('빼돌렸다는건 인정안됨', '유니폼을 빼돌렸다고 단정하기 어렵다.'), '유니폼을 빼돌렸다는 사실은 인정되지 않는다.');
+  assert.match(why('view', '근무 안한건 인정하기 어려움 출입기록만 없고 동료는 같이 일했다함', '출입 기록만 존재하고 동료가 함께 근무했다고 진술한 점에 비추어, 근무하지 않은 사실은 인정하기 어렵다.'), /기록이\(가\) 없다는 말이 뒤집혔을/);
+  for (const x of ['영수증은 확인되지 않는다.', '영수증이 없다.', '영수증은 찾지 못하였다.']) clean('fact', '영수증 없음', x);
+  const d = '출장비 두번 받은건 인정됨. 통장에 두번 들어왔고 본인도 맞다함';
+  assert.match(why('view', d, '피신고인이 통장에 출장비가 두 번 입금된 사실을 인정하고 있는 점에 비추어, 출장비를 두 번 받은 사실은 인정된다.'), /근거 하나로 합쳐졌어요/);
+  clean('view', d, '통장에 출장비가 두 번 입금된 점, 피신고인도 이를 인정하고 있는 점을 종합하면, 출장비를 두 번 받은 사실은 인정된다.');
+  clean('view', '일부러 그런건지는 모르겠음 담당자 말만 있음', '담당자의 진술 외에 다른 자료가 없는 점에 비추어, 일부러 그런 것인지 단정하기 어렵다.');
+});
+t('한 줄에 "진술하였으며, 진술하였다"가 되풀이되면 묶고, 이음말은 한 문장에 둘까지만 둔다', () => {
+  assert.equal(P.polishJoin('피신고인은 창고에 두었다고 진술하였으며, 나중에 주려고 했다고 진술하였다.'), '피신고인은 창고에 두었고, 나중에 주려고 했다고 진술하였다.');
+  const x = '피신고인은 비가 와서 가지 못하였으며, 돈을 반환하지 않은 사실은 인정하였다. 피신고인은 유니폼은 창고에 있고, 나중에 주려고 했다고 진술하였다.';
+  for (const s of P.polishJoin(x, true).split(/(?<=다\.)\s/)) assert.ok((s.match(/(?:고|며|으나|나), /g) || []).length <= 2, s);
+});
+t('자료가 없다는 말이 "제출하지 않았다"로 바뀌면 알리고, 선수들을 신고된 사람으로 쓰지 않는다', async () => {
+  assert.match(why('view', '출장 안간건 인정됨 출장보고서도 없음', '피신고인이 출장보고서를 제출하지 않은 점에 비추어, 출장을 가지 않은 사실은 인정된다.'), /제출하지 않았다는 말로 바뀌었어요/);
+  clean('view', '영수증 안낸건 인정됨 장부에 영수증 없음', '장부에 영수증을 제출하지 않은 내용이 있는 점에 비추어, 영수증을 제출하지 않은 사실은 인정된다.');
+  const r = await P.polishBlock(async () => '신고인은 피신고인 선수들에게 줄 유니폼을 나눠 주지 않았다고 주장하였다.', null, 'claim', { text: '선수들한테 줄 유니폼 안 나눠줌' });
+  assert.equal(r.text, '신고인은 피신고인이 선수들에게 줄 유니폼을 나눠 주지 않았다고 주장하였다.');
+  assert.deepEqual(P.polishWords('왜 안주냐고 물어보니까 화냄'), []); assert.deepEqual(P.polishWords('통장에 25만원 들어감'), [['들어감', '입금되다']]);
+});
+t('이어도 숫자·이름·따온 말·아니라는 말은 하나도 바뀌지 않는다', () => {
+  const src = ['장부에는 300만 원이 지출된 것으로 기재되어 있다.', '통장에는 2099. 1. 10. 300만 원이 입금된 사실이 확인된다.', '회장은 "그런 적 없다."라고 진술하였다.', '참고인 2명은 이를 보지 못하였다고 진술하였다.'], out = P.polishJoin(src.join(' '), true);
+  const pick = s => s.match(/\d[\d.]*|"[^"]*"|없|못|않|아니/g).join();
+  assert.equal(pick(out), pick(src.join(' '))); assert.ok(out.length < src.join(' ').length + 4); assert.notEqual(out, src.join(' '));
+});
+t('"안 알려준 적 없음"이 "알려준 적 없다"로 뒤집히거나 신고된 사람을 피고인·대상자로 부르면 알린다', () => {
+  assert.match(why('said', '회의 날짜 안알려준적 없음', '피신고인은 회의 날짜를 알려준 적이 없다고 진술하였다.', '나. 피신고인 (박가상)'), /뜻이 거꾸로/);
+  clean('said', '회의 날짜 안알려준적 없음', '피신고인은 회의 날짜를 알려 주지 않은 적이 없다고 진술하였다.', '나. 피신고인 (박가상)');
+  clean('said', '욕한 적 없음', '피신고인은 욕을 한 적이 없다고 진술하였다.', '나. 피신고인 (박가상)');
+  assert.match(why('view', '회의 안알려준건 인정됨', '피고인이 회의를 알리지 않은 사실은 인정된다.'), /부르는 말이에요: 피고인/);
+});
+
 const json = v => ({ ok: true, status: 200, statusText: 'OK', json: async () => v, text: async () => JSON.stringify(v) });
 async function until(cond, why, ms = 5000) {
   for (const t0 = Date.now(); !cond();) {
@@ -270,6 +341,30 @@ t('닫으면 보고서로 대화에 남고 한글 저장에 장별로 들어간�
   s.$('msgs').querySelectorAll('button').find(b => b.textContent === '초안 화면 열기').click();
   assert.equal(at(s, 'conclusion').draft.value, '아직 안 다듬은 초안'); assert.match(at(s, 'facts').res.textContent, /질렀다/);
   await until(() => s.puts.some(p => p.chats.some(x => x.polish?.items.facts?.out.length === 2)), '저장되지 않음');
+});
+t('한 문단으로 잇기를 누르면 항목이 한 문단이 되고 보고서에도 그렇게 들어간다. 고친 글은 말없이 지워지지 않고, 다시 나눌 수 있다', async () => {
+  const TWO = { '장부에 300만원 나감': '장부에는 300만 원이 지출된 것으로 기재되어 있다.', '통장에 300만원 들어옴': '통장에는 300만 원이 입금된 사실이 확인된다.', '회의 안불름': '신고인은 회의에 불참하였다.' };
+  const s = await open((ask, body) => (body.options.num_predict === 1 ? odds(.02) : { message: { content: TWO[(body.messages[1].content.match(/초안:\n([^]*)\n\n결과:$/) || [])[1]] || '문장이다.' } }));
+  s.$('openPolish').click();
+  const f = at(s, 'facts'), press = x => at(s, 'facts').res.querySelectorAll('button').find(b => b.textContent === x).click(), body = () => s.run("polishText(POLISH_PARTS.find(p => p.slot === 'facts'), polish.c.polish.items.facts)");
+  type(s, f.draft, '가. 돈 관련\n장부에 300만원 나감\n통장에 300만원 들어옴'); f.go.click(); await idle(s);
+  const items = body(), n = s.calls.length;
+  press('한 문단으로 잇기');
+  assert.equal(body(), '가. 돈 관련\n장부에는 300만 원이 지출된 것으로 기재되어 있고, 통장에는 300만 원이 입금된 사실이 확인된다.');
+  assert.equal(s.calls.length, n, '잇는 데 AI를 부름'); assert.equal(at(s, 'facts').res.querySelectorAll('.po-text').length, 1);
+  press('다시 나누기'); assert.equal(body(), items);
+  press('한 문단으로 잇기');
+  // 오탈자 검수에서 고친 글자는 이은 문단의 제자리에 들어가고, 나눈 뒤에도 남는다
+  s.run("{ const c = polish.c, i = 0, x = polishText(POLISH_PARTS.find(p => p.slot === 'facts'), c.polish.items.facts), m = { parts: [{ slot: 'facts', title: '확인된 사실', text: x }] }; typoIntoPolish(c, m, new Map([[0, [{ i: x.indexOf('입금'), a: '입금', b: '이체' }]]])); globalThis.__m = m.parts[0].text; }");
+  assert.match(body(), /기재되어 있고, 통장에는 300만 원이 이체된 사실이 확인된다\.$/); assert.equal(s.run('__m'), body());
+  s.run("polishPaint(polish, POLISH_PARTS.find(p => p.slot === 'facts'))");
+  at(s, 'facts').res.querySelector('.po-text').click();
+  const box = at(s, 'facts').res.querySelector('textarea'); box.value = '직접 고친 문단이다.'; s.ctx.__e = box; s.run('__e.onblur()');
+  assert.match(body(), /직접 고친 문단이다\.$/);
+  s.ctx.confirm = () => false; type(s, f.draft, f.draft.value + '\n회의 안불름'); f.go.click(); await idle(s);
+  assert.match(body(), /직접 고친 문단이다\.$/, '묻고 아니라고 했는데 고친 글이 사라짐');
+  s.ctx.confirm = () => true; f.go.click(); await idle(s);
+  assert.match(body(), /1\) 장부에는[^]*2\) 통장에는 300만 원이 이체된[^]*3\) 신고인은 회의에 불참하였다\.$/);
 });
 t('대화 화면에서 날짜로 시작하는 줄을 번호 목록으로 그리지 않는다', async () => {
   const s = await open(), md = x => s.run(`md(${JSON.stringify(x)})`);

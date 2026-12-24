@@ -281,9 +281,10 @@ function typoSummary() {
 function typoIntoPolish(c, m, fixes) {
   for (const [i, list] of fixes) {
     const p = m.parts[i], part = POLISH_PARTS.find(x => x.slot === p.slot), it = c.polish.items[p.slot];
+    const joined = part && it && !polishByCode(part) ? polishJoined(part.kind, it.out) : [];  // 한 문단으로 이은 묶음
     if (part && it && !polishByCode(part)) {
       let at = 0;
-      it.out.filter(b => b.head || b.res).forEach((b, k) => {
+      polishShown(part.kind, it.out).filter(b => b.head || b.res).forEach((b, k) => {
         const key = b.head ? 'head' : 'res', from = at + (b.head ? (k ? 1 : 0) : b.mark ? b.mark.length + 1 : 0), size = b[key].length;
         b[key] = typoApply(b[key], list.filter(f => f.i >= from && f.i + f.a.length <= from + size).map(f => ({ ...f, i: f.i - from })));
         at = from + size + 1;
@@ -293,7 +294,9 @@ function typoIntoPolish(c, m, fixes) {
       const sub = t => (t ? t.split(f.a).join(f.b) : t);
       it.draft = sub(it.draft); it.done = sub(it.done); it.from = sub(it.from);
       it.out.forEach(b => { b.text = sub(b.text); b.under = sub(b.under); });
+      joined.forEach(g => { g.forEach(b => { b.res = sub(b.res); }); g[0].join.text = sub(g[0].join.text); });  // 다시 나누어도 고친 글이 나온다
     }
+    joined.forEach(g => { g[0].join.src = polishSrc(g); });
     p.text = typoApply(p.text, list);
   }
   m.content = m.parts.map(p => `■ ${p.title}\n\n${p.text}`).join('\n\n');
